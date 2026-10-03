@@ -1,15 +1,15 @@
 # Critical hybrid synchronization spike
 
-**Milestone 0 status: BLOCKED — not executed live.** Local discovery found a likely Open WebUI instance at `http://127.0.0.1:34807` (`/api/config` returned HTTP 401), but no authentication was available; no local provider endpoint was found at the usual Ollama port, and no direct-provider credentials/config were supplied. The official frontend could not be opened through the available browser/desktop tools. Do not claim protocol success based on documentation or a simulated fixture. Do not use personal/production data; this spike should use a disposable test account and non-sensitive prompts.
+**Milestone 0 status: BLOCKED — authenticated protocol smoke check passed, but mandatory live spike has not run.** The user provided a disposable debug account at `https://chat.mmb2.click`. Auth succeeded using an in-memory bearer token; the token was not printed or persisted. Open WebUI reported version `0.11.4` and `enable_websocket: true`. `GET /api/v1/models` exposed only `nemotron-3-super`; a non-streaming request to `nemotron-3-nano` returned HTTP 400 `Model not found`. No local Ollama service was listening at its usual port and no direct Ollama Cloud API key is available to the development session. Browser automation and desktop capture are unavailable, so official frontend UI verification has not been performed. No protocol success is claimed. Use only this disposable account and non-sensitive prompts.
 
 ## Required flow and current evidence
 
 | Step | Acceptance criterion | Evidence/status |
 |---:|---|---|
-| 1 | Connect directly to an OpenAI-compatible provider | Not run: provider endpoint/credentials unavailable |
+| 1 | Connect directly to an OpenAI-compatible provider | Not run: direct Ollama Cloud API credentials unavailable |
 | 2 | Generate conversation without Open WebUI participating | Not run |
 | 3 | Persist that conversation into Open WebUI | Not run |
-| 4 | Open official Open WebUI frontend | Not run: local service identified, but auth/browser access unavailable |
+| 4 | Open official Open WebUI frontend | HTTP page available; interactive UI verification blocked because browser/desktop tools are unavailable |
 | 5 | Verify conversation appears correctly | Not run |
 | 6 | Continue conversation from Open WebUI | Not run |
 | 7 | Synchronize those changes back into prototype | Not run |

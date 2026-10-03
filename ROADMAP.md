@@ -3,7 +3,7 @@
 Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without approval.
 
 ## Current work
-- **Milestone 0 — Research and Critical Hybrid Spike: IN PROGRESS / BLOCKED on live validation.** Research notes and architecture/protocol documents are being established. A likely local Open WebUI service responds at `http://127.0.0.1:34807` but `/api/config` returns HTTP 401. No authenticated UI/API session is available through desktop/browser tools. No local Ollama service is listening at the usual port and no direct-provider endpoint/credentials were supplied. The mandatory live spike remains blocked on authorized access. Do not begin full sync-engine implementation until the spike is completed or its constraint documented and architecture decision explicitly approved.
+- **Milestone 0 — Research and Critical Hybrid Spike: IN PROGRESS / BLOCKED on live validation.** Research is summarized in required docs. Authenticated smoke check against `https://chat.mmb2.click` succeeded; version is 0.11.4 and WebSocket is enabled. The debug account sees only `nemotron-3-super`; a request for `nemotron-3-nano` returned HTTP 400 Model not found. Ollama documents the cloud model as `nemotron-3-nano:30b-cloud`. The mandatory spike needs that model exposed to this account, direct Ollama Cloud API key access for independent provider inference, and authenticated official-frontend verification (browser harness currently fails to start). Do not begin full sync-engine implementation until the spike is completed or its constraint documented and architecture decision explicitly approved.
 
 ## Milestones
 | Milestone | Status | Exit evidence |
@@ -26,7 +26,7 @@ Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without a
 4. Only then choose the first runnable application vertical slice and proceed milestone-by-milestone.
 
 ## Checkpoint/verification log
-- Initial workspace inspection: only `PROJECT_GOAL.md` was present; no source code, tests, roadmap/docs, or Git repository existed.
-- Read `PROJECT_GOAL.md` completely (1,363 lines). Researched official Open WebUI API flow/import-export, Conduit behavior, OpenAI-compatible streaming/Ollama compatibility, CXX-Qt, Rust Secret Service, and Omarchy shell/plugin docs. Research is summarized in required docs and sources.
-- Live hybrid spike has not run: external endpoints/credentials/official frontend are unavailable. Do not claim completion. No application code or runnable slice was created because this gate precedes substantial architecture; access is the blocker.
-- Initialized Git and committed the documentation baseline: `edcdc9c` (`docs: establish milestone 0 research baseline`). Working tree clean after this roadmap update is committed.
+- Initial inspection found no implementation and no Git repository; `PROJECT_GOAL.md` was read completely and required Milestone 0 docs were added.
+- Authenticated with the user-supplied disposable Open WebUI account. Confirmed version 0.11.4, WebSocket enabled, visible model list only `nemotron-3-super`; test request for `nemotron-3-nano` returned HTTP 400 Model not found.
+- Direct Ollama Cloud API credentials unavailable; official frontend sign-in cannot currently be verified because the browser harness fails (`chrome-not-running`) and desktop capture found no windows. Exact spike evidence and current blockers are in `docs/hybrid-sync-spike.md`.
+- Documentation checkpoints: `edcdc9c`, `5ede787`, `709e797`. No application code has been started because required Milestone 0 spike remains blocked; no sync architecture implementation is being inferred from smoke-test results.
