@@ -1,47 +1,50 @@
 # Critical hybrid synchronization spike
 
-**Milestone 0 status: BLOCKED — authenticated Open WebUI smoke checks passed; mandatory hybrid spike has not run.** User-provided account sign-in succeeded; server version `0.11.4`, websocket enabled. The account's visible model list now includes `nemotron-3-nano:30b`; a harmless Open WebUI completion request using that model returned HTTP 200 with `OK`. This is server-mediated inference, not the required direct-provider call and not evidence of persistence or synchronization. The user's `OLLAMA_API_KEY` variable is absent from both tool and login-shell environments; direct-cloud access is therefore not available to this process. Browser automation fails to attach (`chrome-not-running`) and desktop capture has no windows. The user is willing to manually verify the official frontend once a chat is uploaded. Do not claim protocol success from this partial check. Use only the disposable account and non-sensitive prompts.
+**Milestone 0 status: VERIFIED COMPLETE (2026-10-03), with the final official-UI view user-confirmed before the mixed-route API updates.** The following evidence was produced against Open WebUI `0.11.4`, with WebSocket support enabled, using the test model `nemotron-3-nano:30b` (direct Ollama Cloud tag `nemotron-3-nano:30b-cloud`). No browser-driver interaction was used. The final remote state was checked through authenticated REST and the local SQLite store.
 
-## Required flow and current evidence
+## Required flow and evidence
 
 | Step | Acceptance criterion | Evidence/status |
 |---:|---|---|
-| 1 | Connect directly to an OpenAI-compatible provider | Not run: direct Ollama Cloud API credentials unavailable |
-| 2 | Generate conversation without Open WebUI participating | Not run |
-| 3 | Persist that conversation into Open WebUI | Not run |
-| 4 | Open official Open WebUI frontend | HTTP page available; interactive UI verification blocked because browser/desktop tools are unavailable |
-| 5 | Verify conversation appears correctly | Not run |
-| 6 | Continue conversation from Open WebUI | Not run |
-| 7 | Synchronize those changes back into prototype | Not run |
-| 8 | Continue conversation directly against provider | Not run |
-| 9 | Synchronize it back into Open WebUI again | Not run |
-| 10 | Submit native prototype turn via Open WebUI with Web Search enabled | Not run; exact server configuration unknown |
-| 11 | Receive response and sources/citations | Not run |
-| 12 | Normalize into local canonical conversation representation | Not run |
-| 13 | Send next ordinary turn directly to provider | Not run |
-| 14 | Verify mixed-route conversation in both clients | Not run |
+| 1 | Connect directly to an OpenAI-compatible provider | Direct Ollama Cloud `/v1/chat/completions` completed HTTP 200 using `nemotron-3-nano:30b-cloud`. |
+| 2 | Generate a conversation without Open WebUI participating | Rust probe generated the initial answer directly and persisted the canonical conversation in SQLite. |
+| 3 | Persist that conversation into Open WebUI | `POST /api/v1/chats/new`, followed by `GET /api/v1/chats/{id}`; readback assistant content matched local content. |
+| 4 | Open the official Open WebUI frontend | User opened the exact chat in the official UI. |
+| 5 | Verify the conversation appears correctly | User confirmed the intended conversation was visible. The target chat ID remained the same throughout the remainder of the probe. |
+| 6 | Continue the conversation from Open WebUI | User typed `new msg` in the UI; the official chat showed an assistant response. |
+| 7 | Synchronize those changes back into the prototype | Authenticated `GET /api/v1/chats/{id}` imported the remote tree into local SQLite; exact user text was present and the conversation had 4 messages at that stage. |
+| 8 | Continue directly against the provider | A later Rust direct turn used the direct Ollama Cloud endpoint and the existing local active branch. |
+| 9 | Synchronize it back into Open WebUI again | `POST /api/v1/chats/{id}` returned HTTP 200; immediate GET readback matched the direct assistant response. |
+| 10 | Submit a native-prototype turn through Open WebUI with Web Search enabled | Authenticated `POST /api/chat/completions` used `stream=true`, `chat_id`, assistant `id`, `session_id`, and `features.web_search=true`; server returned HTTP 200 and persisted a `search_web` function call. |
+| 11 | Receive response and sources/citations | The persisted assistant message contained completed `function_call` / `function_call_output` records. Each search result was JSON in a text block with `title`, `link`, and `snippet`; the separate `sources` array was empty. Two live search turns each yielded 5 results. |
+| 12 | Normalize into local conversation representation | The adapter correlated `search_web` call IDs with function outputs, parsed the JSON result list into typed `Source` records, and persisted them in SQLite. Tests cover the captured response shape and source persistence. |
+| 13 | Send the next ordinary turn directly to the provider | After the last search turn, the next ordinary prompt used direct Ollama Cloud (`nemotron-3-nano:30b-cloud`), not Open WebUI inference. |
+| 14 | Verify the mixed-route conversation remains valid in both clients | Final authenticated GET plus local SQLite readback each contained 14 messages and 10 structured sources across 2 search answers. Both trees had 0 orphan parents, 0 missing child references, and 0 parent/child mismatches; both active messages were non-empty assistants. Direct assistant readback matched the local direct response. User-visible UI was confirmed earlier on this same chat; the final mixed-route state was verified through API rather than re-opening the UI. |
 
-## Research-derived hypotheses (not spike results)
-- Open WebUI documents persistent chat endpoints and a backend-controlled generation flow. Its import/export representation is tree-shaped (`parentId`, `childrenIds`, `history.currentId`).
-- The Open WebUI chat completion surface has server-side capability behavior and a web-search feature option in current flow documentation; source/citation event schema and exact current-version behavior remain unverified.
-- Import is not an acceptable synchronization workaround: it assigns new IDs and repeated imports create duplicates. No duplicate conversations or flattening is an approved workaround.
-- The integration likely requires both canonical chat tree updates and completion lifecycle actions; REST read-back and official UI inspection must verify writes.
+## Verified protocol observations
 
-## Execution record template
-Complete on a disposable instance and record versions/commit refs and sanitized request/response evidence without secrets:
-- Open WebUI version / deployment config:
-- Provider name/protocol/model and endpoint type (redact URL secrets):
-- Client/prototype revision:
-- Authentication method (type only):
-- Steps 1–9 observations and chat/message ID mapping:
-- Search enabled mechanism, emitted status/source/citation event samples:
-- Steps 10–14 observations:
-- Tree consistency/official UI check:
-- Failure modes, unsupported behavior, retries/reconnect:
-- Go/no-go and required architecture decisions:
+- Authenticated chat read/update endpoints worked for the test account. Conversation and per-message mappings kept local IDs independent from remote IDs.
+- The server-side Web Search request used the supported backend completion flow. A chat placeholder was stored first; the completion request carried `chat_id`, assistant `id`, `session_id`, and the explicit `features.web_search` flag.
+- In this deployment, search sources were not in `message.sources`. They were embedded in `message.output` as a `function_call` named `search_web` and a `function_call_output` sharing its `call_id`. The output contained one or more text blocks whose text parsed as a JSON array of `{title, link, snippet}` records. Do not infer sources from the model's prose or inline URLs.
+- The prototype uses the returned source list as typed local `Source` values and re-exports them in the message `sources` field. The final API pull confirmed those 10 sources survived direct-turn synchronization.
+- Source and tree formats remain version-sensitive; the verified behavior applies to Open WebUI `0.11.4` and must be isolated behind the protocol adapter.
 
-## Stop condition
-This spike remains a prerequisite to full synchronization implementation. If supported Open WebUI behavior blocks the exact flow, document the constraint and present a scoped architecture decision before changing the goal. Continue only with work that does not presume a failed protocol path; ask for access when required.
+## Reproduction
+
+From the repository root, with the local ignored `.env` containing the approved test credentials and `OLLAMA_API_KEY`:
+
+```sh
+cargo fmt --manifest-path spike/Cargo.toml -- --check
+cargo test --manifest-path spike/Cargo.toml
+cargo clippy --manifest-path spike/Cargo.toml --all-targets -- -D warnings
+cargo run --manifest-path spike/Cargo.toml -- pull ea07dbdf-c26a-41f3-8cf6-d9e32d66217e
+```
+
+The spike also supports `direct <remote-chat-id> <prompt>` and `search <remote-chat-id> <prompt>`. It uses `/tmp/hybrid-spike.sqlite3` by default; set `HYBRID_SPIKE_DB` to choose another local test database. No credentials are printed or committed.
+
+## Go/no-go and remaining scope
+
+**Go for Milestone 1.** The mandatory protocol feasibility gate passed; this authorizes the next milestone, not a production synchronization engine. The spike is synchronous, has no durable retry/outbox or conflict handling, uses prototype domain/storage types, and has no native UI or OS Secret Service integration. Those remain later milestone work. The final mixed-route UI was not visually re-opened after the last API writes; the final remote record and local SQLite tree were read back and validated.
 
 ## References
 - https://docs.openwebui.com/reference/api-flow

@@ -22,3 +22,6 @@ Omarchy's shell documentation describes one long-running Quickshell process with
 ## Sources
 - Omarchy shell README (upstream `quattro` branch): https://github.com/omacom/omarchy/blob/quattro/shell/README.md
 - Omarchy project repository: https://github.com/omacom/omarchy
+
+## Milestone 0 update
+The hybrid/search protocol spike did not modify Omarchy configuration or desktop files. Shell integration remains a later thin adapter behind app IPC; the next milestone is the native app core and UI vertical slice.

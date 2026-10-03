@@ -36,8 +36,10 @@ CXX-Qt is the leading candidate because its documentation describes Rust-defined
 ## Storage/security choices to validate
 SQLite via rusqlite or SQLx remains open pending first vertical-slice needs. Linux Secret Service via a maintained Rust D-Bus binding is the target; test availability/failure behavior when no unlocked service exists. Never fall back to plaintext credentials.
 
-## Major unresolved architecture gate
-The required hybrid spike must verify direct generation, server persistence, visibility and continuation in official UI, round-trip synchronization, then one Open WebUI search-routed turn with citations and direct routing afterward. The workspace supplied no Open WebUI endpoint, provider endpoint, credentials, or frontend access, so no live claims are made. Full sync architecture remains provisional until this gate passes.
+## Milestone 0 result and remaining architecture work
+The mandatory live spike passed against Open WebUI 0.11.4 and Ollama Cloud. Direct generation, local persistence, remote chat creation/update/readback, an official-UI visibility check (user-confirmed on the exact chat), UI-originated continuation and pull, direct-after-sync inference, server-side Web Search, source normalization, and final local/remote tree consistency are recorded in `hybrid-sync-spike.md`. In the tested deployment, search results were encoded in `message.output` function-call records; the separate `message.sources` list was empty. The protocol adapter now parses the correlated `search_web` output into local `Source` values.
+
+This validates feasibility, not production synchronization. The prototype does not implement a durable outbox, conflict resolution, bidirectional metadata changes, reconnect handling, or native UI. Those remain Milestone 2 and later work. The final mixed-route state was re-read through authenticated API and SQLite; the official UI had been user-confirmed earlier on this same chat, but was not visually re-opened after the final writes.
 
 ## Sources (consulted 2026-10-03)
 - Open WebUI API endpoints: https://docs.openwebui.com/reference/api-endpoints
