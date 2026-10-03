@@ -1,6 +1,6 @@
 # Critical hybrid synchronization spike
 
-**Milestone 0 status: protocol/data feasibility VERIFIED (2026-10-03); final post-write official-UI visual refresh remains pending before Milestone 2.** The following evidence was produced against Open WebUI `0.11.4`, with WebSocket support enabled, using the test model `nemotron-3-nano:30b` (direct Ollama Cloud tag `nemotron-3-nano:30b-cloud`). No browser-driver interaction was used. The final remote state was checked through authenticated REST and the local SQLite store.
+**Milestone 0 status: VERIFIED COMPLETE (2026-10-03).** The mandatory flow was exercised against Open WebUI `0.11.4` and Ollama Cloud using `nemotron-3-nano:30b` (direct tag `nemotron-3-nano:30b-cloud`). The final remote state was checked through authenticated REST and local SQLite. After the final mixed-route writes, the user refreshed the same official chat and confirmed the latest direct answer was visible. The source-card appearance was not separately called out in the user's confirmation.
 
 ## Required flow and evidence
 
@@ -19,7 +19,7 @@
 | 11 | Receive response and sources/citations | The persisted assistant message contained completed `function_call` / `function_call_output` records. Each search result was JSON in a text block with `title`, `link`, and `snippet`; the separate `sources` array was empty. Two live search turns each yielded 5 results. |
 | 12 | Normalize into local conversation representation | The adapter correlated `search_web` call IDs with function outputs, parsed the JSON result list into typed `Source` records, and persisted them in SQLite. Tests cover the captured response shape and source persistence. |
 | 13 | Send the next ordinary turn directly to the provider | After the last search turn, the next ordinary prompt used direct Ollama Cloud (`nemotron-3-nano:30b-cloud`), not Open WebUI inference. |
-| 14 | Verify the mixed-route conversation remains valid in both clients | Final authenticated GET plus local SQLite readback each contained 14 messages and 10 structured sources across 2 search answers. Both trees had 0 orphan parents, 0 missing child references, and 0 parent/child mismatches; both active messages were non-empty assistants. Direct assistant readback matched the local direct response. User-visible UI was confirmed earlier on this same chat; the final mixed-route state was verified through API rather than re-opening the UI. |
+| 14 | Verify the mixed-route conversation remains valid in both clients | Final authenticated GET and local SQLite each contained 14 messages and 10 structured sources across 2 search answers, with 0 broken parent/child links. After those writes, the user refreshed the same official chat and confirmed the latest direct `7 + 8` answer rendered. They did not separately report the search source-card appearance. |
 
 ## Verified protocol observations
 
@@ -44,7 +44,7 @@ The spike also supports `direct <remote-chat-id> <prompt>` and `search <remote-c
 
 ## Go/no-go and remaining scope
 
-**Go for Milestone 1 only.** The direct-provider, synchronization, search, source-normalization, and API/local-tree feasibility checks passed. Milestone 1 is the direct-only client and does not implement the synchronization engine. Hold Milestone 2 until the post-write mixed-route conversation is visually checked in the official Open WebUI frontend, because the API/SQLite verification does not prove UI rendering. The probe remains synchronous and does not implement durable retry/outbox or conflict handling, and it has no native UI or OS Secret Service integration.
+**Go for Milestone 2.** The protocol/data gate passed, and the user refreshed the same official chat after final mixed-route writes and confirmed the latest direct answer rendered. The final tree/source counts and relationships were verified by API/SQLite. The UI source-card appearance was not separately reported, so Milestone 3 should continue to test citation rendering explicitly. Production sync still needs durable retries, conflict handling, and bidirectional metadata semantics.
 
 ## References
 - https://docs.openwebui.com/reference/api-flow

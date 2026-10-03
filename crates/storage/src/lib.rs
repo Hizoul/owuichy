@@ -21,6 +21,8 @@ pub enum StorageError {
         conversation_id: ConversationId,
         message_id: MessageId,
     },
+    #[error("invalid Open WebUI auth mode stored in database: {0}")]
+    InvalidOpenWebUiAuthMode(String),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -37,6 +39,45 @@ pub struct ProviderProfile {
     pub base_url: String,
     pub default_model: Option<String>,
     pub credential_id: Option<CredentialId>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OpenWebUiAuthMode {
+    ApiKey,
+    Password,
+}
+
+impl OpenWebUiAuthMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::ApiKey => "api_key",
+            Self::Password => "password",
+        }
+    }
+
+    fn parse(value: &str) -> Result<Self, StorageError> {
+        match value {
+            "api_key" => Ok(Self::ApiKey),
+            "password" => Ok(Self::Password),
+            other => Err(StorageError::InvalidOpenWebUiAuthMode(other.to_owned())),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OpenWebUiInstance {
+    pub id: Uuid,
+    pub name: String,
+    pub base_url: String,
+    pub email: Option<String>,
+    pub auth_mode: OpenWebUiAuthMode,
+    pub credential_id: CredentialId,
+    pub server_version: Option<String>,
+    pub web_search: Option<bool>,
+    pub websocket: Option<bool>,
+    pub model_ids: Vec<String>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }
@@ -100,7 +141,23 @@ impl SqliteRepository {
                 updated_at_ms INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS provider_profiles_by_updated
-                ON provider_profiles(updated_at_ms DESC);",
+                ON provider_profiles(updated_at_ms DESC);
+            CREATE TABLE IF NOT EXISTS openwebui_instances (
+                id TEXT PRIMARY KEY NOT NULL,
+                name TEXT NOT NULL,
+                base_url TEXT NOT NULL,
+                email TEXT,
+                auth_mode TEXT NOT NULL,
+                credential_id TEXT NOT NULL,
+                server_version TEXT,
+                web_search INTEGER,
+                websocket INTEGER,
+                model_ids_json TEXT NOT NULL DEFAULT '[]',
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS openwebui_instances_by_updated
+                ON openwebui_instances(updated_at_ms DESC);",
         )?;
         Ok(Self { connection })
     }
@@ -405,6 +462,108 @@ impl SqliteRepository {
                 },
             )
             .collect()
+    }
+
+    pub fn save_openwebui_instance(
+        &mut self,
+        instance: &OpenWebUiInstance,
+    ) -> Result<(), StorageError> {
+        let model_ids_json = serde_json::to_string(&instance.model_ids)?;
+        self.connection.execute(
+            "INSERT INTO openwebui_instances (
+                id, name, base_url, email, auth_mode, credential_id,
+                server_version, web_search, websocket, model_ids_json,
+                created_at_ms, updated_at_ms
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                base_url = excluded.base_url,
+                email = excluded.email,
+                auth_mode = excluded.auth_mode,
+                credential_id = excluded.credential_id,
+                server_version = excluded.server_version,
+                web_search = excluded.web_search,
+                websocket = excluded.websocket,
+                model_ids_json = excluded.model_ids_json,
+                updated_at_ms = excluded.updated_at_ms",
+            params![
+                instance.id.to_string(),
+                instance.name,
+                instance.base_url,
+                instance.email,
+                instance.auth_mode.as_str(),
+                instance.credential_id.to_string(),
+                instance.server_version,
+                instance.web_search,
+                instance.websocket,
+                model_ids_json,
+                instance.created_at_ms,
+                instance.updated_at_ms,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_openwebui_instance(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<OpenWebUiInstance>, StorageError> {
+        let record = self
+            .connection
+            .query_row(
+                "SELECT name, base_url, email, auth_mode, credential_id,
+                        server_version, web_search, websocket, model_ids_json,
+                        created_at_ms, updated_at_ms
+                 FROM openwebui_instances WHERE id = ?1",
+                [id.to_string()],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                        row.get::<_, Option<bool>>(6)?,
+                        row.get::<_, Option<bool>>(7)?,
+                        row.get::<_, String>(8)?,
+                        row.get::<_, i64>(9)?,
+                        row.get::<_, i64>(10)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((
+            name,
+            base_url,
+            email,
+            auth_mode,
+            credential_id,
+            server_version,
+            web_search,
+            websocket,
+            model_ids_json,
+            created_at_ms,
+            updated_at_ms,
+        )) = record
+        else {
+            return Ok(None);
+        };
+
+        Ok(Some(OpenWebUiInstance {
+            id,
+            name,
+            base_url,
+            email,
+            auth_mode: OpenWebUiAuthMode::parse(&auth_mode)?,
+            credential_id: CredentialId(Uuid::parse_str(&credential_id)?),
+            server_version,
+            web_search,
+            websocket,
+            model_ids: serde_json::from_str(&model_ids_json)?,
+            created_at_ms,
+            updated_at_ms,
+        }))
     }
 }
 

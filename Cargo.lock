@@ -1352,12 +1352,26 @@ version = "0.1.0"
 dependencies = [
  "conversation-model",
  "futures-util",
+ "omarchy-owui-openwebui-protocol",
  "omarchy-owui-provider-openai",
  "omarchy-owui-secret-storage",
  "omarchy-owui-storage",
  "thiserror 2.0.21",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "omarchy-owui-openwebui-protocol"
+version = "0.1.0"
+dependencies = [
+ "omarchy-owui-secret-storage",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
 ]
 
 [[package]]

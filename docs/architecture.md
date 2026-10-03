@@ -1,6 +1,6 @@
 # Architecture
 
-**Status:** Milestone 0 protocol/data feasibility and API/local-tree evidence are verified; the final mixed-route Open WebUI page was not visually refreshed and remains pending before Milestone 2. Milestone 1 Direct Client is verified complete (2026-10-03). Scope is governed by `../PROJECT_GOAL.md`.
+**Status:** Milestone 0 protocol/data feasibility and API/local-tree evidence are verified. After the final mixed-route writes, the user refreshed the same official chat and confirmed the latest direct reply rendered; the source-card appearance was not separately reported. Milestone 1 Direct Client is verified complete (2026-10-03), and Milestone 2 is now in progress. Scope is governed by `../PROJECT_GOAL.md`.
 
 ## Product boundary
 Native Linux Rust core and Qt Quick/QML presentation. Direct inference is the normal path. SQLite is primary local persistence. Open WebUI is an optional sync target and the delegated capability execution path when explicitly requested. It is not a mandatory intermediary for ordinary hybrid inference. No browser UI, local tool runtime, or locally implemented Open WebUI capabilities.
@@ -41,7 +41,7 @@ CXX-Qt 0.10.0 is accepted for the native shell (see ADR-0003). The Rust binary e
 Use rusqlite 0.37 for the local repository. Disk reopen, branched-message round trips, idempotent message upserts, active-leaf persistence, and recent-conversation listing are tested. Provider profiles store a `CredentialId` reference only. Credentials use keyring 3.6.3 with `linux-native-sync-persistent` and `crypto-rust`; a synthetic credential was stored/read/deleted against the active Secret Service. No plaintext credential fallback or SQLite key field exists.
 
 ## Milestone 1 implementation checkpoint
-The direct-only app is a runnable Rust workspace with Qt/QML conversation list and transcript, provider setup/model discovery, direct OpenAI-compatible streaming, and local persistence. The UI and provider path require no Open WebUI instance. Open WebUI sync/search are not implemented in this milestone. The final post-write official Open WebUI visual check from M0 remains pending before Milestone 2.
+The direct-only app is a runnable Rust workspace with Qt/QML conversation list and transcript, provider setup/model discovery, direct OpenAI-compatible streaming, and local persistence. The UI and provider path require no Open WebUI instance. Open WebUI sync/search are not implemented in this milestone. The final M0 UI refresh confirmed the latest direct reply; search source-card rendering was not separately reported and remains a Milestone 3 UI check.
 
 [^cxxqt]: See [ADR-0003](decisions/0003-cxx-qt-app-shell.md) for the cited official documentation and the live environment probe.
 
@@ -51,7 +51,7 @@ SQLite via rusqlite or SQLx remains open pending first vertical-slice needs. Lin
 ## Milestone 0 result and remaining architecture work
 The mandatory live spike passed against Open WebUI 0.11.4 and Ollama Cloud. Direct generation, local persistence, remote chat creation/update/readback, an official-UI visibility check (user-confirmed on the exact chat), UI-originated continuation and pull, direct-after-sync inference, server-side Web Search, source normalization, and final local/remote tree consistency are recorded in `hybrid-sync-spike.md`. In the tested deployment, search results were encoded in `message.output` function-call records; the separate `message.sources` list was empty. The protocol adapter now parses the correlated `search_web` output into local `Source` values.
 
-This validates feasibility, not production synchronization. The prototype does not implement a durable outbox, conflict resolution, bidirectional metadata changes, reconnect handling, or native UI. Those remain Milestone 2 and later work. The final mixed-route state was re-read through authenticated API and SQLite; the official UI had been user-confirmed earlier on this same chat, but was not visually re-opened after the final writes.
+This validates feasibility, not production synchronization. The production Open WebUI REST client and credential-backed instance profile now support auth and capability discovery, but the production sync engine still lacks chat-tree import/upload, durable outbox, conflict resolution, bidirectional metadata changes, and reconnect handling. The final mixed-route state was re-read through authenticated API and SQLite; after the final writes, the user refreshed the same official chat and confirmed the latest direct reply was visible. Search source-card appearance was not separately confirmed and remains a UI acceptance check for the relevant capability-routing milestone.
 
 ## Sources (consulted 2026-10-03)
 - Open WebUI API endpoints: https://docs.openwebui.com/reference/api-endpoints

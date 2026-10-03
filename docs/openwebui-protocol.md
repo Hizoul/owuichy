@@ -3,11 +3,14 @@
 **Status:** Milestone 0 protocol paths were live-tested on 2026-10-03 against Open WebUI `0.11.4`; the details below are deployment-specific observations, not a cross-version compatibility promise. Sources consulted 2026-10-03.
 
 ## Milestone 1 boundary
-The direct-only native app uses the separate OpenAI-compatible provider crate and does not require or call Open WebUI. No Open WebUI protocol behavior changed in Milestone 1. The mixed-route Step 14 data/readback checks passed in M0; the final post-write official-frontend visual refresh remains pending before the sync-engine milestone.
+The direct-only native app uses the separate OpenAI-compatible provider crate and does not require or call Open WebUI. No Open WebUI protocol behavior changed in Milestone 1. After the final mixed-route writes, the user refreshed the same official chat and confirmed the latest direct reply rendered; source-card appearance was not separately reported.
+
+## Milestone 2 implementation status
+`crates/openwebui-protocol` now has a typed REST client for password sign-in and API-key bearer auth, `/api/config`, and `/api/models`. It exposes the discovered version, Web Search/WebSocket feature flags when present, and available model IDs. `app-core` saves instance metadata and a credential reference to SQLite while placing the secret itself in Secret Service, rediscovers capabilities, and persists capability readback. Mock tests cover both auth modes, successful discovery, rejected sign-in with response-body redaction, missing keyring entry, and capability persistence. This is a deployment-compatible foundation, not a version compatibility guarantee; production tree import/upload and UI controls remain outstanding.
 
 ## Live instance observation (2026-10-03)
 
-Authenticated access to `https://chat.mmb2.click` succeeded. The instance reported WebSocket support, and the test account exposed `nemotron-3-nano:30b`. Direct Ollama Cloud inference used `https://ollama.com/v1` with `nemotron-3-nano:30b-cloud`. The prototype created, read, updated, and re-read one remote chat through `/api/v1/chats/new` and `/api/v1/chats/{id}`; direct assistant content matched on readback. The user confirmed the same chat was visible in the official UI and continued it there with `new msg`; a later API pull synchronized that user turn into local SQLite. The final mixed-route remote/local tree was verified through authenticated API and SQLite, with a final visual UI reopen not performed.
+Authenticated access to `https://chat.mmb2.click` succeeded. The instance reported WebSocket support, and the test account exposed `nemotron-3-nano:30b`. Direct Ollama Cloud inference used `https://ollama.com/v1` with `nemotron-3-nano:30b-cloud`. The prototype created, read, updated, and re-read one remote chat through `/api/v1/chats/new` and `/api/v1/chats/{id}`; direct assistant content matched on readback. The user confirmed the same chat was visible in the official UI and continued it there with `new msg`; a later API pull synchronized that user turn into local SQLite. The final mixed-route remote/local tree was verified through authenticated API and SQLite. After the final writes, the user refreshed the same official chat and confirmed the latest direct `7 + 8` reply was visible; source-card appearance was not separately reported.
 
 
 ## Distinct interfaces
@@ -49,4 +52,4 @@ Create typed Rust representations only for observed and documented fields. Prese
 - Conduit project (implementation reference): https://github.com/cogwheel0/conduit
 
 ## Remaining protocol research gate
-Inspect current Open WebUI source/Conduit protocol code for socket lifecycle, API auth, exact search/citation events, version boundaries, and chat edits/deletes/folders/pins/tags. Validate through the mandatory live spike before deciding the canonical sync write strategy.
+Before production sync writes, validate the specific chat import/update lifecycle and typed tree adapters against documented/current Open WebUI behavior. Socket lifecycle, API auth variants, exact search/citation events, version boundaries, and chat edits/deletes/folders/pins/tags remain version-sensitive; use REST readback as the correctness mechanism and do not assume undocumented socket events.

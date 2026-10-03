@@ -6,6 +6,7 @@ rust-version = "1.85"
 
 [dependencies]
 conversation-model = { path = "../conversation-model" }
+omarchy-owui-openwebui-protocol = { path = "../openwebui-protocol" }
 omarchy-owui-provider-openai = { path = "../provider-openai" }
 omarchy-owui-secret-storage = { path = "../secret-storage" }
 omarchy-owui-storage = { path = "../storage" }

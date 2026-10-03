@@ -1,13 +1,19 @@
 use conversation_model::{
     ContentBlock, Conversation, ConversationId, MessageId, MessageRole, ModelError,
 };
+use omarchy_owui_openwebui_protocol::{
+    OpenWebUiAuth, OpenWebUiCapabilities, OpenWebUiClient, OpenWebUiError,
+};
 use omarchy_owui_provider_openai::{
     ChatStream, ModelInfo, OpenAICompatibleProvider, ProviderError,
 };
 use omarchy_owui_secret_storage::{
     CredentialId, KeyringSecretStore, SecretStorageError, SecretValue,
 };
-use omarchy_owui_storage::{ConversationSummary, ProviderProfile, SqliteRepository, StorageError};
+use omarchy_owui_storage::{
+    ConversationSummary, OpenWebUiAuthMode, OpenWebUiInstance, ProviderProfile, SqliteRepository,
+    StorageError,
+};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
@@ -26,6 +32,8 @@ pub enum AppCoreError {
     SecretStorage(#[from] SecretStorageError),
     #[error(transparent)]
     Provider(#[from] ProviderError),
+    #[error(transparent)]
+    OpenWebUi(#[from] OpenWebUiError),
     #[error("provider profile {0} was not found")]
     ProviderProfileNotFound(Uuid),
     #[error("provider profile {0} has no default model")]
@@ -34,6 +42,13 @@ pub enum AppCoreError {
     MissingCredential(CredentialId),
     #[error("saving provider profile failed ({storage_error}); credential cleanup failed ({cleanup_error})")]
     ProfileSaveRollback {
+        storage_error: StorageError,
+        cleanup_error: SecretStorageError,
+    },
+    #[error("Open WebUI instance {0} was not found")]
+    OpenWebUiInstanceNotFound(Uuid),
+    #[error("saving Open WebUI instance failed ({storage_error}); credential cleanup failed ({cleanup_error})")]
+    OpenWebUiInstanceSaveRollback {
         storage_error: StorageError,
         cleanup_error: SecretStorageError,
     },
@@ -176,6 +191,104 @@ impl AppCore {
 
     pub fn list_provider_profiles(&self) -> Result<Vec<ProviderProfile>, AppCoreError> {
         Ok(self.repository.list_provider_profiles()?)
+    }
+
+    pub fn save_openwebui_instance(
+        &mut self,
+        name: impl Into<String>,
+        base_url: impl Into<String>,
+        auth: OpenWebUiAuth,
+    ) -> Result<OpenWebUiInstance, AppCoreError> {
+        let name = name.into();
+        let base_url = base_url.into();
+        let (auth_mode, email, secret) = match auth {
+            OpenWebUiAuth::ApiKey(secret) => (OpenWebUiAuthMode::ApiKey, None, secret),
+            OpenWebUiAuth::Password { email, password } => {
+                (OpenWebUiAuthMode::Password, Some(email), password)
+            }
+        };
+        OpenWebUiClient::new(
+            &base_url,
+            match auth_mode {
+                OpenWebUiAuthMode::ApiKey => {
+                    OpenWebUiAuth::ApiKey(SecretValue::new(secret.expose_secret()))
+                }
+                OpenWebUiAuthMode::Password => OpenWebUiAuth::Password {
+                    email: email.clone().unwrap_or_default(),
+                    password: SecretValue::new(secret.expose_secret()),
+                },
+            },
+        )?;
+
+        let credential_id = CredentialId::new();
+        self.secret_store.store(credential_id, &secret)?;
+        let now = now_ms();
+        let instance = OpenWebUiInstance {
+            id: Uuid::new_v4(),
+            name,
+            base_url,
+            email,
+            auth_mode,
+            credential_id,
+            server_version: None,
+            web_search: None,
+            websocket: None,
+            model_ids: Vec::new(),
+            created_at_ms: now,
+            updated_at_ms: now,
+        };
+        if let Err(storage_error) = self.repository.save_openwebui_instance(&instance) {
+            if let Err(cleanup_error) = self.secret_store.delete(credential_id) {
+                return Err(AppCoreError::OpenWebUiInstanceSaveRollback {
+                    storage_error,
+                    cleanup_error,
+                });
+            }
+            return Err(storage_error.into());
+        }
+        Ok(instance)
+    }
+
+    pub fn load_openwebui_instance(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<OpenWebUiInstance>, AppCoreError> {
+        Ok(self.repository.load_openwebui_instance(id)?)
+    }
+
+    pub async fn discover_openwebui_capabilities(
+        &mut self,
+        id: Uuid,
+    ) -> Result<OpenWebUiCapabilities, AppCoreError> {
+        let mut instance = self
+            .repository
+            .load_openwebui_instance(id)?
+            .ok_or(AppCoreError::OpenWebUiInstanceNotFound(id))?;
+        let credential = self
+            .secret_store
+            .retrieve(instance.credential_id)?
+            .ok_or(AppCoreError::MissingCredential(instance.credential_id))?;
+        let auth = match instance.auth_mode {
+            OpenWebUiAuthMode::ApiKey => OpenWebUiAuth::ApiKey(credential),
+            OpenWebUiAuthMode::Password => OpenWebUiAuth::Password {
+                email: instance.email.clone().unwrap_or_default(),
+                password: credential,
+            },
+        };
+        let capabilities = OpenWebUiClient::new(&instance.base_url, auth)?
+            .discover_capabilities()
+            .await?;
+        instance.server_version = capabilities.version.clone();
+        instance.web_search = capabilities.web_search;
+        instance.websocket = capabilities.websocket;
+        instance.model_ids = capabilities
+            .models
+            .iter()
+            .map(|model| model.id.clone())
+            .collect();
+        instance.updated_at_ms = now_ms();
+        self.repository.save_openwebui_instance(&instance)?;
+        Ok(capabilities)
     }
 
     pub async fn discover_models(&self, profile_id: Uuid) -> Result<Vec<ModelInfo>, AppCoreError> {

@@ -3,15 +3,16 @@
 Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without approval.
 
 ## Current work
-- **Milestone 0 — Protocol/data feasibility: VERIFIED.** Direct inference, sync, search, source normalization, and final local/remote tree checks passed. The user confirmed the official UI showed the intended chat before the final mixed-route writes; the post-write UI was not visually refreshed. Keep that limitation explicit before Milestone 2.
+- **Milestone 0 — Research and Critical Hybrid Spike: VERIFIED COMPLETE (2026-10-03).** Direct inference, sync, search, source normalization, and local/remote tree checks passed. After the final mixed-route writes, the user refreshed the same official chat and confirmed the latest direct reply (`7 + 8 equals 15`) is visible. No browser driver was used.
 - **Milestone 1 — Direct Client: VERIFIED COMPLETE (2026-10-03).** The Rust workspace builds a native Qt/QML app with disk-backed SQLite history, Linux Secret Service credentials, OpenAI-compatible model discovery, and direct streaming chat. The headless QML smoke exercises conversation creation, profile persistence, model discovery, and a mock streamed turn end-to-end.
+- **Milestone 2 — Hybrid Synchronization: IN PROGRESS.** Authenticated instance profiles, keyring-backed credentials, capability discovery, and profile readback are implemented and verified; next move validated chat-tree adapters into production crates and implement import/mapping foundations.
 
 ## Milestones
 | Milestone | Status | Exit evidence |
 |---|---|---|
-| 0 — Research and Critical Hybrid Spike | Verified for data/protocol; final post-write official-UI visual refresh pending before Milestone 2 | Direct/sync/search flow, remote readback, local tree integrity; see spike record |
+| 0 — Research and Critical Hybrid Spike | Verified complete (2026-10-03) | Direct/sync/search flow, remote readback, local tree integrity, and user-confirmed final direct reply in official UI; see spike record |
 | 1 — Direct Client | Verified (2026-10-03) | `cargo build --workspace --release`; unit/integration tests; clippy; CXX-Qt/QML smoke with local history, keyring-backed config, discovery, and streamed response |
-| 2 — Hybrid Synchronization | Blocked by M0 Step 14 UI refresh | Before sync-engine work, visually confirm the final mixed-route chat in the official Open WebUI frontend |
+| 2 — Hybrid Synchronization | In progress | Authenticated instance config, capability discovery, import/upload, durable queue, mappings, reconnect and conflict detection |
 | 3 — Web Search Routing | Not started | Per-turn Open WebUI search routing and normalized citations |
 | 4 — Open WebUI Mode | Not started | Complete Open WebUI inference routing |
 | 5 — Production Chat | Not started | Production chat features and recovery |
@@ -26,16 +27,17 @@ Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without a
 - A later ordinary turn used direct Ollama Cloud and was uploaded to the same remote chat; GET readback matched the direct response.
 - Native Web Search ran through authenticated `POST /api/chat/completions` with `stream`, `chat_id`, assistant `id`, `session_id`, and `features.web_search=true`. Open WebUI 0.11.4 stored `search_web` function-call/output records; the `sources` field was empty, but the function output contained JSON `{title, link, snippet}` results. The adapter normalized those results into local `Source` records.
 - Final read-only validation found 14 remote and 14 local messages, 10 structured sources in 2 search answers, an active non-empty assistant response, and zero orphan parent links, missing child links, or parent/child mismatches in either tree. The following ordinary turn was direct and the remote readback matched it.
-- The official UI was user-confirmed before the final mixed-route writes; the final state was verified through the same chat's authenticated API readback and local SQLite. No browser-driver interaction was used.
+- The user refreshed the official UI after the final mixed-route writes and confirmed the latest direct reply (`7 + 8 equals 15`) rendered in the same target chat; this closes Step 14. No browser-driver interaction was used.
 
 ## Immediate next work
-1. Close the remaining M0 Step 14 acceptance gap: refresh the exact same Open WebUI chat and visually confirm the final mixed-route conversation still renders. API/SQLite readback is recorded, but is not a substitute for this UI check.
-2. After that check, begin Milestone 2: authentication/capability discovery, import/upload, ID mappings, durable queue, and reconciliation/conflict foundations.
-3. Keep the native app useful with Open WebUI unavailable; continue testing local persistence and direct inference independently from the optional sync path.
-4. Do not use the browser driver for routine API/sync checks; use authenticated REST and local SQLite. The one remaining UI acceptance can be confirmed directly in the official frontend.
+1. Move validated chat-tree and completion wire adapters into production protocol/provider crates; retain branch identity and backend-instance-scoped local/remote IDs.
+2. Implement remote import and local upload using the supported chat REST path, then verify exact remote readback and official UI.
+3. Add a durable sync queue/outbox with retry state, reconnect handling, and conflict detection before expanding to bidirectional metadata changes.
+4. Keep direct inference operational while sync is pending or Open WebUI is unavailable; do not block the UI or ordinary direct turns on sync.
 
 ## Checkpoint/verification log
 - Research baseline commits: `edcdc9c`, `5ede787`, `709e797`, `c131f36`, `9c043bb`.
-- Milestone 0 commit: `e751d85`. Rust formatting, all spike tests, and clippy with warnings denied passed. Live direct inference, chat creation/update/readback, user-confirmed UI visibility, UI-originated continuation, local pull, delegated search, source normalization, direct-after-search routing, and final local/remote tree consistency passed. Secrets remained in ignored `.env` (mode `0600`) and were not emitted.
-- Milestone 1 verification: `cargo fmt --all -- --check`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --workspace --release`, and `bash scripts/smoke-native-app.sh` passed. The smoke uses an in-process debug-only local provider and temporary XDG data; it verified native QML conversation creation, provider-profile persistence, model discovery, direct SSE response, and assistant-row persistence. A separate live Secret Service test stored/read/deleted a synthetic credential. An app-level Ollama Cloud call remains deferred; M0's live direct provider smoke is the external-provider evidence, and M1 is covered by local HTTP fixtures.
-- Known limitation: no production synchronization engine, Open WebUI credentials/capability discovery, or conflict handling exists yet. The final mixed-route Open WebUI view still needs the Step 14 visual confirmation before Milestone 2.
+- Milestone 0 commit: `e751d85`. Rust formatting, all spike tests, and clippy with warnings denied passed. Live direct inference, chat creation/update/readback, UI-originated continuation, local pull, delegated search, source normalization, direct-after-search routing, and final local/remote tree consistency passed. The user refreshed the same official chat after the final writes and confirmed the direct `7 + 8` reply was visible. Secrets remained in ignored `.env` (mode `0600`) and were not emitted.
+- Milestone 1 commit: `e425223`. `cargo fmt --all -- --check`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --workspace --release`, and `bash scripts/smoke-native-app.sh` passed. The smoke uses an in-process debug-only local provider and temporary XDG data; it verified native QML conversation creation, provider-profile persistence, model discovery, direct SSE response, and assistant-row persistence. A separate live Secret Service test stored/read/deleted a synthetic credential. An app-level Ollama Cloud call remains deferred; M0's live direct provider smoke is the external-provider evidence, and M1 is covered by local HTTP fixtures.
+- M2 capability checkpoint (uncommitted): password/API-key auth, 401-safe errors, config/model capability discovery, Secret Service-backed instance credentials, and SQLite capability readback are covered by protocol/storage tests plus `cargo test -p omarchy-owui-app-core --test openwebui_capabilities -- --ignored` on the unlocked session Secret Service. The full workspace test, Clippy, release build, formatter, and native QML smoke all passed after this slice. No live remote instance was contacted for this checkpoint.
+- Known limitation: production chat-tree import/upload, durable outbox, retries/reconnect, and conflict handling are not implemented yet; capability discovery currently has mock-server and local Secret Service coverage, not a fresh live-instance probe.
