@@ -2,6 +2,9 @@
 
 **Status:** Milestone 0 protocol paths were live-tested on 2026-10-03 against Open WebUI `0.11.4`; the details below are deployment-specific observations, not a cross-version compatibility promise. Sources consulted 2026-10-03.
 
+## Milestone 1 boundary
+The direct-only native app uses the separate OpenAI-compatible provider crate and does not require or call Open WebUI. No Open WebUI protocol behavior changed in Milestone 1. The mixed-route Step 14 data/readback checks passed in M0; the final post-write official-frontend visual refresh remains pending before the sync-engine milestone.
+
 ## Live instance observation (2026-10-03)
 
 Authenticated access to `https://chat.mmb2.click` succeeded. The instance reported WebSocket support, and the test account exposed `nemotron-3-nano:30b`. Direct Ollama Cloud inference used `https://ollama.com/v1` with `nemotron-3-nano:30b-cloud`. The prototype created, read, updated, and re-read one remote chat through `/api/v1/chats/new` and `/api/v1/chats/{id}`; direct assistant content matched on readback. The user confirmed the same chat was visible in the official UI and continued it there with `new msg`; a later API pull synchronized that user turn into local SQLite. The final mixed-route remote/local tree was verified through authenticated API and SQLite, with a final visual UI reopen not performed.

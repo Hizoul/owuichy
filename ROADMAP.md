@@ -3,15 +3,15 @@
 Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without approval.
 
 ## Current work
-- **Milestone 0 — Research and Critical Hybrid Spike: VERIFIED COMPLETE (2026-10-03).** The live 14-step flow was exercised against Open WebUI 0.11.4 and Ollama Cloud using `nemotron-3-nano`. The direct, sync, search, source-normalization, and final local/remote tree checks are recorded in `docs/hybrid-sync-spike.md`.
-- **Next: Milestone 1 — Direct Client.** Begin with environment/toolchain discovery and a runnable Rust/Qt vertical slice. The spike is a protocol probe, not production application architecture.
+- **Milestone 0 — Protocol/data feasibility: VERIFIED.** Direct inference, sync, search, source normalization, and final local/remote tree checks passed. The user confirmed the official UI showed the intended chat before the final mixed-route writes; the post-write UI was not visually refreshed. Keep that limitation explicit before Milestone 2.
+- **Milestone 1 — Direct Client: VERIFIED COMPLETE (2026-10-03).** The Rust workspace builds a native Qt/QML app with disk-backed SQLite history, Linux Secret Service credentials, OpenAI-compatible model discovery, and direct streaming chat. The headless QML smoke exercises conversation creation, profile persistence, model discovery, and a mock streamed turn end-to-end.
 
 ## Milestones
 | Milestone | Status | Exit evidence |
 |---|---|---|
-| 0 — Research and Critical Hybrid Spike | Complete; evidence in `docs/hybrid-sync-spike.md` | Exact 14-step live flow; API/local tree and source readback |
-| 1 — Direct Client | Not started | Runnable native Rust/Qt app, SQLite, secure secrets, direct streaming chat |
-| 2 — Hybrid Synchronization | Not started | Auth, import/upload, durable queue, mappings, reconnect and conflict detection |
+| 0 — Research and Critical Hybrid Spike | Verified for data/protocol; final post-write official-UI visual refresh pending before Milestone 2 | Direct/sync/search flow, remote readback, local tree integrity; see spike record |
+| 1 — Direct Client | Verified (2026-10-03) | `cargo build --workspace --release`; unit/integration tests; clippy; CXX-Qt/QML smoke with local history, keyring-backed config, discovery, and streamed response |
+| 2 — Hybrid Synchronization | Blocked by M0 Step 14 UI refresh | Before sync-engine work, visually confirm the final mixed-route chat in the official Open WebUI frontend |
 | 3 — Web Search Routing | Not started | Per-turn Open WebUI search routing and normalized citations |
 | 4 — Open WebUI Mode | Not started | Complete Open WebUI inference routing |
 | 5 — Production Chat | Not started | Production chat features and recovery |
@@ -29,13 +29,13 @@ Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without a
 - The official UI was user-confirmed before the final mixed-route writes; the final state was verified through the same chat's authenticated API readback and local SQLite. No browser-driver interaction was used.
 
 ## Immediate next work
-1. Inspect installed Rust, Qt 6, QML modules, and Rust↔Qt options without changing system configuration.
-2. Select a maintainable Rust/Qt integration based on the live environment and official documentation.
-3. Build the smallest runnable native vertical slice: app shell, local SQLite repository, and direct-provider streaming path; keep Open WebUI optional.
-4. Add secure credential storage using Linux Secret Service/libsecret-compatible facilities; do not reuse `.env` as product credential storage.
-5. Update this roadmap and commit each verified working checkpoint.
+1. Close the remaining M0 Step 14 acceptance gap: refresh the exact same Open WebUI chat and visually confirm the final mixed-route conversation still renders. API/SQLite readback is recorded, but is not a substitute for this UI check.
+2. After that check, begin Milestone 2: authentication/capability discovery, import/upload, ID mappings, durable queue, and reconciliation/conflict foundations.
+3. Keep the native app useful with Open WebUI unavailable; continue testing local persistence and direct inference independently from the optional sync path.
+4. Do not use the browser driver for routine API/sync checks; use authenticated REST and local SQLite. The one remaining UI acceptance can be confirmed directly in the official frontend.
 
 ## Checkpoint/verification log
 - Research baseline commits: `edcdc9c`, `5ede787`, `709e797`, `c131f36`, `9c043bb`.
-- Milestone 0 probe: Rust formatting, all spike tests, and clippy with warnings denied passed. Live direct inference, chat creation/update/readback, manual UI visibility, user-entered UI continuation, local pull, delegated search, source normalization, direct-after-search routing, and final local/remote tree consistency passed. Secrets remained in ignored `.env` (mode `0600`) and were not emitted.
-- Known limitation: the spike uses synchronous Rust HTTP and a prototype SQLite schema. It does not implement the production sync queue, conflict resolution, UI, or secure OS credential storage; those belong to later milestones.
+- Milestone 0 commit: `e751d85`. Rust formatting, all spike tests, and clippy with warnings denied passed. Live direct inference, chat creation/update/readback, user-confirmed UI visibility, UI-originated continuation, local pull, delegated search, source normalization, direct-after-search routing, and final local/remote tree consistency passed. Secrets remained in ignored `.env` (mode `0600`) and were not emitted.
+- Milestone 1 verification: `cargo fmt --all -- --check`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --workspace --release`, and `bash scripts/smoke-native-app.sh` passed. The smoke uses an in-process debug-only local provider and temporary XDG data; it verified native QML conversation creation, provider-profile persistence, model discovery, direct SSE response, and assistant-row persistence. A separate live Secret Service test stored/read/deleted a synthetic credential. An app-level Ollama Cloud call remains deferred; M0's live direct provider smoke is the external-provider evidence, and M1 is covered by local HTTP fixtures.
+- Known limitation: no production synchronization engine, Open WebUI credentials/capability discovery, or conflict handling exists yet. The final mixed-route Open WebUI view still needs the Step 14 visual confirmation before Milestone 2.

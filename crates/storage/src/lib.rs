@@ -1,0 +1,446 @@
+use conversation_model::{
+    ContentBlock, Conversation, ConversationId, Message, MessageId, MessageRole,
+};
+use omarchy_owui_secret_storage::CredentialId;
+use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::BTreeMap;
+use std::path::Path;
+use thiserror::Error;
+use uuid::Uuid;
+
+#[derive(Debug, Error)]
+pub enum StorageError {
+    #[error(transparent)]
+    Sqlite(#[from] rusqlite::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error("invalid identifier in local database: {0}")]
+    InvalidUuid(#[from] uuid::Error),
+    #[error("message {message_id} not found in conversation {conversation_id}")]
+    MessageNotFound {
+        conversation_id: ConversationId,
+        message_id: MessageId,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConversationSummary {
+    pub id: ConversationId,
+    pub title: String,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProviderProfile {
+    pub id: Uuid,
+    pub name: String,
+    pub base_url: String,
+    pub default_model: Option<String>,
+    pub credential_id: Option<CredentialId>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+pub struct SqliteRepository {
+    connection: Connection,
+}
+
+impl SqliteRepository {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, StorageError> {
+        Self::from_connection(Connection::open(path)?)
+    }
+
+    pub fn open_in_memory() -> Result<Self, StorageError> {
+        Self::from_connection(Connection::open_in_memory()?)
+    }
+
+    fn from_connection(connection: Connection) -> Result<Self, StorageError> {
+        connection.pragma_update(None, "foreign_keys", "ON")?;
+        connection.execute_batch(
+            "CREATE TABLE IF NOT EXISTS conversations (
+                id TEXT PRIMARY KEY NOT NULL,
+                title TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                active_message_id TEXT,
+                remote_mappings_json TEXT NOT NULL,
+                FOREIGN KEY (id, active_message_id)
+                    REFERENCES messages(conversation_id, message_id)
+                    DEFERRABLE INITIALLY DEFERRED
+            );
+            CREATE TABLE IF NOT EXISTS messages (
+                sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                conversation_id TEXT NOT NULL,
+                message_id TEXT NOT NULL,
+                parent_message_id TEXT,
+                role_json TEXT NOT NULL,
+                timestamp_ms INTEGER NOT NULL,
+                provider TEXT,
+                model TEXT,
+                content_blocks_json TEXT NOT NULL,
+                metadata_json TEXT NOT NULL,
+                UNIQUE (conversation_id, message_id),
+                FOREIGN KEY (conversation_id)
+                    REFERENCES conversations(id) ON DELETE CASCADE,
+                FOREIGN KEY (conversation_id, parent_message_id)
+                    REFERENCES messages(conversation_id, message_id)
+                    DEFERRABLE INITIALLY DEFERRED
+            );
+            CREATE INDEX IF NOT EXISTS messages_by_conversation_sequence
+                ON messages(conversation_id, sequence);
+            CREATE INDEX IF NOT EXISTS conversations_by_updated
+                ON conversations(updated_at_ms DESC);
+            CREATE TABLE IF NOT EXISTS provider_profiles (
+                id TEXT PRIMARY KEY NOT NULL,
+                name TEXT NOT NULL,
+                base_url TEXT NOT NULL,
+                default_model TEXT,
+                credential_id TEXT,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS provider_profiles_by_updated
+                ON provider_profiles(updated_at_ms DESC);",
+        )?;
+        Ok(Self { connection })
+    }
+
+    pub fn save_conversation(&mut self, conversation: &Conversation) -> Result<(), StorageError> {
+        let transaction = self.connection.transaction()?;
+        let id = conversation.id.to_string();
+        let active_message_id = conversation.active_message_id.map(|id| id.to_string());
+        let remote_mappings = serde_json::to_string(&conversation.remote_mappings)?;
+
+        transaction.execute(
+            "INSERT INTO conversations (
+                id, title, created_at_ms, updated_at_ms,
+                active_message_id, remote_mappings_json
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            ON CONFLICT(id) DO UPDATE SET
+                title = excluded.title,
+                updated_at_ms = excluded.updated_at_ms,
+                active_message_id = excluded.active_message_id,
+                remote_mappings_json = excluded.remote_mappings_json",
+            params![
+                id,
+                conversation.title,
+                conversation.created_at_ms,
+                conversation.updated_at_ms,
+                active_message_id,
+                remote_mappings,
+            ],
+        )?;
+
+        for message in &conversation.messages {
+            save_message(&transaction, &id, message)?;
+        }
+
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub fn load_conversation(
+        &self,
+        id: ConversationId,
+    ) -> Result<Option<Conversation>, StorageError> {
+        let id_text = id.to_string();
+        let header = self
+            .connection
+            .query_row(
+                "SELECT title, created_at_ms, updated_at_ms,
+                        active_message_id, remote_mappings_json
+                 FROM conversations WHERE id = ?1",
+                [&id_text],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, String>(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((title, created_at_ms, updated_at_ms, active_id, mappings_json)) = header else {
+            return Ok(None);
+        };
+
+        let remote_mappings = serde_json::from_str::<BTreeMap<String, String>>(&mappings_json)?;
+        let records = {
+            let mut statement = self.connection.prepare(
+                "SELECT message_id, parent_message_id, role_json, timestamp_ms,
+                        provider, model, content_blocks_json, metadata_json
+                 FROM messages WHERE conversation_id = ?1 ORDER BY sequence",
+            )?;
+            let rows = statement.query_map([&id_text], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        let mut messages = Vec::with_capacity(records.len());
+        for (
+            message_id,
+            parent_id,
+            role_json,
+            timestamp_ms,
+            provider,
+            model,
+            blocks_json,
+            metadata_json,
+        ) in records
+        {
+            messages.push(Message {
+                id: MessageId(Uuid::parse_str(&message_id)?),
+                parent_id: parent_id
+                    .map(|parent_id| Uuid::parse_str(&parent_id).map(MessageId))
+                    .transpose()?,
+                role: serde_json::from_str::<MessageRole>(&role_json)?,
+                timestamp_ms,
+                provider,
+                model,
+                content_blocks: serde_json::from_str::<Vec<ContentBlock>>(&blocks_json)?,
+                metadata: serde_json::from_str(&metadata_json)?,
+            });
+        }
+
+        Ok(Some(Conversation {
+            id,
+            title,
+            created_at_ms,
+            updated_at_ms,
+            active_message_id: active_id
+                .map(|active_id| Uuid::parse_str(&active_id).map(MessageId))
+                .transpose()?,
+            messages,
+            remote_mappings,
+        }))
+    }
+
+    pub fn update_message_content(
+        &mut self,
+        conversation_id: ConversationId,
+        message_id: MessageId,
+        content_blocks: Vec<ContentBlock>,
+        updated_at_ms: i64,
+    ) -> Result<(), StorageError> {
+        let transaction = self.connection.transaction()?;
+        let content_blocks_json = serde_json::to_string(&content_blocks)?;
+        let conversation_id_text = conversation_id.to_string();
+        let message_id_text = message_id.to_string();
+        let updated = transaction.execute(
+            "UPDATE messages SET content_blocks_json = ?1
+             WHERE conversation_id = ?2 AND message_id = ?3",
+            params![content_blocks_json, conversation_id_text, message_id_text],
+        )?;
+        if updated == 0 {
+            return Err(StorageError::MessageNotFound {
+                conversation_id,
+                message_id,
+            });
+        }
+        transaction.execute(
+            "UPDATE conversations
+             SET updated_at_ms = MAX(updated_at_ms, ?1)
+             WHERE id = ?2",
+            params![updated_at_ms, conversation_id_text],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub fn list_conversations(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<ConversationSummary>, StorageError> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let records = {
+            let mut statement = self.connection.prepare(
+                "SELECT id, title, updated_at_ms
+                 FROM conversations
+                 ORDER BY updated_at_ms DESC, id DESC
+                 LIMIT ?1",
+            )?;
+            let rows = statement.query_map([limit], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        records
+            .into_iter()
+            .map(|(id, title, updated_at_ms)| {
+                Ok(ConversationSummary {
+                    id: ConversationId(Uuid::parse_str(&id)?),
+                    title,
+                    updated_at_ms,
+                })
+            })
+            .collect()
+    }
+
+    pub fn save_provider_profile(&mut self, profile: &ProviderProfile) -> Result<(), StorageError> {
+        self.connection.execute(
+            "INSERT INTO provider_profiles (
+                id, name, base_url, default_model, credential_id,
+                created_at_ms, updated_at_ms
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                base_url = excluded.base_url,
+                default_model = excluded.default_model,
+                credential_id = excluded.credential_id,
+                updated_at_ms = excluded.updated_at_ms",
+            params![
+                profile.id.to_string(),
+                profile.name,
+                profile.base_url,
+                profile.default_model,
+                profile.credential_id.map(|id| id.to_string()),
+                profile.created_at_ms,
+                profile.updated_at_ms,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_provider_profile(&self, id: Uuid) -> Result<Option<ProviderProfile>, StorageError> {
+        let record = self
+            .connection
+            .query_row(
+                "SELECT name, base_url, default_model, credential_id,
+                        created_at_ms, updated_at_ms
+                 FROM provider_profiles WHERE id = ?1",
+                [id.to_string()],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, i64>(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((name, base_url, default_model, credential_id, created_at_ms, updated_at_ms)) =
+            record
+        else {
+            return Ok(None);
+        };
+
+        Ok(Some(ProviderProfile {
+            id,
+            name,
+            base_url,
+            default_model,
+            credential_id: credential_id
+                .map(|credential_id| Uuid::parse_str(&credential_id).map(CredentialId))
+                .transpose()?,
+            created_at_ms,
+            updated_at_ms,
+        }))
+    }
+
+    pub fn list_provider_profiles(&self) -> Result<Vec<ProviderProfile>, StorageError> {
+        let records = {
+            let mut statement = self.connection.prepare(
+                "SELECT id, name, base_url, default_model, credential_id,
+                        created_at_ms, updated_at_ms
+                 FROM provider_profiles
+                 ORDER BY updated_at_ms DESC, id DESC",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, i64>(6)?,
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        records
+            .into_iter()
+            .map(
+                |(
+                    id,
+                    name,
+                    base_url,
+                    default_model,
+                    credential_id,
+                    created_at_ms,
+                    updated_at_ms,
+                )| {
+                    Ok(ProviderProfile {
+                        id: Uuid::parse_str(&id)?,
+                        name,
+                        base_url,
+                        default_model,
+                        credential_id: credential_id
+                            .map(|credential_id| Uuid::parse_str(&credential_id).map(CredentialId))
+                            .transpose()?,
+                        created_at_ms,
+                        updated_at_ms,
+                    })
+                },
+            )
+            .collect()
+    }
+}
+
+fn save_message(
+    transaction: &rusqlite::Transaction<'_>,
+    conversation_id: &str,
+    message: &Message,
+) -> Result<(), StorageError> {
+    let role_json = serde_json::to_string(&message.role)?;
+    let content_blocks_json = serde_json::to_string(&message.content_blocks)?;
+    let metadata_json = serde_json::to_string(&message.metadata)?;
+
+    transaction.execute(
+        "INSERT INTO messages (
+            conversation_id, message_id, parent_message_id, role_json,
+            timestamp_ms, provider, model, content_blocks_json, metadata_json
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+        ON CONFLICT(conversation_id, message_id) DO UPDATE SET
+            parent_message_id = excluded.parent_message_id,
+            role_json = excluded.role_json,
+            timestamp_ms = excluded.timestamp_ms,
+            provider = excluded.provider,
+            model = excluded.model,
+            content_blocks_json = excluded.content_blocks_json,
+            metadata_json = excluded.metadata_json",
+        params![
+            conversation_id,
+            message.id.to_string(),
+            message.parent_id.map(|id| id.to_string()),
+            role_json,
+            message.timestamp_ms,
+            message.provider,
+            message.model,
+            content_blocks_json,
+            metadata_json,
+        ],
+    )?;
+    Ok(())
+}

@@ -1,0 +1,11 @@
+[package]
+name = "omarchy-owui-secret-storage"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+
+[dependencies]
+keyring = { version = "=3.6.3", default-features = false, features = ["crypto-rust", "linux-native-sync-persistent"] }
+thiserror = "2.0"
+uuid = { version = "1.26", features = ["v4"] }
+zeroize = "1.8"

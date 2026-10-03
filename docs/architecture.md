@@ -1,6 +1,6 @@
-# Architecture (research baseline)
+# Architecture
 
-**Status:** Milestone 0 research baseline, not yet validated by the mandatory live spike. Scope is governed by `../PROJECT_GOAL.md`.
+**Status:** Milestone 0 protocol/data feasibility and API/local-tree evidence are verified; the final mixed-route Open WebUI page was not visually refreshed and remains pending before Milestone 2. Milestone 1 Direct Client is verified complete (2026-10-03). Scope is governed by `../PROJECT_GOAL.md`.
 
 ## Product boundary
 Native Linux Rust core and Qt Quick/QML presentation. Direct inference is the normal path. SQLite is primary local persistence. Open WebUI is an optional sync target and the delegated capability execution path when explicitly requested. It is not a mandatory intermediary for ordinary hybrid inference. No browser UI, local tool runtime, or locally implemented Open WebUI capabilities.
@@ -31,7 +31,19 @@ Higher layers depend on capabilities and canonical types rather than Open WebUI 
 `QML -> app-core -> local repository (SQLite)`; inference independently goes through an explicit direct-provider or Open WebUI route. A durable sync worker reads/writes the repository and communicates with Open WebUI. UI renders cached local state without waiting on either remote service.
 
 ## Qt / Rust choice
-CXX-Qt is the leading candidate because its documentation describes Rust-defined QObjects/QML elements and Cargo/CMake builds. Validate installed Qt 6, QML modules, qmake, and Linux buildability before selecting it as a hard dependency. C++ is limited to integration requirements.
+CXX-Qt 0.10.0 is accepted for the native shell (see ADR-0003). The Rust binary embeds Qt Quick/QML, exposes a thin QObject bridge, and uses `CxxQtThread` to queue worker results onto the Qt event loop. The headless QML smoke test creates and lists a conversation, saves a provider profile, discovers models, and streams a mock direct response into SQLite. The build uses `QMAKE=/usr/bin/qmake6` per process and does not modify system configuration. `cxx` 1.0.176 and `cxx-gen` 0.7.176 are pinned to the matching CXX-Qt 0.10 ABI used by the tested Cargo example. Host-only warnings remain from Qt headers under GCC 16 and the configured Gold linker; no Rust lint warnings remain.
+
+## Direct provider and turn path (Milestone 1)
+
+`provider-openai` resolves `/models` and `/chat/completions` relative to the configured OpenAI-compatible base URL. The completion request is streamed; SSE content/reasoning deltas and `[DONE]` are parsed incrementally. The provider adapter serializes only the active canonical branch and does not send local IDs. Model configuration is stored in SQLite with a `CredentialId` reference; the key itself is loaded from Secret Service. Provider/network work runs on a worker thread, and QML receives updates through `CxxQtThread`. User messages are persisted before dispatch; once the provider accepts the streaming request, an assistant placeholder is persisted and each delta updates that single row, keeping token-time database work bounded.
+
+## Storage/security (Milestone 1)
+Use rusqlite 0.37 for the local repository. Disk reopen, branched-message round trips, idempotent message upserts, active-leaf persistence, and recent-conversation listing are tested. Provider profiles store a `CredentialId` reference only. Credentials use keyring 3.6.3 with `linux-native-sync-persistent` and `crypto-rust`; a synthetic credential was stored/read/deleted against the active Secret Service. No plaintext credential fallback or SQLite key field exists.
+
+## Milestone 1 implementation checkpoint
+The direct-only app is a runnable Rust workspace with Qt/QML conversation list and transcript, provider setup/model discovery, direct OpenAI-compatible streaming, and local persistence. The UI and provider path require no Open WebUI instance. Open WebUI sync/search are not implemented in this milestone. The final post-write official Open WebUI visual check from M0 remains pending before Milestone 2.
+
+[^cxxqt]: See [ADR-0003](decisions/0003-cxx-qt-app-shell.md) for the cited official documentation and the live environment probe.
 
 ## Storage/security choices to validate
 SQLite via rusqlite or SQLx remains open pending first vertical-slice needs. Linux Secret Service via a maintained Rust D-Bus binding is the target; test availability/failure behavior when no unlocked service exists. Never fall back to plaintext credentials.

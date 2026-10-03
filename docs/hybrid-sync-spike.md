@@ -1,6 +1,6 @@
 # Critical hybrid synchronization spike
 
-**Milestone 0 status: VERIFIED COMPLETE (2026-10-03), with the final official-UI view user-confirmed before the mixed-route API updates.** The following evidence was produced against Open WebUI `0.11.4`, with WebSocket support enabled, using the test model `nemotron-3-nano:30b` (direct Ollama Cloud tag `nemotron-3-nano:30b-cloud`). No browser-driver interaction was used. The final remote state was checked through authenticated REST and the local SQLite store.
+**Milestone 0 status: protocol/data feasibility VERIFIED (2026-10-03); final post-write official-UI visual refresh remains pending before Milestone 2.** The following evidence was produced against Open WebUI `0.11.4`, with WebSocket support enabled, using the test model `nemotron-3-nano:30b` (direct Ollama Cloud tag `nemotron-3-nano:30b-cloud`). No browser-driver interaction was used. The final remote state was checked through authenticated REST and the local SQLite store.
 
 ## Required flow and evidence
 
@@ -44,7 +44,7 @@ The spike also supports `direct <remote-chat-id> <prompt>` and `search <remote-c
 
 ## Go/no-go and remaining scope
 
-**Go for Milestone 1.** The mandatory protocol feasibility gate passed; this authorizes the next milestone, not a production synchronization engine. The spike is synchronous, has no durable retry/outbox or conflict handling, uses prototype domain/storage types, and has no native UI or OS Secret Service integration. Those remain later milestone work. The final mixed-route UI was not visually re-opened after the last API writes; the final remote record and local SQLite tree were read back and validated.
+**Go for Milestone 1 only.** The direct-provider, synchronization, search, source-normalization, and API/local-tree feasibility checks passed. Milestone 1 is the direct-only client and does not implement the synchronization engine. Hold Milestone 2 until the post-write mixed-route conversation is visually checked in the official Open WebUI frontend, because the API/SQLite verification does not prove UI rendering. The probe remains synchronous and does not implement durable retry/outbox or conflict handling, and it has no native UI or OS Secret Service integration.
 
 ## References
 - https://docs.openwebui.com/reference/api-flow
