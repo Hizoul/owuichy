@@ -2,11 +2,14 @@ use conversation_model::{
     ContentBlock, Conversation, ConversationId, Message, MessageId, MessageRole,
 };
 use omarchy_owui_secret_storage::CredentialId;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::collections::BTreeMap;
 use std::path::Path;
 use thiserror::Error;
 use uuid::Uuid;
+
+mod sync_queue;
+pub use sync_queue::{SyncObjectType, SyncOperation, SyncQueueItem, SyncQueueState};
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -21,6 +24,8 @@ pub enum StorageError {
         instance_id: String,
         remote_chat_id: String,
     },
+    #[error("invalid sync queue {field} stored in database: {value}")]
+    InvalidSyncQueueValue { field: String, value: String },
     #[error("message {message_id} not found in conversation {conversation_id}")]
     MessageNotFound {
         conversation_id: ConversationId,
@@ -163,7 +168,26 @@ impl SqliteRepository {
                 updated_at_ms INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS openwebui_instances_by_updated
-                ON openwebui_instances(updated_at_ms DESC);",
+                ON openwebui_instances(updated_at_ms DESC);
+            CREATE TABLE IF NOT EXISTS sync_queue (
+                id TEXT PRIMARY KEY NOT NULL,
+                backend TEXT NOT NULL,
+                object_type TEXT NOT NULL,
+                object_id TEXT NOT NULL,
+                operation TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL,
+                attempt_count INTEGER NOT NULL DEFAULT 0,
+                next_attempt_at_ms INTEGER NOT NULL,
+                last_error TEXT,
+                state TEXT NOT NULL,
+                generation INTEGER NOT NULL DEFAULT 1,
+                lease_until_ms INTEGER,
+                UNIQUE (backend, object_type, object_id, operation)
+            );
+            CREATE INDEX IF NOT EXISTS sync_queue_due
+                ON sync_queue(backend, state, next_attempt_at_ms, created_at_ms);
+            CREATE INDEX IF NOT EXISTS sync_queue_by_object
+                ON sync_queue(backend, object_type, object_id);",
         )?;
         let has_remote_mappings = {
             let mut statement = connection.prepare("PRAGMA table_info(messages)")?;
@@ -185,53 +209,7 @@ impl SqliteRepository {
 
     pub fn save_conversation(&mut self, conversation: &Conversation) -> Result<(), StorageError> {
         let transaction = self.connection.transaction()?;
-        let id = conversation.id.to_string();
-        let active_message_id = conversation.active_message_id.map(|id| id.to_string());
-        let remote_mappings = serde_json::to_string(&conversation.remote_mappings)?;
-        let existing_mappings = {
-            let mut statement = transaction
-                .prepare("SELECT id, remote_mappings_json FROM conversations WHERE id <> ?1")?;
-            let rows = statement.query_map([&id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        for (_, mappings_json) in existing_mappings {
-            let existing = serde_json::from_str::<BTreeMap<String, String>>(&mappings_json)?;
-            for (instance_id, remote_chat_id) in &conversation.remote_mappings {
-                if existing.get(instance_id) == Some(remote_chat_id) {
-                    return Err(StorageError::DuplicateRemoteMapping {
-                        instance_id: instance_id.clone(),
-                        remote_chat_id: remote_chat_id.clone(),
-                    });
-                }
-            }
-        }
-
-        transaction.execute(
-            "INSERT INTO conversations (
-                id, title, created_at_ms, updated_at_ms,
-                active_message_id, remote_mappings_json
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-            ON CONFLICT(id) DO UPDATE SET
-                title = excluded.title,
-                updated_at_ms = excluded.updated_at_ms,
-                active_message_id = excluded.active_message_id,
-                remote_mappings_json = excluded.remote_mappings_json",
-            params![
-                id,
-                conversation.title,
-                conversation.created_at_ms,
-                conversation.updated_at_ms,
-                active_message_id,
-                remote_mappings,
-            ],
-        )?;
-
-        for message in &conversation.messages {
-            save_message(&transaction, &id, message)?;
-        }
-
+        save_conversation_in_transaction(&transaction, conversation)?;
         transaction.commit()?;
         Ok(())
     }
@@ -636,8 +614,61 @@ impl SqliteRepository {
     }
 }
 
+fn save_conversation_in_transaction(
+    transaction: &Transaction<'_>,
+    conversation: &Conversation,
+) -> Result<(), StorageError> {
+    let id = conversation.id.to_string();
+    let active_message_id = conversation.active_message_id.map(|id| id.to_string());
+    let remote_mappings = serde_json::to_string(&conversation.remote_mappings)?;
+    let existing_mappings = {
+        let mut statement = transaction
+            .prepare("SELECT id, remote_mappings_json FROM conversations WHERE id <> ?1")?;
+        let rows = statement.query_map([&id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for (_, mappings_json) in existing_mappings {
+        let existing = serde_json::from_str::<BTreeMap<String, String>>(&mappings_json)?;
+        for (instance_id, remote_chat_id) in &conversation.remote_mappings {
+            if existing.get(instance_id) == Some(remote_chat_id) {
+                return Err(StorageError::DuplicateRemoteMapping {
+                    instance_id: instance_id.clone(),
+                    remote_chat_id: remote_chat_id.clone(),
+                });
+            }
+        }
+    }
+
+    transaction.execute(
+        "INSERT INTO conversations (
+            id, title, created_at_ms, updated_at_ms,
+            active_message_id, remote_mappings_json
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        ON CONFLICT(id) DO UPDATE SET
+            title = excluded.title,
+            updated_at_ms = excluded.updated_at_ms,
+            active_message_id = excluded.active_message_id,
+            remote_mappings_json = excluded.remote_mappings_json",
+        params![
+            id,
+            conversation.title,
+            conversation.created_at_ms,
+            conversation.updated_at_ms,
+            active_message_id,
+            remote_mappings,
+        ],
+    )?;
+
+    for message in &conversation.messages {
+        save_message(transaction, &id, message)?;
+    }
+    Ok(())
+}
+
 fn save_message(
-    transaction: &rusqlite::Transaction<'_>,
+    transaction: &Transaction<'_>,
     conversation_id: &str,
     message: &Message,
 ) -> Result<(), StorageError> {

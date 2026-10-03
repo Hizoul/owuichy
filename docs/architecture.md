@@ -7,12 +7,10 @@ Native Linux Rust core and Qt Quick/QML presentation. Direct inference is the no
 
 ## Responsibility and dependency direction
 - `conversation-model`: provider-independent conversation tree, content blocks, IDs, route and sync policy.
-- `storage`: SQLite repository, migrations, local transaction boundaries and durable outbox.
-- `inference`: route selection and provider abstractions; routing decisions are explicit, not hidden in HTTP clients.
+- `storage`: SQLite repository, migrations, local transaction boundaries, and the durable per-backend sync outbox.
+- `app-core`: orchestration, direct/Open WebUI route selection, remote mappings/import/export, transient retry policy, conflict classification, and one-item async queue processing. Provider adapters own transport, not route choice.
 - `provider-openai`: OpenAI-compatible discovery/completion/stream protocols and explicit capability metadata.
 - `openwebui-protocol`: Open WebUI-specific REST, streaming/event, auth and version-compatibility behavior.
-- `sync-engine`: durable retries, remote mappings, reconciliation/conflict detection; no inference ownership.
-- `app-core`: orchestration and local-state interface exposed to UI.
 - `app/qml`: Qt Quick presentation only; no network/storage policy.
 - `platform-linux`, `secret-storage`, `ipc`, and thin `omarchy-plugin`: platform boundaries. Credentials must not enter plain config or SQLite.
 
@@ -38,20 +36,20 @@ CXX-Qt 0.10.0 is accepted for the native shell (see ADR-0003). The Rust binary e
 `provider-openai` resolves `/models` and `/chat/completions` relative to the configured OpenAI-compatible base URL. The completion request is streamed; SSE content/reasoning deltas and `[DONE]` are parsed incrementally. The provider adapter serializes only the active canonical branch and does not send local IDs. Model configuration is stored in SQLite with a `CredentialId` reference; the key itself is loaded from Secret Service. Provider/network work runs on a worker thread, and QML receives updates through `CxxQtThread`. User messages are persisted before dispatch; once the provider accepts the streaming request, an assistant placeholder is persisted and each delta updates that single row, keeping token-time database work bounded.
 
 ## Storage/security (Milestone 1)
-Use rusqlite 0.37 for the local repository. Disk reopen, branched-message round trips, idempotent message upserts, active-leaf persistence, and recent-conversation listing are tested. Provider profiles store a `CredentialId` reference only. Credentials use keyring 3.6.3 with `linux-native-sync-persistent` and `crypto-rust`; a synthetic credential was stored/read/deleted against the active Secret Service. No plaintext credential fallback or SQLite key field exists.
+Use rusqlite 0.37 for the local repository. Disk reopen, branched-message round trips, idempotent message upserts, active-leaf persistence, remote-ID mapping migrations, queue lease/retry transitions, and atomic conversation+outbox transactions are tested. Provider profiles store a `CredentialId` reference only. Credentials use keyring 3.6.3 with `linux-native-sync-persistent` and `crypto-rust`; a synthetic credential was stored/read/deleted against the active Secret Service. No plaintext credential fallback or SQLite key field exists.
 
 ## Milestone 1 implementation checkpoint
 The direct-only app is a runnable Rust workspace with Qt/QML conversation list and transcript, provider setup/model discovery, direct OpenAI-compatible streaming, and local persistence. The UI and provider path require no Open WebUI instance. Open WebUI sync/search are not implemented in this milestone. The final M0 UI refresh confirmed the latest direct reply; search source-card rendering was not separately reported and remains a Milestone 3 UI check.
 
 [^cxxqt]: See [ADR-0003](decisions/0003-cxx-qt-app-shell.md) for the cited official documentation and the live environment probe.
 
-## Storage/security choices to validate
-SQLite via rusqlite or SQLx remains open pending first vertical-slice needs. Linux Secret Service via a maintained Rust D-Bus binding is the target; test availability/failure behavior when no unlocked service exists. Never fall back to plaintext credentials.
+## Current storage/security boundaries (Milestones 1–2)
+SQLite via rusqlite 0.37 and Linux Secret Service via keyring 3.6.3 are implemented and tested. The outbox uses expiring processing leases, per-object generations, capped exponential retry scheduling, and Conflict/Error terminal states. App-core processes one due conversation-upsert per invocation; the native UI does not yet schedule it on startup/reconnect or surface its states. Credentials never fall back to plaintext.
 
 ## Milestone 0 result and remaining architecture work
 The mandatory live spike passed against Open WebUI 0.11.4 and Ollama Cloud. Direct generation, local persistence, remote chat creation/update/readback, an official-UI visibility check (user-confirmed on the exact chat), UI-originated continuation and pull, direct-after-sync inference, server-side Web Search, source normalization, and final local/remote tree consistency are recorded in `hybrid-sync-spike.md`. In the tested deployment, search results were encoded in `message.output` function-call records; the separate `message.sources` list was empty. The protocol adapter now parses the correlated `search_web` output into local `Source` values.
 
-This validates feasibility, not verified production synchronization. The production REST client and credential-backed instance profile support auth/capability discovery, whole-tree import/export, instance-scoped local/remote mappings, and create/update followed by exact GET readback; local mock-server and Secret Service integration tests exercise those paths. Live-instance readback, durable outbox, conflict/retry/reconnect handling, and native sync status remain incomplete. The final M0 mixed-route state was re-read through authenticated API and SQLite; after those writes, the user refreshed the official chat and confirmed the latest direct reply was visible. Search source-card rendering was not separately confirmed.
+This validates feasibility, not verified production synchronization. The production REST client and credential-backed instance profile support auth/capability discovery, whole-tree import/export, scoped local/remote mappings, and create/update followed by exact GET readback; app-core integration and local mock-server/Secret Service tests exercise those paths. A durable SQLite outbox provides atomic conversation+enqueue writes, retries, lease recovery, generation/lease fencing, and explicit conflict/error states. Live-instance readback, automatic startup/reconnect scheduling, per-conversation sync policy, conflict resolution UI, and native sync status remain incomplete. Search source-card rendering was not separately confirmed.
 
 ## Sources (consulted 2026-10-03)
 - Open WebUI API endpoints: https://docs.openwebui.com/reference/api-endpoints

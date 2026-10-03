@@ -1,0 +1,412 @@
+use super::{save_conversation_in_transaction, SqliteRepository, StorageError};
+use conversation_model::Conversation;
+use rusqlite::{params, OptionalExtension, Transaction};
+use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SyncObjectType {
+    Conversation,
+    Message,
+}
+
+impl SyncObjectType {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Conversation => "conversation",
+            Self::Message => "message",
+        }
+    }
+
+    fn parse(value: &str) -> Result<Self, StorageError> {
+        match value {
+            "conversation" => Ok(Self::Conversation),
+            "message" => Ok(Self::Message),
+            other => Err(StorageError::InvalidSyncQueueValue {
+                field: "object_type".into(),
+                value: other.into(),
+            }),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SyncOperation {
+    Upsert,
+    Delete,
+}
+
+impl SyncOperation {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Upsert => "upsert",
+            Self::Delete => "delete",
+        }
+    }
+
+    fn parse(value: &str) -> Result<Self, StorageError> {
+        match value {
+            "upsert" => Ok(Self::Upsert),
+            "delete" => Ok(Self::Delete),
+            other => Err(StorageError::InvalidSyncQueueValue {
+                field: "operation".into(),
+                value: other.into(),
+            }),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SyncQueueState {
+    Pending,
+    Processing,
+    Completed,
+    Conflict,
+    Error,
+}
+
+impl SyncQueueState {
+    fn parse(value: &str) -> Result<Self, StorageError> {
+        match value {
+            "pending" => Ok(Self::Pending),
+            "processing" => Ok(Self::Processing),
+            "completed" => Ok(Self::Completed),
+            "conflict" => Ok(Self::Conflict),
+            "error" => Ok(Self::Error),
+            other => Err(StorageError::InvalidSyncQueueValue {
+                field: "state".into(),
+                value: other.into(),
+            }),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SyncQueueItem {
+    pub id: Uuid,
+    pub backend: String,
+    pub object_type: SyncObjectType,
+    pub object_id: String,
+    pub operation: SyncOperation,
+    pub created_at_ms: i64,
+    pub attempt_count: i64,
+    pub next_attempt_at_ms: i64,
+    pub last_error: Option<String>,
+    pub state: SyncQueueState,
+    pub generation: i64,
+    pub lease_until_ms: Option<i64>,
+}
+
+type RawSyncQueueItem = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    i64,
+    i64,
+    Option<String>,
+    String,
+    i64,
+    Option<i64>,
+);
+
+const SELECT_ITEM: &str = "SELECT id, backend, object_type, object_id, operation,
+    created_at_ms, attempt_count, next_attempt_at_ms, last_error, state,
+    generation, lease_until_ms FROM sync_queue";
+
+fn parse_item(raw: RawSyncQueueItem) -> Result<SyncQueueItem, StorageError> {
+    Ok(SyncQueueItem {
+        id: Uuid::parse_str(&raw.0)?,
+        backend: raw.1,
+        object_type: SyncObjectType::parse(&raw.2)?,
+        object_id: raw.3,
+        operation: SyncOperation::parse(&raw.4)?,
+        created_at_ms: raw.5,
+        attempt_count: raw.6,
+        next_attempt_at_ms: raw.7,
+        last_error: raw.8,
+        state: SyncQueueState::parse(&raw.9)?,
+        generation: raw.10,
+        lease_until_ms: raw.11,
+    })
+}
+
+fn load_raw(
+    connection: &rusqlite::Connection,
+    id: Uuid,
+) -> Result<Option<RawSyncQueueItem>, StorageError> {
+    Ok(connection
+        .query_row(
+            &format!("{SELECT_ITEM} WHERE id = ?1"),
+            [id.to_string()],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                    row.get(9)?,
+                    row.get(10)?,
+                    row.get(11)?,
+                ))
+            },
+        )
+        .optional()?)
+}
+
+fn enqueue_sync_in_transaction(
+    transaction: &Transaction<'_>,
+    backend: &str,
+    object_type: SyncObjectType,
+    object_id: &str,
+    operation: SyncOperation,
+    now_ms: i64,
+) -> Result<SyncQueueItem, StorageError> {
+    transaction.execute(
+        "INSERT INTO sync_queue (
+            id, backend, object_type, object_id, operation, created_at_ms,
+            attempt_count, next_attempt_at_ms, state, generation
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?6, 'pending', 1)
+        ON CONFLICT (backend, object_type, object_id, operation) DO UPDATE SET
+            attempt_count = 0,
+            next_attempt_at_ms = excluded.next_attempt_at_ms,
+            last_error = NULL,
+            state = 'pending',
+            generation = sync_queue.generation + 1,
+            lease_until_ms = NULL",
+        params![
+            Uuid::new_v4().to_string(),
+            backend,
+            object_type.as_str(),
+            object_id,
+            operation.as_str(),
+            now_ms,
+        ],
+    )?;
+    let raw = transaction.query_row(
+        &format!(
+            "{SELECT_ITEM} WHERE backend = ?1 AND object_type = ?2 AND object_id = ?3 AND operation = ?4"
+        ),
+        params![backend, object_type.as_str(), object_id, operation.as_str()],
+        |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+                row.get(7)?,
+                row.get(8)?,
+                row.get(9)?,
+                row.get(10)?,
+                row.get(11)?,
+            ))
+        },
+    )?;
+    parse_item(raw)
+}
+
+impl SqliteRepository {
+    pub fn enqueue_sync(
+        &mut self,
+        backend: &str,
+        object_type: SyncObjectType,
+        object_id: &str,
+        operation: SyncOperation,
+        now_ms: i64,
+    ) -> Result<SyncQueueItem, StorageError> {
+        let transaction = self.connection.transaction()?;
+        let item = enqueue_sync_in_transaction(
+            &transaction,
+            backend,
+            object_type,
+            object_id,
+            operation,
+            now_ms,
+        )?;
+        transaction.commit()?;
+        Ok(item)
+    }
+
+    pub fn save_conversation_and_enqueue_sync(
+        &mut self,
+        conversation: &Conversation,
+        backend: &str,
+        now_ms: i64,
+    ) -> Result<SyncQueueItem, StorageError> {
+        let transaction = self.connection.transaction()?;
+        save_conversation_in_transaction(&transaction, conversation)?;
+        let item = enqueue_sync_in_transaction(
+            &transaction,
+            backend,
+            SyncObjectType::Conversation,
+            &conversation.id.to_string(),
+            SyncOperation::Upsert,
+            now_ms,
+        )?;
+        transaction.commit()?;
+        Ok(item)
+    }
+
+    pub fn claim_next_sync(
+        &mut self,
+        backend: &str,
+        now_ms: i64,
+        lease_duration_ms: i64,
+    ) -> Result<Option<SyncQueueItem>, StorageError> {
+        let transaction = self.connection.transaction()?;
+        let candidate = transaction
+            .query_row(
+                "SELECT id FROM sync_queue
+                 WHERE backend = ?1 AND (
+                    (state = 'pending' AND next_attempt_at_ms <= ?2) OR
+                    (state = 'processing' AND COALESCE(lease_until_ms, 0) <= ?2)
+                 )
+                 ORDER BY next_attempt_at_ms, created_at_ms, id LIMIT 1",
+                params![backend, now_ms],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        let Some(id) = candidate else {
+            transaction.commit()?;
+            return Ok(None);
+        };
+        let lease_until_ms = now_ms.saturating_add(lease_duration_ms.max(1));
+        let changed = transaction.execute(
+            "UPDATE sync_queue SET state = 'processing', attempt_count = attempt_count + 1,
+                lease_until_ms = ?1
+             WHERE id = ?2 AND (
+                (state = 'pending' AND next_attempt_at_ms <= ?3) OR
+                (state = 'processing' AND COALESCE(lease_until_ms, 0) <= ?3)
+             )",
+            params![lease_until_ms, id, now_ms],
+        )?;
+        let item = if changed == 1 {
+            let raw =
+                transaction.query_row(&format!("{SELECT_ITEM} WHERE id = ?1"), [id], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                        row.get(8)?,
+                        row.get(9)?,
+                        row.get(10)?,
+                        row.get(11)?,
+                    ))
+                })?;
+            Some(parse_item(raw)?)
+        } else {
+            None
+        };
+        transaction.commit()?;
+        Ok(item)
+    }
+
+    pub fn schedule_sync_retry(
+        &mut self,
+        item: &SyncQueueItem,
+        next_attempt_at_ms: i64,
+        safe_error: &str,
+    ) -> Result<bool, StorageError> {
+        self.update_claimed_item(
+            item,
+            "pending",
+            Some(next_attempt_at_ms),
+            Some(safe_error),
+            None,
+        )
+    }
+
+    pub fn mark_sync_completed(&mut self, item: &SyncQueueItem) -> Result<bool, StorageError> {
+        self.update_claimed_item(item, "completed", None, None, None)
+    }
+
+    pub fn mark_sync_conflict(
+        &mut self,
+        item: &SyncQueueItem,
+        safe_error: &str,
+    ) -> Result<bool, StorageError> {
+        self.update_claimed_item(item, "conflict", None, Some(safe_error), None)
+    }
+
+    pub fn mark_sync_error(
+        &mut self,
+        item: &SyncQueueItem,
+        safe_error: &str,
+    ) -> Result<bool, StorageError> {
+        self.update_claimed_item(item, "error", None, Some(safe_error), None)
+    }
+
+    fn update_claimed_item(
+        &mut self,
+        item: &SyncQueueItem,
+        state: &str,
+        next_attempt_at_ms: Option<i64>,
+        last_error: Option<&str>,
+        lease_until_ms: Option<i64>,
+    ) -> Result<bool, StorageError> {
+        let changed = self.connection.execute(
+            "UPDATE sync_queue SET state = ?1,
+                next_attempt_at_ms = COALESCE(?2, next_attempt_at_ms),
+                last_error = ?3, lease_until_ms = ?4
+             WHERE id = ?5 AND generation = ?6 AND state = 'processing'
+                AND lease_until_ms IS ?7",
+            params![
+                state,
+                next_attempt_at_ms,
+                last_error,
+                lease_until_ms,
+                item.id.to_string(),
+                item.generation,
+                item.lease_until_ms,
+            ],
+        )?;
+        Ok(changed == 1)
+    }
+
+    pub fn load_sync_item(&self, id: Uuid) -> Result<Option<SyncQueueItem>, StorageError> {
+        load_raw(&self.connection, id)?.map(parse_item).transpose()
+    }
+
+    pub fn list_sync_items_for_object(
+        &self,
+        backend: &str,
+        object_type: SyncObjectType,
+        object_id: &str,
+    ) -> Result<Vec<SyncQueueItem>, StorageError> {
+        let mut statement = self.connection.prepare(&format!(
+            "{SELECT_ITEM} WHERE backend = ?1 AND object_type = ?2 AND object_id = ?3 ORDER BY created_at_ms, id"
+        ))?;
+        let rows =
+            statement.query_map(params![backend, object_type.as_str(), object_id], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                    row.get(9)?,
+                    row.get(10)?,
+                    row.get(11)?,
+                ))
+            })?;
+        rows.map(|row| parse_item(row?)).collect()
+    }
+}

@@ -13,7 +13,7 @@ use omarchy_owui_secret_storage::{
 };
 use omarchy_owui_storage::{
     ConversationSummary, OpenWebUiAuthMode, OpenWebUiInstance, ProviderProfile, SqliteRepository,
-    StorageError,
+    StorageError, SyncObjectType, SyncOperation, SyncQueueItem,
 };
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -52,6 +52,10 @@ pub enum AppCoreError {
     ConversationNotFound(ConversationId),
     #[error("Open WebUI remote read-back did not preserve the uploaded message identities")]
     RemoteMessageIdentityMismatch,
+    #[error("sync queue entry {0} was not found")]
+    SyncQueueItemNotFound(Uuid),
+    #[error("sync queue conversation id is invalid: {0}")]
+    InvalidSyncConversationId(String),
     #[error("saving Open WebUI instance failed ({storage_error}); credential cleanup failed ({cleanup_error})")]
     OpenWebUiInstanceSaveRollback {
         storage_error: StorageError,
@@ -412,6 +416,112 @@ impl AppCore {
         Ok(synchronized)
     }
 
+    pub fn enqueue_openwebui_sync(
+        &mut self,
+        instance_id: Uuid,
+        conversation_id: ConversationId,
+    ) -> Result<SyncQueueItem, AppCoreError> {
+        self.repository
+            .load_openwebui_instance(instance_id)?
+            .ok_or(AppCoreError::OpenWebUiInstanceNotFound(instance_id))?;
+        self.repository
+            .load_conversation(conversation_id)?
+            .ok_or(AppCoreError::ConversationNotFound(conversation_id))?;
+        Ok(self.repository.enqueue_sync(
+            &instance_id.to_string(),
+            SyncObjectType::Conversation,
+            &conversation_id.to_string(),
+            SyncOperation::Upsert,
+            now_ms(),
+        )?)
+    }
+
+    pub fn openwebui_sync_status(
+        &self,
+        instance_id: Uuid,
+        conversation_id: ConversationId,
+    ) -> Result<Option<SyncQueueItem>, AppCoreError> {
+        Ok(self
+            .repository
+            .list_sync_items_for_object(
+                &instance_id.to_string(),
+                SyncObjectType::Conversation,
+                &conversation_id.to_string(),
+            )?
+            .into_iter()
+            .last())
+    }
+
+    pub async fn process_next_openwebui_sync(
+        &mut self,
+        instance_id: Uuid,
+        lease_duration_ms: i64,
+    ) -> Result<Option<SyncQueueItem>, AppCoreError> {
+        self.repository
+            .load_openwebui_instance(instance_id)?
+            .ok_or(AppCoreError::OpenWebUiInstanceNotFound(instance_id))?;
+        let now = now_ms();
+        let Some(item) =
+            self.repository
+                .claim_next_sync(&instance_id.to_string(), now, lease_duration_ms)?
+        else {
+            return Ok(None);
+        };
+
+        if item.object_type != SyncObjectType::Conversation
+            || item.operation != SyncOperation::Upsert
+        {
+            self.repository
+                .mark_sync_error(&item, "Unsupported sync object or operation")?;
+            return self.load_processed_sync_item(item.id);
+        }
+        let local_id = Uuid::parse_str(&item.object_id)
+            .map(ConversationId)
+            .map_err(|_| AppCoreError::InvalidSyncConversationId(item.object_id.clone()));
+        let outcome = match local_id {
+            Ok(local_id) => {
+                self.sync_openwebui_conversation(instance_id, local_id)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        match outcome {
+            Ok(_) => {
+                self.repository.mark_sync_completed(&item)?;
+            }
+            Err(error) => {
+                let (kind, safe_error) = classify_sync_failure(&error);
+                match kind {
+                    SyncFailureKind::Conflict => {
+                        self.repository.mark_sync_conflict(&item, &safe_error)?;
+                    }
+                    SyncFailureKind::Retry if item.attempt_count < MAX_SYNC_ATTEMPTS => {
+                        let delay = sync_retry_delay_ms(item.attempt_count);
+                        self.repository.schedule_sync_retry(
+                            &item,
+                            now.saturating_add(delay),
+                            &safe_error,
+                        )?;
+                    }
+                    SyncFailureKind::Retry | SyncFailureKind::Permanent => {
+                        self.repository.mark_sync_error(&item, &safe_error)?;
+                    }
+                }
+            }
+        }
+        self.load_processed_sync_item(item.id)
+    }
+
+    fn load_processed_sync_item(
+        &self,
+        queue_id: Uuid,
+    ) -> Result<Option<SyncQueueItem>, AppCoreError> {
+        self.repository
+            .load_sync_item(queue_id)?
+            .ok_or(AppCoreError::SyncQueueItemNotFound(queue_id))
+            .map(Some)
+    }
+
     fn openwebui_client_for_instance(
         &self,
         instance: &OpenWebUiInstance,
@@ -485,4 +595,58 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis().min(i64::MAX as u128) as i64)
         .unwrap_or_default()
+}
+
+const MAX_SYNC_ATTEMPTS: i64 = 8;
+const MAX_SYNC_RETRY_DELAY_MS: i64 = 300_000;
+
+enum SyncFailureKind {
+    Retry,
+    Conflict,
+    Permanent,
+}
+
+fn sync_retry_delay_ms(attempt_count: i64) -> i64 {
+    let exponent = u32::try_from(attempt_count.saturating_sub(1).clamp(0, 9)).unwrap_or(0);
+    1_000_i64
+        .saturating_mul(1_i64 << exponent)
+        .min(MAX_SYNC_RETRY_DELAY_MS)
+}
+
+fn classify_sync_failure(error: &AppCoreError) -> (SyncFailureKind, String) {
+    match error {
+        AppCoreError::RemoteMessageIdentityMismatch => (
+            SyncFailureKind::Conflict,
+            "Remote conversation changed".into(),
+        ),
+        AppCoreError::OpenWebUi(
+            OpenWebUiError::RemoteMessageMissing(_)
+            | OpenWebUiError::UnknownRemoteParent { .. }
+            | OpenWebUiError::CyclicRemoteTree
+            | OpenWebUiError::CurrentMessageNotLeaf(_),
+        ) => (
+            SyncFailureKind::Conflict,
+            "Remote conversation changed".into(),
+        ),
+        AppCoreError::OpenWebUi(OpenWebUiError::HttpStatus {
+            status: 409 | 412, ..
+        }) => (
+            SyncFailureKind::Conflict,
+            "Remote conversation conflict".into(),
+        ),
+        AppCoreError::OpenWebUi(OpenWebUiError::HttpStatus { status, .. })
+            if *status == 408 || *status == 429 || *status >= 500 =>
+        {
+            (SyncFailureKind::Retry, format!("Open WebUI HTTP {status}"))
+        }
+        AppCoreError::OpenWebUi(OpenWebUiError::Http(error))
+            if error.is_timeout() || error.is_connect() =>
+        {
+            (
+                SyncFailureKind::Retry,
+                "Open WebUI connection unavailable".into(),
+            )
+        }
+        _ => (SyncFailureKind::Permanent, "Synchronization failed".into()),
+    }
 }
