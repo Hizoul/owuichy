@@ -3,7 +3,7 @@
 Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without approval.
 
 ## Current work
-- **Milestone 0 — Research and Critical Hybrid Spike: IN PROGRESS / BLOCKED on live validation.** Research notes and architecture/protocol documents are being established. The mandatory live spike cannot be honestly completed without an accessible Open WebUI instance, configured direct OpenAI-compatible provider, credentials, and official frontend access. No such endpoint or credentials were supplied or found in this workspace. Do not begin full sync-engine implementation until the spike is completed or its constraint documented and architecture decision explicitly approved.
+- **Milestone 0 — Research and Critical Hybrid Spike: IN PROGRESS / BLOCKED on live validation.** Research notes and architecture/protocol documents are being established. A likely local Open WebUI service responds at `http://127.0.0.1:34807` but `/api/config` returns HTTP 401. No authenticated UI/API session is available through desktop/browser tools. No local Ollama service is listening at the usual port and no direct-provider endpoint/credentials were supplied. The mandatory live spike remains blocked on authorized access. Do not begin full sync-engine implementation until the spike is completed or its constraint documented and architecture decision explicitly approved.
 
 ## Milestones
 | Milestone | Status | Exit evidence |

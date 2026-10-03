@@ -1,6 +1,6 @@
 # Critical hybrid synchronization spike
 
-**Milestone 0 status: BLOCKED — not executed live.** No endpoint, credentials, test instance, or official frontend access was present in the supplied workspace/environment. Do not claim protocol success based on documentation or a simulated fixture. Do not use personal/production data; this spike should use a disposable test account and non-sensitive prompts.
+**Milestone 0 status: BLOCKED — not executed live.** Local discovery found a likely Open WebUI instance at `http://127.0.0.1:34807` (`/api/config` returned HTTP 401), but no authentication was available; no local provider endpoint was found at the usual Ollama port, and no direct-provider credentials/config were supplied. The official frontend could not be opened through the available browser/desktop tools. Do not claim protocol success based on documentation or a simulated fixture. Do not use personal/production data; this spike should use a disposable test account and non-sensitive prompts.
 
 ## Required flow and current evidence
 
@@ -9,7 +9,7 @@
 | 1 | Connect directly to an OpenAI-compatible provider | Not run: provider endpoint/credentials unavailable |
 | 2 | Generate conversation without Open WebUI participating | Not run |
 | 3 | Persist that conversation into Open WebUI | Not run |
-| 4 | Open official Open WebUI frontend | Not run: instance unavailable |
+| 4 | Open official Open WebUI frontend | Not run: local service identified, but auth/browser access unavailable |
 | 5 | Verify conversation appears correctly | Not run |
 | 6 | Continue conversation from Open WebUI | Not run |
 | 7 | Synchronize those changes back into prototype | Not run |
