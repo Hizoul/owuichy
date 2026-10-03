@@ -1,0 +1,30 @@
+use omarchy_owui_openwebui_protocol::{parse_chat_completion, OpenWebUiCompletionRequest};
+use serde_json::json;
+
+#[test]
+fn web_search_completion_request_carries_required_openwebui_fields() {
+    let messages = vec![json!({"role":"user", "content":"Find the current release"})];
+    let request = OpenWebUiCompletionRequest::web_search(
+        "model-a",
+        "chat-1",
+        "assistant-1",
+        "session-1",
+        &messages,
+    );
+    let wire = serde_json::to_value(request).unwrap();
+
+    assert_eq!(wire["model"], "model-a");
+    assert_eq!(wire["messages"], json!(messages));
+    assert_eq!(wire["stream"], true);
+    assert_eq!(wire["chat_id"], "chat-1");
+    assert_eq!(wire["id"], "assistant-1");
+    assert_eq!(wire["session_id"], "session-1");
+    assert_eq!(wire["features"]["web_search"], true);
+}
+
+#[test]
+fn parses_non_streaming_chat_completion_and_rejects_missing_assistant_content() {
+    let response = json!({"choices":[{"message":{"role":"assistant", "content":"OK"}}]});
+    assert_eq!(parse_chat_completion(&response).unwrap(), "OK");
+    assert!(parse_chat_completion(&json!({"choices":[]})).is_err());
+}

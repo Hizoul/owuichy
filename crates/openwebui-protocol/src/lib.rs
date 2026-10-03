@@ -1,7 +1,9 @@
+use conversation_model::{ContentBlock, Conversation, MessageId, MessageRole};
 use omarchy_owui_secret_storage::SecretValue;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 use tokio::sync::Mutex;
 use url::Url;
@@ -20,10 +22,25 @@ pub enum OpenWebUiError {
     HttpStatus { endpoint: &'static str, status: u16 },
     #[error("Open WebUI sign-in response did not contain a token")]
     MissingToken,
+    #[error("Open WebUI completion response did not contain assistant content")]
+    MissingAssistantContent,
     #[error("Open WebUI model response did not contain a model list")]
     MissingModels,
     #[error("Open WebUI model response contained an entry without an id")]
     MissingModelId,
+    #[error("conversation has no active message")]
+    MissingActiveMessage,
+    #[error("active message {0} does not exist in the conversation")]
+    ActiveMessageNotFound(MessageId),
+    #[error("message {message_id} references missing parent {parent_id}")]
+    MissingParent {
+        message_id: MessageId,
+        parent_id: MessageId,
+    },
+    #[error("multiple local messages map to remote id {0}")]
+    DuplicateRemoteId(String),
+    #[error("conversation contains reasoning blocks that this Open WebUI chat adapter cannot yet represent")]
+    UnsupportedReasoning,
 }
 
 pub enum OpenWebUiAuth {
@@ -60,6 +77,42 @@ pub struct OpenWebUiClient {
 struct SignInRequest<'a> {
     email: &'a str,
     password: &'a str,
+}
+
+#[derive(Serialize)]
+struct WebSearchFeature {
+    web_search: bool,
+}
+
+#[derive(Serialize)]
+pub struct OpenWebUiCompletionRequest<'a> {
+    pub model: &'a str,
+    pub messages: &'a [Value],
+    pub stream: bool,
+    pub chat_id: &'a str,
+    pub id: &'a str,
+    pub session_id: &'a str,
+    features: WebSearchFeature,
+}
+
+impl<'a> OpenWebUiCompletionRequest<'a> {
+    pub fn web_search(
+        model: &'a str,
+        chat_id: &'a str,
+        assistant_id: &'a str,
+        session_id: &'a str,
+        messages: &'a [Value],
+    ) -> Self {
+        Self {
+            model,
+            messages,
+            stream: true,
+            chat_id,
+            id: assistant_id,
+            session_id,
+            features: WebSearchFeature { web_search: true },
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -224,4 +277,111 @@ fn bool_at_paths(value: &Value, paths: &[&[&str]]) -> Option<bool> {
             .try_fold(value, |current, segment| current.get(*segment))
             .and_then(Value::as_bool)
     })
+}
+
+pub fn to_openwebui_chat(
+    conversation: &Conversation,
+    model: &str,
+    local_to_remote: &HashMap<MessageId, String>,
+) -> Result<Value, OpenWebUiError> {
+    let messages_by_id = conversation
+        .messages
+        .iter()
+        .map(|message| (message.id, message))
+        .collect::<HashMap<_, _>>();
+    let active_id = conversation
+        .active_message_id
+        .ok_or(OpenWebUiError::MissingActiveMessage)?;
+    if !messages_by_id.contains_key(&active_id) {
+        return Err(OpenWebUiError::ActiveMessageNotFound(active_id));
+    }
+
+    let mut wire_ids = HashMap::with_capacity(conversation.messages.len());
+    let mut unique_remote_ids = HashSet::with_capacity(conversation.messages.len());
+    for message in &conversation.messages {
+        let remote_id = local_to_remote
+            .get(&message.id)
+            .cloned()
+            .unwrap_or_else(|| message.id.to_string());
+        if !unique_remote_ids.insert(remote_id.clone()) {
+            return Err(OpenWebUiError::DuplicateRemoteId(remote_id));
+        }
+        if let Some(parent_id) = message.parent_id {
+            if !messages_by_id.contains_key(&parent_id) {
+                return Err(OpenWebUiError::MissingParent {
+                    message_id: message.id,
+                    parent_id,
+                });
+            }
+        }
+        wire_ids.insert(message.id, remote_id);
+    }
+
+    let mut history_messages = Map::new();
+    let mut flat_messages = Vec::with_capacity(conversation.messages.len());
+    for message in &conversation.messages {
+        let remote_id = &wire_ids[&message.id];
+        let parent_id = message.parent_id.map(|id| wire_ids[&id].clone());
+        let children_ids = conversation
+            .messages
+            .iter()
+            .filter(|candidate| candidate.parent_id == Some(message.id))
+            .map(|candidate| wire_ids[&candidate.id].clone())
+            .collect::<Vec<_>>();
+        let mut text = String::new();
+        for block in &message.content_blocks {
+            match block {
+                ContentBlock::Text(value) => text.push_str(value),
+                ContentBlock::Reasoning(_) => return Err(OpenWebUiError::UnsupportedReasoning),
+            }
+        }
+        let role = match message.role {
+            MessageRole::System => "system",
+            MessageRole::User => "user",
+            MessageRole::Assistant => "assistant",
+        };
+        let mut wire = json!({
+            "id": remote_id,
+            "parentId": parent_id,
+            "childrenIds": children_ids,
+            "role": role,
+            "content": text,
+            "timestamp": message.timestamp_ms / 1_000,
+        });
+        if matches!(message.role, MessageRole::Assistant) {
+            wire["model"] = json!(model);
+            wire["modelName"] = json!(model);
+            wire["done"] = json!(true);
+        }
+        history_messages.insert(remote_id.clone(), wire.clone());
+        flat_messages.push(wire);
+    }
+    let remote_active_id = &wire_ids[&active_id];
+
+    Ok(json!({
+        "chat": {
+            "title": conversation.title,
+            "models": [model],
+            "messages": flat_messages,
+            "history": {
+                "currentId": remote_active_id,
+                "messages": history_messages,
+            },
+        },
+        "meta": {},
+        "pinned": false,
+        "folder_id": null,
+    }))
+}
+
+pub fn parse_chat_completion(response: &Value) -> Result<String, OpenWebUiError> {
+    response
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|choices| choices.first())
+        .and_then(|choice| choice.get("message"))
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or(OpenWebUiError::MissingAssistantContent)
 }
