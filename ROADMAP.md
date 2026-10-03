@@ -26,5 +26,7 @@ Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without a
 4. Only then choose the first runnable application vertical slice and proceed milestone-by-milestone.
 
 ## Checkpoint/verification log
-- Initial workspace inspection: only `PROJECT_GOAL.md` is present; no `.git` directory, source code, tests, or existing roadmap/docs were found.
-- No implementation has been started. No checkpoint commit can yet be created because this directory is not a Git repository. Establishing repository history is required before committing working checkpoints; do not invent prior history.
+- Initial workspace inspection: only `PROJECT_GOAL.md` was present; no source code, tests, roadmap/docs, or Git repository existed.
+- Read `PROJECT_GOAL.md` completely (1,363 lines). Researched official Open WebUI API flow/import-export, Conduit behavior, OpenAI-compatible streaming/Ollama compatibility, CXX-Qt, Rust Secret Service, and Omarchy shell/plugin docs. Research is summarized in required docs and sources.
+- Live hybrid spike has not run: external endpoints/credentials/official frontend are unavailable. Do not claim completion. No application code or runnable slice was created because this gate precedes substantial architecture; access is the blocker.
+- Initialized Git and committed the documentation baseline: `edcdc9c` (`docs: establish milestone 0 research baseline`). Working tree clean after this roadmap update is committed.
