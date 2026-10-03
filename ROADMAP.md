@@ -3,7 +3,7 @@
 Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without approval.
 
 ## Current work
-- **Milestone 0 — Research and Critical Hybrid Spike: IN PROGRESS / BLOCKED on live validation.** Research is summarized in required docs. Authenticated smoke check against `https://chat.mmb2.click` succeeded; version is 0.11.4 and WebSocket is enabled. The debug account sees only `nemotron-3-super`; a request for `nemotron-3-nano` returned HTTP 400 Model not found. Ollama documents the cloud model as `nemotron-3-nano:30b-cloud`. The mandatory spike needs that model exposed to this account, direct Ollama Cloud API key access for independent provider inference, and authenticated official-frontend verification (browser harness currently fails to start). Do not begin full sync-engine implementation until the spike is completed or its constraint documented and architecture decision explicitly approved.
+- **Milestone 0 — Research and Critical Hybrid Spike: IN PROGRESS / BLOCKED on live validation.** The debug account now lists `nemotron-3-nano:30b`; an Open WebUI-mediated non-streaming completion returned HTTP 200 (`OK`), which is not direct inference or proof of sync. The user's `OLLAMA_API_KEY` variable is not inherited by the Hermes tool/login shells, so direct Ollama Cloud inference is still blocked. Browser automation cannot currently attach (`chrome-not-running`); user can manually inspect the official frontend after a chat is uploaded. Do not begin full sync-engine implementation until the spike is completed or its constraint documented and architecture decision explicitly approved.
 
 ## Milestones
 | Milestone | Status | Exit evidence |
@@ -27,6 +27,6 @@ Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without a
 
 ## Checkpoint/verification log
 - Initial inspection found no implementation and no Git repository; `PROJECT_GOAL.md` was read completely and required Milestone 0 docs were added.
-- Authenticated with the user-supplied disposable Open WebUI account. Confirmed version 0.11.4, WebSocket enabled, visible model list only `nemotron-3-super`; test request for `nemotron-3-nano` returned HTTP 400 Model not found.
-- Direct Ollama Cloud API credentials unavailable; official frontend sign-in cannot currently be verified because the browser harness fails (`chrome-not-running`) and desktop capture found no windows. Exact spike evidence and current blockers are in `docs/hybrid-sync-spike.md`.
-- Documentation checkpoints: `edcdc9c`, `5ede787`, `709e797`. No application code has been started because required Milestone 0 spike remains blocked; no sync architecture implementation is being inferred from smoke-test results.
+- Authenticated smoke test to `https://chat.mmb2.click` succeeded (Open WebUI 0.11.4). After user configuration, the debug account listed `nemotron-3-nano:30b`; Open WebUI-mediated test completion returned HTTP 200 with `OK`. Direct inference, chat persistence/sync and UI visibility remain untested.
+- `OLLAMA_API_KEY` is absent from both the Hermes tool and login-shell environments; user reports it exists in their local environment but it is not inherited here. The direct cloud key must be made available to the tool process before step 1 of the spike. Browser harness fails `chrome-not-running`; user offered to verify the official UI manually when a chat is persisted.
+- Documentation checkpoints: `edcdc9c`, `5ede787`, `709e797`, `c131f36`. No application code has been started because the required Milestone 0 spike remains blocked; no sync architecture implementation is being inferred from smoke-test results.

@@ -4,7 +4,7 @@
 
 ## Live instance observation (2026-10-03)
 
-Against the user-supplied disposable account at `https://chat.mmb2.click`, sign-in at `/api/v1/auths/signin` succeeded; the bearer token was retained only in the probe process and not printed or written. Public `/api/config` reported Open WebUI `0.11.4`, auth enabled, websocket enabled. Authenticated `GET /api/v1/models` returned only `nemotron-3-super` for this debug account. A harmless non-streaming `POST /api/chat/completions` for `nemotron-3-nano` returned `400 {"detail":"Model not found"}`. Thus the specified nano model is not available to this account under that ID. The cloud tag documented by Ollama is `nemotron-3-nano:30b-cloud`; this precise identifier must be granted/added and checked. No authenticated Open WebUI frontend session could be verified: browser harness would not start, desktop capture found no windows. The API authentication smoke check is not a substitute for official UI verification.
+The account now exposes `nemotron-3-nano:30b` (alongside other configured models). A harmless non-streaming Open WebUI completion using that model returned HTTP 200 with `OK`. This confirms server-mediated inference only; it does not prove direct provider access, persistence, sync, or UI rendering. The direct Ollama Cloud key is not present in either the tool shell or login shell, even though the user reports `OLLAMA_API_KEY` exists in their local environment; that environment is not inherited by Hermes tools. Ollama docs identify direct-cloud base URL `https://ollama.com/v1` and the `nemotron-3-nano:30b-cloud` cloud tag; verify the endpoint tag when the key becomes accessible.
 
 ## Distinct interfaces
 
