@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 use tokio::sync::Mutex;
 use url::Url;
+use uuid::Uuid;
 
 #[derive(Debug, Error)]
 pub enum OpenWebUiError {
@@ -41,6 +42,31 @@ pub enum OpenWebUiError {
     DuplicateRemoteId(String),
     #[error("conversation contains reasoning blocks that this Open WebUI chat adapter cannot yet represent")]
     UnsupportedReasoning,
+    #[error("Open WebUI chat has no history.messages object")]
+    MissingChatHistory,
+    #[error("Open WebUI chat has no current message id")]
+    MissingCurrentMessage,
+    #[error("Open WebUI response has no remote chat id")]
+    MissingRemoteChatId,
+    #[error("Open WebUI message {0} has an invalid timestamp")]
+    InvalidTimestamp(String),
+    #[error("Open WebUI message {0} has unsupported or missing content")]
+    UnsupportedMessageContent(String),
+    #[error("Open WebUI message {0} has unsupported role {1}")]
+    UnsupportedMessageRole(String, String),
+    #[error("Open WebUI message {message_id} references unknown parent {parent_id}")]
+    UnknownRemoteParent {
+        message_id: String,
+        parent_id: String,
+    },
+    #[error("Open WebUI message {0} has a non-string parent id")]
+    InvalidParentId(String),
+    #[error("Open WebUI chat history contains a parent cycle")]
+    CyclicRemoteTree,
+    #[error("Open WebUI current message {0} is not a leaf")]
+    CurrentMessageNotLeaf(String),
+    #[error("previously mapped Open WebUI message {0} is missing from history")]
+    RemoteMessageMissing(String),
 }
 
 pub enum OpenWebUiAuth {
@@ -184,6 +210,67 @@ impl OpenWebUiClient {
                 })
             })
             .collect()
+    }
+
+    pub async fn get_chat(&self, chat_id: &str) -> Result<Value, OpenWebUiError> {
+        let token = self.bearer_token().await?;
+        let response = self
+            .client
+            .get(self.chat_url(chat_id)?)
+            .bearer_auth(token.expose_secret())
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(OpenWebUiError::HttpStatus {
+                endpoint: "api/v1/chats/{id}",
+                status: response.status().as_u16(),
+            });
+        }
+        Ok(response.json().await?)
+    }
+
+    pub async fn create_chat(&self, payload: &Value) -> Result<Value, OpenWebUiError> {
+        let token = self.bearer_token().await?;
+        let response = self
+            .client
+            .post(self.base_url.join("api/v1/chats/new")?)
+            .bearer_auth(token.expose_secret())
+            .json(payload)
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(OpenWebUiError::HttpStatus {
+                endpoint: "api/v1/chats/new",
+                status: response.status().as_u16(),
+            });
+        }
+        Ok(response.json().await?)
+    }
+
+    pub async fn update_chat(&self, chat_id: &str, payload: &Value) -> Result<(), OpenWebUiError> {
+        let token = self.bearer_token().await?;
+        let response = self
+            .client
+            .post(self.chat_url(chat_id)?)
+            .bearer_auth(token.expose_secret())
+            .json(payload)
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(OpenWebUiError::HttpStatus {
+                endpoint: "api/v1/chats/{id}",
+                status: response.status().as_u16(),
+            });
+        }
+        Ok(())
+    }
+
+    fn chat_url(&self, chat_id: &str) -> Result<Url, OpenWebUiError> {
+        let mut url = self.base_url.join("api/v1/chats")?;
+        url.path_segments_mut()
+            .map_err(|_| OpenWebUiError::InvalidBaseUrl)?
+            .push(chat_id);
+        Ok(url)
     }
 
     pub async fn discover_capabilities(&self) -> Result<OpenWebUiCapabilities, OpenWebUiError> {
@@ -349,9 +436,23 @@ pub fn to_openwebui_chat(
             "timestamp": message.timestamp_ms / 1_000,
         });
         if matches!(message.role, MessageRole::Assistant) {
-            wire["model"] = json!(model);
-            wire["modelName"] = json!(model);
+            let assistant_model = message.model.as_deref().unwrap_or(model);
+            wire["model"] = json!(assistant_model);
+            wire["modelName"] = json!(assistant_model);
             wire["done"] = json!(true);
+        }
+        if let Some(extensions) = message.metadata.get("openwebui.wire_extensions") {
+            let extensions: Value = serde_json::from_str(extensions)?;
+            if let Some(extensions) = extensions.as_object() {
+                for (key, value) in extensions {
+                    if !wire
+                        .as_object()
+                        .is_some_and(|object| object.contains_key(key))
+                    {
+                        wire[key] = value.clone();
+                    }
+                }
+            }
         }
         history_messages.insert(remote_id.clone(), wire.clone());
         flat_messages.push(wire);
@@ -384,4 +485,252 @@ pub fn parse_chat_completion(response: &Value) -> Result<String, OpenWebUiError>
         .and_then(Value::as_str)
         .map(str::to_owned)
         .ok_or(OpenWebUiError::MissingAssistantContent)
+}
+
+pub fn from_openwebui_chat(
+    response: &Value,
+    instance_id: &str,
+    existing: Option<Conversation>,
+) -> Result<Conversation, OpenWebUiError> {
+    let chat = response.get("chat").unwrap_or(response);
+    let remote_chat_id = response
+        .get("id")
+        .or_else(|| chat.get("id"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or(OpenWebUiError::MissingRemoteChatId)?;
+    let history = chat
+        .get("history")
+        .ok_or(OpenWebUiError::MissingChatHistory)?;
+    let remote_messages = history
+        .get("messages")
+        .and_then(Value::as_object)
+        .ok_or(OpenWebUiError::MissingChatHistory)?;
+    let current_remote_id = history
+        .get("currentId")
+        .or_else(|| history.get("current_id"))
+        .and_then(Value::as_str);
+
+    let is_new_conversation = existing.is_none();
+    let mut conversation = existing.unwrap_or_else(|| {
+        Conversation::new(
+            chat.get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Imported conversation"),
+        )
+    });
+    if let Some(title) = chat.get("title").and_then(Value::as_str) {
+        conversation.title = title.to_owned();
+    }
+    conversation
+        .remote_mappings
+        .insert(instance_id.to_owned(), remote_chat_id.to_owned());
+
+    let mut remote_to_local = HashMap::with_capacity(remote_messages.len());
+    let mut remote_parent_ids = HashMap::with_capacity(remote_messages.len());
+    let mut entries = Vec::with_capacity(remote_messages.len());
+    for (map_id, wire) in remote_messages {
+        let remote_id = wire
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or(map_id)
+            .to_owned();
+        if remote_to_local.contains_key(&remote_id) {
+            return Err(OpenWebUiError::DuplicateRemoteId(remote_id));
+        }
+        let existing_message = conversation.messages.iter().find(|message| {
+            message
+                .remote_mappings
+                .get(instance_id)
+                .is_some_and(|mapped_id| mapped_id == &remote_id)
+        });
+        let local_id = existing_message
+            .map(|message| message.id)
+            .or_else(|| {
+                conversation
+                    .messages
+                    .iter()
+                    .find(|message| message.id.to_string() == remote_id)
+                    .map(|message| message.id)
+            })
+            .unwrap_or_else(|| conversation_model::MessageId(Uuid::new_v4()));
+        remote_to_local.insert(remote_id.clone(), local_id);
+        if map_id != remote_id.as_str()
+            && remote_to_local
+                .insert(map_id.to_owned(), local_id)
+                .is_some()
+        {
+            return Err(OpenWebUiError::DuplicateRemoteId(map_id.to_owned()));
+        }
+        let parent = match wire.get("parentId").or_else(|| wire.get("parent_id")) {
+            None | Some(Value::Null) => None,
+            Some(Value::String(parent_id)) => Some(parent_id.clone()),
+            Some(_) => return Err(OpenWebUiError::InvalidParentId(remote_id)),
+        };
+        remote_parent_ids.insert(remote_id.clone(), parent);
+        entries.push((remote_id, wire));
+    }
+    for (message_id, parent_id) in &remote_parent_ids {
+        if let Some(parent_id) = parent_id {
+            if !remote_to_local.contains_key(parent_id) {
+                return Err(OpenWebUiError::UnknownRemoteParent {
+                    message_id: message_id.clone(),
+                    parent_id: parent_id.clone(),
+                });
+            }
+        }
+    }
+    let mut local_parents = HashMap::new();
+    for (message_id, parent_id) in &remote_parent_ids {
+        if let Some(parent_id) = parent_id {
+            local_parents.insert(remote_to_local[message_id], remote_to_local[parent_id]);
+        }
+    }
+    for start in local_parents.keys() {
+        let mut seen = HashSet::new();
+        let mut current = *start;
+        while let Some(parent) = local_parents.get(&current) {
+            if !seen.insert(current) {
+                return Err(OpenWebUiError::CyclicRemoteTree);
+            }
+            current = *parent;
+        }
+    }
+    for message in &conversation.messages {
+        if let Some(remote_id) = message.remote_mappings.get(instance_id) {
+            if !remote_to_local.contains_key(remote_id) {
+                return Err(OpenWebUiError::RemoteMessageMissing(remote_id.clone()));
+            }
+        }
+    }
+
+    if let Some(current_remote_id) = current_remote_id {
+        let current_local_id = *remote_to_local
+            .get(current_remote_id)
+            .ok_or(OpenWebUiError::MissingCurrentMessage)?;
+        if local_parents
+            .values()
+            .any(|parent| *parent == current_local_id)
+        {
+            return Err(OpenWebUiError::CurrentMessageNotLeaf(
+                current_remote_id.to_owned(),
+            ));
+        }
+        conversation.active_message_id = Some(current_local_id);
+    } else if !remote_messages.is_empty() {
+        return Err(OpenWebUiError::MissingCurrentMessage);
+    } else {
+        conversation.active_message_id = None;
+    }
+
+    let mut imported_messages = Vec::with_capacity(entries.len());
+    for (remote_id, wire) in entries {
+        let local_id = remote_to_local[&remote_id];
+        let parent_remote_id = remote_parent_ids[&remote_id].as_deref();
+        let parent_id = parent_remote_id
+            .map(|parent_id| {
+                remote_to_local.get(parent_id).copied().ok_or_else(|| {
+                    OpenWebUiError::UnknownRemoteParent {
+                        message_id: remote_id.clone(),
+                        parent_id: parent_id.to_owned(),
+                    }
+                })
+            })
+            .transpose()?;
+        let role_value = wire.get("role").and_then(Value::as_str).ok_or_else(|| {
+            OpenWebUiError::UnsupportedMessageRole(remote_id.clone(), "<missing>".into())
+        })?;
+        let role = match role_value {
+            "system" => MessageRole::System,
+            "user" => MessageRole::User,
+            "assistant" => MessageRole::Assistant,
+            other => {
+                return Err(OpenWebUiError::UnsupportedMessageRole(
+                    remote_id,
+                    other.to_owned(),
+                ))
+            }
+        };
+        let content = wire
+            .get("content")
+            .and_then(Value::as_str)
+            .ok_or_else(|| OpenWebUiError::UnsupportedMessageContent(remote_id.clone()))?;
+        let timestamp_seconds = wire
+            .get("timestamp")
+            .and_then(|timestamp| {
+                timestamp.as_i64().or_else(|| {
+                    timestamp
+                        .as_u64()
+                        .and_then(|value| i64::try_from(value).ok())
+                })
+            })
+            .ok_or_else(|| OpenWebUiError::InvalidTimestamp(remote_id.clone()))?;
+        let timestamp_ms = timestamp_seconds
+            .checked_mul(1_000)
+            .ok_or_else(|| OpenWebUiError::InvalidTimestamp(remote_id.clone()))?;
+        let mut metadata = conversation
+            .messages
+            .iter()
+            .find(|message| message.id == local_id)
+            .map(|message| message.metadata.clone())
+            .unwrap_or_default();
+        let mut wire_extensions = Map::new();
+        if let Some(fields) = wire.as_object() {
+            for key in ["sources", "output"] {
+                if let Some(value) = fields.get(key) {
+                    wire_extensions.insert(key.to_owned(), value.clone());
+                }
+            }
+        }
+        if !wire_extensions.is_empty() {
+            metadata.insert(
+                "openwebui.wire_extensions".to_owned(),
+                Value::Object(wire_extensions).to_string(),
+            );
+        }
+        let mut remote_mappings = conversation
+            .messages
+            .iter()
+            .find(|message| message.id == local_id)
+            .map(|message| message.remote_mappings.clone())
+            .unwrap_or_default();
+        remote_mappings.insert(instance_id.to_owned(), remote_id);
+        imported_messages.push(conversation_model::Message {
+            id: local_id,
+            parent_id,
+            role,
+            timestamp_ms,
+            provider: None,
+            model: wire.get("model").and_then(Value::as_str).map(str::to_owned),
+            content_blocks: vec![ContentBlock::Text(content.to_owned())],
+            metadata,
+            remote_mappings: remote_mappings.into_iter().collect(),
+        });
+    }
+    imported_messages.sort_by_key(|message| (message.timestamp_ms, message.id.to_string()));
+    conversation
+        .messages
+        .retain(|message| !message.remote_mappings.contains_key(instance_id));
+    conversation.messages.extend(imported_messages);
+    conversation
+        .messages
+        .sort_by_key(|message| (message.timestamp_ms, message.id.to_string()));
+    if let (Some(first), Some(last)) = (
+        conversation
+            .messages
+            .iter()
+            .map(|message| message.timestamp_ms)
+            .min(),
+        conversation
+            .messages
+            .iter()
+            .map(|message| message.timestamp_ms)
+            .max(),
+    ) {
+        if is_new_conversation {
+            conversation.created_at_ms = first;
+        }
+        conversation.updated_at_ms = conversation.updated_at_ms.max(last);
+    }
+    Ok(conversation)
 }

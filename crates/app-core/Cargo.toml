@@ -10,6 +10,7 @@ omarchy-owui-openwebui-protocol = { path = "../openwebui-protocol" }
 omarchy-owui-provider-openai = { path = "../provider-openai" }
 omarchy-owui-secret-storage = { path = "../secret-storage" }
 omarchy-owui-storage = { path = "../storage" }
+serde_json = "1.0"
 thiserror = "2.0"
 uuid = { version = "1.26", features = ["v4"] }
 

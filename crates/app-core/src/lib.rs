@@ -2,7 +2,8 @@ use conversation_model::{
     ContentBlock, Conversation, ConversationId, MessageId, MessageRole, ModelError,
 };
 use omarchy_owui_openwebui_protocol::{
-    OpenWebUiAuth, OpenWebUiCapabilities, OpenWebUiClient, OpenWebUiError,
+    from_openwebui_chat, to_openwebui_chat, OpenWebUiAuth, OpenWebUiCapabilities, OpenWebUiClient,
+    OpenWebUiError,
 };
 use omarchy_owui_provider_openai::{
     ChatStream, ModelInfo, OpenAICompatibleProvider, ProviderError,
@@ -47,6 +48,10 @@ pub enum AppCoreError {
     },
     #[error("Open WebUI instance {0} was not found")]
     OpenWebUiInstanceNotFound(Uuid),
+    #[error("conversation {0} was not found")]
+    ConversationNotFound(ConversationId),
+    #[error("Open WebUI remote read-back did not preserve the uploaded message identities")]
+    RemoteMessageIdentityMismatch,
     #[error("saving Open WebUI instance failed ({storage_error}); credential cleanup failed ({cleanup_error})")]
     OpenWebUiInstanceSaveRollback {
         storage_error: StorageError,
@@ -289,6 +294,140 @@ impl AppCore {
         instance.updated_at_ms = now_ms();
         self.repository.save_openwebui_instance(&instance)?;
         Ok(capabilities)
+    }
+
+    pub async fn import_openwebui_chat(
+        &mut self,
+        instance_id: Uuid,
+        remote_chat_id: &str,
+    ) -> Result<Conversation, AppCoreError> {
+        let instance = self
+            .repository
+            .load_openwebui_instance(instance_id)?
+            .ok_or(AppCoreError::OpenWebUiInstanceNotFound(instance_id))?;
+        let client = self.openwebui_client_for_instance(&instance)?;
+        let remote_chat = client.get_chat(remote_chat_id).await?;
+        let existing = self
+            .repository
+            .load_conversation_by_remote_mapping(&instance_id.to_string(), remote_chat_id)?;
+        let conversation = from_openwebui_chat(&remote_chat, &instance_id.to_string(), existing)?;
+        self.repository.save_conversation(&conversation)?;
+        Ok(conversation)
+    }
+
+    pub fn load_conversation_by_remote_mapping(
+        &self,
+        instance_id: Uuid,
+        remote_chat_id: &str,
+    ) -> Result<Option<Conversation>, AppCoreError> {
+        Ok(self
+            .repository
+            .load_conversation_by_remote_mapping(&instance_id.to_string(), remote_chat_id)?)
+    }
+
+    pub async fn sync_openwebui_conversation(
+        &mut self,
+        instance_id: Uuid,
+        conversation_id: ConversationId,
+    ) -> Result<Conversation, AppCoreError> {
+        let instance = self
+            .repository
+            .load_openwebui_instance(instance_id)?
+            .ok_or(AppCoreError::OpenWebUiInstanceNotFound(instance_id))?;
+        let mut conversation = self
+            .repository
+            .load_conversation(conversation_id)?
+            .ok_or(AppCoreError::ConversationNotFound(conversation_id))?;
+        let instance_key = instance_id.to_string();
+        let local_to_remote = conversation
+            .messages
+            .iter()
+            .map(|message| {
+                (
+                    message.id,
+                    message
+                        .remote_mappings
+                        .get(&instance_key)
+                        .cloned()
+                        .unwrap_or_else(|| message.id.to_string()),
+                )
+            })
+            .collect::<std::collections::HashMap<_, _>>();
+        let payload = to_openwebui_chat(
+            &conversation,
+            conversation
+                .messages
+                .iter()
+                .rev()
+                .find_map(|message| message.model.as_deref())
+                .unwrap_or_default(),
+            &local_to_remote,
+        )?;
+        let client = self.openwebui_client_for_instance(&instance)?;
+        let remote_chat_id = match conversation.remote_mappings.get(&instance_key) {
+            Some(remote_chat_id) => {
+                client.update_chat(remote_chat_id, &payload).await?;
+                remote_chat_id.clone()
+            }
+            None => {
+                let created = client.create_chat(&payload).await?;
+                created
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    .ok_or(OpenWebUiError::MissingRemoteChatId)?
+                    .to_owned()
+            }
+        };
+        conversation
+            .remote_mappings
+            .insert(instance_key.clone(), remote_chat_id.clone());
+        for message in &mut conversation.messages {
+            message
+                .remote_mappings
+                .insert(instance_key.clone(), local_to_remote[&message.id].clone());
+        }
+        self.repository.save_conversation(&conversation)?;
+
+        let remote_chat = client.get_chat(&remote_chat_id).await?;
+        let synchronized =
+            from_openwebui_chat(&remote_chat, &instance_key, Some(conversation.clone()))?;
+        let original_ids = conversation
+            .messages
+            .iter()
+            .map(|message| message.id)
+            .collect::<std::collections::HashSet<_>>();
+        let synchronized_ids = synchronized
+            .messages
+            .iter()
+            .map(|message| message.id)
+            .collect::<std::collections::HashSet<_>>();
+        if synchronized.messages.len() != conversation.messages.len()
+            || synchronized_ids != original_ids
+            || synchronized.remote_mappings.get(&instance_key) != Some(&remote_chat_id)
+        {
+            return Err(AppCoreError::RemoteMessageIdentityMismatch);
+        }
+        self.repository.save_conversation(&synchronized)?;
+        Ok(synchronized)
+    }
+
+    fn openwebui_client_for_instance(
+        &self,
+        instance: &OpenWebUiInstance,
+    ) -> Result<OpenWebUiClient, AppCoreError> {
+        let credential = self
+            .secret_store
+            .retrieve(instance.credential_id)?
+            .ok_or(AppCoreError::MissingCredential(instance.credential_id))?;
+        let auth = match instance.auth_mode {
+            OpenWebUiAuthMode::ApiKey => OpenWebUiAuth::ApiKey(credential),
+            OpenWebUiAuthMode::Password => OpenWebUiAuth::Password {
+                email: instance.email.clone().unwrap_or_default(),
+                password: credential,
+            },
+        };
+        Ok(OpenWebUiClient::new(&instance.base_url, auth)?)
     }
 
     pub async fn discover_models(&self, profile_id: Uuid) -> Result<Vec<ModelInfo>, AppCoreError> {

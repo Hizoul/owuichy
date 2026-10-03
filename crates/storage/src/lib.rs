@@ -16,6 +16,11 @@ pub enum StorageError {
     Json(#[from] serde_json::Error),
     #[error("invalid identifier in local database: {0}")]
     InvalidUuid(#[from] uuid::Error),
+    #[error("remote chat {remote_chat_id} is already mapped to another local conversation for instance {instance_id}")]
+    DuplicateRemoteMapping {
+        instance_id: String,
+        remote_chat_id: String,
+    },
     #[error("message {message_id} not found in conversation {conversation_id}")]
     MessageNotFound {
         conversation_id: ConversationId,
@@ -120,6 +125,7 @@ impl SqliteRepository {
                 model TEXT,
                 content_blocks_json TEXT NOT NULL,
                 metadata_json TEXT NOT NULL,
+                remote_mappings_json TEXT NOT NULL DEFAULT '{}',
                 UNIQUE (conversation_id, message_id),
                 FOREIGN KEY (conversation_id)
                     REFERENCES conversations(id) ON DELETE CASCADE,
@@ -159,6 +165,21 @@ impl SqliteRepository {
             CREATE INDEX IF NOT EXISTS openwebui_instances_by_updated
                 ON openwebui_instances(updated_at_ms DESC);",
         )?;
+        let has_remote_mappings = {
+            let mut statement = connection.prepare("PRAGMA table_info(messages)")?;
+            let columns = statement
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            columns
+                .iter()
+                .any(|column| column == "remote_mappings_json")
+        };
+        if !has_remote_mappings {
+            connection.execute(
+                "ALTER TABLE messages ADD COLUMN remote_mappings_json TEXT NOT NULL DEFAULT '{}'",
+                [],
+            )?;
+        }
         Ok(Self { connection })
     }
 
@@ -167,6 +188,25 @@ impl SqliteRepository {
         let id = conversation.id.to_string();
         let active_message_id = conversation.active_message_id.map(|id| id.to_string());
         let remote_mappings = serde_json::to_string(&conversation.remote_mappings)?;
+        let existing_mappings = {
+            let mut statement = transaction
+                .prepare("SELECT id, remote_mappings_json FROM conversations WHERE id <> ?1")?;
+            let rows = statement.query_map([&id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (_, mappings_json) in existing_mappings {
+            let existing = serde_json::from_str::<BTreeMap<String, String>>(&mappings_json)?;
+            for (instance_id, remote_chat_id) in &conversation.remote_mappings {
+                if existing.get(instance_id) == Some(remote_chat_id) {
+                    return Err(StorageError::DuplicateRemoteMapping {
+                        instance_id: instance_id.clone(),
+                        remote_chat_id: remote_chat_id.clone(),
+                    });
+                }
+            }
+        }
 
         transaction.execute(
             "INSERT INTO conversations (
@@ -227,7 +267,7 @@ impl SqliteRepository {
         let records = {
             let mut statement = self.connection.prepare(
                 "SELECT message_id, parent_message_id, role_json, timestamp_ms,
-                        provider, model, content_blocks_json, metadata_json
+                        provider, model, content_blocks_json, metadata_json, remote_mappings_json
                  FROM messages WHERE conversation_id = ?1 ORDER BY sequence",
             )?;
             let rows = statement.query_map([&id_text], |row| {
@@ -240,6 +280,7 @@ impl SqliteRepository {
                     row.get::<_, Option<String>>(5)?,
                     row.get::<_, String>(6)?,
                     row.get::<_, String>(7)?,
+                    row.get::<_, String>(8)?,
                 ))
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
@@ -255,6 +296,7 @@ impl SqliteRepository {
             model,
             blocks_json,
             metadata_json,
+            remote_mappings_json,
         ) in records
         {
             messages.push(Message {
@@ -268,6 +310,7 @@ impl SqliteRepository {
                 model,
                 content_blocks: serde_json::from_str::<Vec<ContentBlock>>(&blocks_json)?,
                 metadata: serde_json::from_str(&metadata_json)?,
+                remote_mappings: serde_json::from_str(&remote_mappings_json)?,
             });
         }
 
@@ -282,6 +325,32 @@ impl SqliteRepository {
             messages,
             remote_mappings,
         }))
+    }
+
+    pub fn load_conversation_by_remote_mapping(
+        &self,
+        instance_id: &str,
+        remote_chat_id: &str,
+    ) -> Result<Option<Conversation>, StorageError> {
+        let mappings = {
+            let mut statement = self
+                .connection
+                .prepare("SELECT id, remote_mappings_json FROM conversations")?;
+            let rows = statement.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (conversation_id, mappings_json) in mappings {
+            let mappings = serde_json::from_str::<BTreeMap<String, String>>(&mappings_json)?;
+            if mappings
+                .get(instance_id)
+                .is_some_and(|mapped_id| mapped_id == remote_chat_id)
+            {
+                return self.load_conversation(ConversationId(Uuid::parse_str(&conversation_id)?));
+            }
+        }
+        Ok(None)
     }
 
     pub fn update_message_content(
@@ -575,12 +644,13 @@ fn save_message(
     let role_json = serde_json::to_string(&message.role)?;
     let content_blocks_json = serde_json::to_string(&message.content_blocks)?;
     let metadata_json = serde_json::to_string(&message.metadata)?;
+    let remote_mappings_json = serde_json::to_string(&message.remote_mappings)?;
 
     transaction.execute(
         "INSERT INTO messages (
             conversation_id, message_id, parent_message_id, role_json,
-            timestamp_ms, provider, model, content_blocks_json, metadata_json
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            timestamp_ms, provider, model, content_blocks_json, metadata_json, remote_mappings_json
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
         ON CONFLICT(conversation_id, message_id) DO UPDATE SET
             parent_message_id = excluded.parent_message_id,
             role_json = excluded.role_json,
@@ -588,7 +658,8 @@ fn save_message(
             provider = excluded.provider,
             model = excluded.model,
             content_blocks_json = excluded.content_blocks_json,
-            metadata_json = excluded.metadata_json",
+            metadata_json = excluded.metadata_json,
+            remote_mappings_json = excluded.remote_mappings_json",
         params![
             conversation_id,
             message.id.to_string(),
@@ -599,6 +670,7 @@ fn save_message(
             message.model,
             content_blocks_json,
             metadata_json,
+            remote_mappings_json,
         ],
     )?;
     Ok(())

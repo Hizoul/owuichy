@@ -34,6 +34,20 @@ fn saves_and_reloads_branched_conversation_without_duplicate_rows() {
         )
         .unwrap();
 
+    conversation.remote_mappings.insert(
+        "openwebui-instance-1".into(),
+        "remote-conversation-1".into(),
+    );
+    conversation.messages[0]
+        .remote_mappings
+        .insert("openwebui-instance-1".into(), "remote-user-1".into());
+    conversation.messages[1]
+        .remote_mappings
+        .insert("openwebui-instance-1".into(), "remote-assistant-1".into());
+    conversation.messages[2]
+        .remote_mappings
+        .insert("openwebui-instance-1".into(), "remote-assistant-2".into());
+
     let mut repository = SqliteRepository::open_in_memory().unwrap();
     repository.save_conversation(&conversation).unwrap();
     conversation.messages[2].content_blocks = vec![ContentBlock::Text("Updated answer".into())];
@@ -48,6 +62,47 @@ fn saves_and_reloads_branched_conversation_without_duplicate_rows() {
     assert_eq!(loaded.messages.len(), 3);
     assert_eq!(loaded.messages[1].parent_id, Some(user));
     assert_eq!(loaded.messages[2].parent_id, Some(user));
+}
+
+#[test]
+fn finds_conversation_by_instance_scoped_remote_mapping() {
+    let mut conversation = Conversation::new("Mapped remote chat");
+    conversation
+        .remote_mappings
+        .insert("instance-a".into(), "remote-chat-a".into());
+    let mut repository = SqliteRepository::open_in_memory().unwrap();
+    repository.save_conversation(&conversation).unwrap();
+
+    let found = repository
+        .load_conversation_by_remote_mapping("instance-a", "remote-chat-a")
+        .unwrap();
+    let wrong_instance = repository
+        .load_conversation_by_remote_mapping("instance-b", "remote-chat-a")
+        .unwrap();
+
+    assert_eq!(found.unwrap().id, conversation.id);
+    assert!(wrong_instance.is_none());
+}
+
+#[test]
+fn refuses_duplicate_remote_chat_mapping_within_an_instance() {
+    let mut first = Conversation::new("First");
+    first
+        .remote_mappings
+        .insert("instance-a".into(), "remote-chat-a".into());
+    let mut second = Conversation::new("Second");
+    second
+        .remote_mappings
+        .insert("instance-a".into(), "remote-chat-a".into());
+    let mut repository = SqliteRepository::open_in_memory().unwrap();
+    repository.save_conversation(&first).unwrap();
+
+    let error = repository.save_conversation(&second).unwrap_err();
+
+    assert!(matches!(
+        error,
+        omarchy_owui_storage::StorageError::DuplicateRemoteMapping { .. }
+    ));
 }
 
 #[test]
@@ -75,6 +130,58 @@ impl Drop for TemporaryDatabase {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
+}
+
+#[test]
+fn legacy_database_migrates_message_remote_mappings_column() {
+    let path = std::env::temp_dir().join(format!("omarchy-owui-legacy-{}.sqlite3", Uuid::new_v4()));
+    let _cleanup = TemporaryDatabase(path.clone());
+    {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE conversations (
+                    id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL,
+                    created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL,
+                    active_message_id TEXT, remote_mappings_json TEXT NOT NULL
+                );
+                CREATE TABLE messages (
+                    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                    conversation_id TEXT NOT NULL, message_id TEXT NOT NULL,
+                    parent_message_id TEXT, role_json TEXT NOT NULL,
+                    timestamp_ms INTEGER NOT NULL, provider TEXT, model TEXT,
+                    content_blocks_json TEXT NOT NULL, metadata_json TEXT NOT NULL,
+                    UNIQUE (conversation_id, message_id)
+                );",
+            )
+            .unwrap();
+    }
+
+    let mut repository = SqliteRepository::open(&path).unwrap();
+    let mut conversation = Conversation::new("Legacy database");
+    let message_id = conversation
+        .append_message(
+            None,
+            MessageRole::User,
+            vec![ContentBlock::Text("Mapped".into())],
+            None,
+            None,
+        )
+        .unwrap();
+    conversation.messages[0]
+        .remote_mappings
+        .insert("instance-a".into(), "remote-message-a".into());
+    repository.save_conversation(&conversation).unwrap();
+    let loaded = repository
+        .load_conversation(conversation.id)
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(loaded.messages[0].id, message_id);
+    assert_eq!(
+        loaded.messages[0].remote_mappings["instance-a"],
+        "remote-message-a"
+    );
 }
 
 #[test]

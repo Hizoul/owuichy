@@ -1,0 +1,159 @@
+use conversation_model::{ContentBlock, MessageRole};
+use omarchy_owui_openwebui_protocol::{from_openwebui_chat, to_openwebui_chat, OpenWebUiError};
+use serde_json::json;
+use std::collections::HashMap;
+
+fn remote_chat() -> serde_json::Value {
+    json!({
+        "id": "remote-chat-7",
+        "chat": {
+            "title": "Imported branch",
+            "history": {
+                "currentId": "remote-assistant-b",
+                "messages": {
+                    "remote-user": {
+                        "id": "remote-user",
+                        "parentId": null,
+                        "childrenIds": ["remote-assistant-a", "remote-assistant-b"],
+                        "role": "user",
+                        "content": "Question",
+                        "timestamp": 1_700_000_000_i64
+                    },
+                    "remote-assistant-a": {
+                        "id": "remote-assistant-a",
+                        "parentId": "remote-user",
+                        "childrenIds": [],
+                        "role": "assistant",
+                        "content": "Answer A",
+                        "timestamp": 1_700_000_001_i64,
+                        "model": "model-a"
+                    },
+                    "remote-assistant-b": {
+                        "id": "remote-assistant-b",
+                        "parentId": "remote-user",
+                        "childrenIds": [],
+                        "role": "assistant",
+                        "content": "Answer B",
+                        "timestamp": 1_700_000_002_i64,
+                        "model": "model-b",
+                        "sources": [{"title":"Search result","url":"https://example.test/source"}],
+                        "vendor_extension": "discard-this"
+                    }
+                }
+            }
+        }
+    })
+}
+
+#[test]
+fn imports_complete_tree_with_stable_local_ids_and_active_tip() {
+    let imported = from_openwebui_chat(&remote_chat(), "instance-1", None).unwrap();
+    let local_user = imported
+        .messages
+        .iter()
+        .find(|message| {
+            message
+                .remote_mappings
+                .get("instance-1")
+                .map(String::as_str)
+                == Some("remote-user")
+        })
+        .unwrap();
+    let local_a = imported
+        .messages
+        .iter()
+        .find(|message| {
+            message
+                .remote_mappings
+                .get("instance-1")
+                .map(String::as_str)
+                == Some("remote-assistant-a")
+        })
+        .unwrap();
+    let local_b = imported
+        .messages
+        .iter()
+        .find(|message| {
+            message
+                .remote_mappings
+                .get("instance-1")
+                .map(String::as_str)
+                == Some("remote-assistant-b")
+        })
+        .unwrap();
+
+    assert_ne!(local_user.id.to_string(), "remote-user");
+    assert_eq!(local_user.role, MessageRole::User);
+    assert_eq!(
+        local_user.content_blocks,
+        vec![ContentBlock::Text("Question".into())]
+    );
+    assert_eq!(local_user.timestamp_ms, 1_700_000_000_000);
+    assert_eq!(local_a.parent_id, Some(local_user.id));
+    assert_eq!(local_b.parent_id, Some(local_user.id));
+    assert_eq!(imported.active_message_id, Some(local_b.id));
+    assert_eq!(imported.remote_mappings["instance-1"], "remote-chat-7");
+    let extensions: serde_json::Value =
+        serde_json::from_str(&local_b.metadata["openwebui.wire_extensions"]).unwrap();
+    assert_eq!(extensions["sources"][0]["title"], "Search result");
+    assert_eq!(extensions.get("vendor_extension"), None);
+    let mappings = imported
+        .messages
+        .iter()
+        .map(|message| (message.id, message.remote_mappings["instance-1"].clone()))
+        .collect::<HashMap<_, _>>();
+    let exported = to_openwebui_chat(&imported, "model", &mappings).unwrap();
+    assert_eq!(
+        exported.pointer("/chat/history/messages/remote-assistant-b/sources/0/title"),
+        Some(&json!("Search result"))
+    );
+}
+
+#[test]
+fn reimport_reuses_existing_local_message_ids_for_the_same_instance() {
+    let mut imported = from_openwebui_chat(&remote_chat(), "instance-1", None).unwrap();
+    imported.messages[0]
+        .remote_mappings
+        .insert("instance-2".into(), "other-instance-message".into());
+    let reimported =
+        from_openwebui_chat(&remote_chat(), "instance-1", Some(imported.clone())).unwrap();
+
+    assert_eq!(reimported.id, imported.id);
+    assert_eq!(reimported.messages.len(), imported.messages.len());
+    for (before, after) in imported.messages.iter().zip(&reimported.messages) {
+        assert_eq!(before.id, after.id);
+    }
+    assert_eq!(
+        reimported.messages[0]
+            .remote_mappings
+            .get("instance-2")
+            .map(String::as_str),
+        Some("other-instance-message")
+    );
+}
+
+#[test]
+fn import_rejects_missing_parent_instead_of_flattening_the_tree() {
+    let mut remote = remote_chat();
+    remote["chat"]["history"]["messages"]["remote-assistant-a"]["parentId"] =
+        json!("missing-parent");
+
+    assert!(from_openwebui_chat(&remote, "instance-1", None).is_err());
+}
+
+#[test]
+fn reimport_reports_remote_message_deletion_without_dropping_local_data() {
+    let imported = from_openwebui_chat(&remote_chat(), "instance-1", None).unwrap();
+    let mut remote = remote_chat();
+    remote["chat"]["history"]["messages"]
+        .as_object_mut()
+        .unwrap()
+        .remove("remote-assistant-a");
+    remote["chat"]["history"]["currentId"] = json!("remote-assistant-b");
+
+    let error = from_openwebui_chat(&remote, "instance-1", Some(imported)).unwrap_err();
+
+    assert!(
+        matches!(error, OpenWebUiError::RemoteMessageMissing(id) if id == "remote-assistant-a")
+    );
+}

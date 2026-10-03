@@ -48,6 +48,8 @@ pub struct Message {
     pub model: Option<String>,
     pub content_blocks: Vec<ContentBlock>,
     pub metadata: BTreeMap<String, String>,
+    #[serde(default)]
+    pub remote_mappings: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -100,6 +102,7 @@ impl Conversation {
             model,
             content_blocks,
             metadata: BTreeMap::new(),
+            remote_mappings: BTreeMap::new(),
         });
         self.active_message_id = Some(id);
         self.updated_at_ms = now;
