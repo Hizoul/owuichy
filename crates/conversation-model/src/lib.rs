@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
@@ -84,6 +84,12 @@ pub struct Conversation {
     pub sync_instance_id: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BranchNavigationState {
+    pub current: usize,
+    pub total: usize,
+}
+
 impl Conversation {
     pub fn new(title: impl Into<String>) -> Self {
         let now = now_ms();
@@ -130,6 +136,73 @@ impl Conversation {
         self.active_message_id = Some(id);
         self.updated_at_ms = now;
         Ok(id)
+    }
+
+    pub fn branch_navigation_state(&self) -> Option<BranchNavigationState> {
+        self.active_branch_siblings()
+            .map(|(_, index, total)| BranchNavigationState {
+                current: index + 1,
+                total,
+            })
+    }
+
+    pub fn step_active_branch(&mut self, direction: i32) -> Option<BranchNavigationState> {
+        if !matches!(direction, -1 | 1) {
+            return None;
+        }
+        let (siblings, current_index, total) = self.active_branch_siblings()?;
+        let next_index = current_index as i32 + direction;
+        if next_index < 0 || next_index >= total as i32 {
+            return None;
+        }
+        let mut leaf = siblings[next_index as usize];
+        let mut visited = HashSet::new();
+        while visited.insert(leaf) {
+            let Some(child) = self
+                .messages
+                .iter()
+                .filter(|message| message.parent_id == Some(leaf))
+                .max_by_key(|message| message.timestamp_ms)
+            else {
+                break;
+            };
+            leaf = child.id;
+        }
+        self.active_message_id = Some(leaf);
+        self.updated_at_ms = now_ms().max(self.updated_at_ms);
+        Some(BranchNavigationState {
+            current: next_index as usize + 1,
+            total,
+        })
+    }
+
+    fn active_branch_siblings(&self) -> Option<(Vec<MessageId>, usize, usize)> {
+        let mut current = self.active_message_id?;
+        let mut visited = HashSet::new();
+        while visited.insert(current) {
+            let message = self.messages.iter().find(|message| message.id == current)?;
+            if message.role == MessageRole::Assistant {
+                let siblings = self
+                    .messages
+                    .iter()
+                    .filter(|candidate| {
+                        candidate.role == MessageRole::Assistant
+                            && candidate.parent_id == message.parent_id
+                    })
+                    .map(|candidate| candidate.id)
+                    .collect::<Vec<_>>();
+                if siblings.len() > 1 {
+                    let index = siblings.iter().position(|id| *id == message.id)?;
+                    let total = siblings.len();
+                    return Some((siblings, index, total));
+                }
+            }
+            let Some(parent_id) = message.parent_id else {
+                break;
+            };
+            current = parent_id;
+        }
+        None
     }
 }
 

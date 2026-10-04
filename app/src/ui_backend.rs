@@ -1,6 +1,7 @@
 use crate::markdown::{escape_html_text, is_safe_external_link, render_markdown};
 use conversation_model::{
-    ContentBlock, Conversation, ConversationId, Message, MessageRole, SyncPolicy,
+    BranchNavigationState, ContentBlock, Conversation, ConversationId, Message, MessageRole,
+    SyncPolicy,
 };
 use core::pin::Pin;
 use cxx_qt::Threading;
@@ -36,6 +37,9 @@ pub mod qobject {
         #[qproperty(QString, status)]
         #[qproperty(bool, busy)]
         #[qproperty(bool, can_cancel)]
+        #[qproperty(bool, can_navigate_previous_branch)]
+        #[qproperty(bool, can_navigate_next_branch)]
+        #[qproperty(QString, branch_navigation_label)]
         #[qproperty(QStringList, conversation_titles)]
         #[qproperty(QStringList, conversation_ids)]
         #[qproperty(QStringList, message_lines)]
@@ -105,6 +109,10 @@ pub mod qobject {
         fn select_conversation(self: Pin<&mut AppBackend>, conversation_id: QString);
 
         #[qinvokable]
+        #[cxx_name = "navigateActiveBranch"]
+        fn navigate_active_branch(self: Pin<&mut AppBackend>, direction: i32);
+
+        #[qinvokable]
         #[cxx_name = "saveProviderProfile"]
         fn save_provider_profile(
             self: Pin<&mut AppBackend>,
@@ -135,6 +143,9 @@ pub struct AppBackendRust {
     status: QString,
     busy: bool,
     can_cancel: bool,
+    can_navigate_previous_branch: bool,
+    can_navigate_next_branch: bool,
+    branch_navigation_label: QString,
     conversation_titles: QStringList,
     conversation_ids: QStringList,
     message_lines: QStringList,
@@ -166,6 +177,9 @@ impl Default for AppBackendRust {
             status: QString::from("Loading local history…"),
             busy: false,
             can_cancel: false,
+            can_navigate_previous_branch: false,
+            can_navigate_next_branch: false,
+            branch_navigation_label: QString::default(),
             conversation_titles: QStringList::default(),
             conversation_ids: QStringList::default(),
             message_lines: QStringList::default(),
@@ -779,6 +793,11 @@ impl qobject::AppBackend {
                             .as_mut()
                             .set_active_conversation_id(QString::from(conversation_id.as_str()));
                         backend.as_mut().set_message_lines(QStringList::default());
+                        backend.as_mut().set_can_navigate_previous_branch(false);
+                        backend.as_mut().set_can_navigate_next_branch(false);
+                        backend
+                            .as_mut()
+                            .set_branch_navigation_label(QString::default());
                         backend
                             .as_mut()
                             .set_sync_policy(QString::from("Local Only"));
@@ -826,22 +845,39 @@ impl qobject::AppBackend {
                     sync_instance_id: conversation.sync_instance_id.clone(),
                 };
                 let sync_status = conversation_sync_status(&app, &summary)?;
+                let branch_navigation =
+                    branch_navigation_display(conversation.branch_navigation_state());
                 let policy = match conversation.sync_policy {
                     SyncPolicy::LocalOnly => "Local Only",
                     SyncPolicy::Synced => "Synced",
                     SyncPolicy::Temporary => "Temporary",
                 };
-                Ok::<_, String>((conversation_id, lines, policy.to_owned(), sync_status))
+                Ok::<_, String>((
+                    conversation_id,
+                    lines,
+                    policy.to_owned(),
+                    sync_status,
+                    branch_navigation,
+                ))
             })();
 
             let _ = qt_thread.queue(move |mut backend| {
                 backend.as_mut().set_busy(false);
                 match result {
-                    Ok((conversation_id, lines, policy, sync_status)) => {
+                    Ok((conversation_id, lines, policy, sync_status, branch_navigation)) => {
                         backend
                             .as_mut()
                             .set_active_conversation_id(QString::from(conversation_id.as_str()));
                         backend.as_mut().set_message_lines(to_qstring_list(lines));
+                        backend
+                            .as_mut()
+                            .set_can_navigate_previous_branch(branch_navigation.0);
+                        backend
+                            .as_mut()
+                            .set_can_navigate_next_branch(branch_navigation.1);
+                        backend.as_mut().set_branch_navigation_label(QString::from(
+                            branch_navigation.2.as_str(),
+                        ));
                         backend
                             .as_mut()
                             .set_sync_policy(QString::from(policy.as_str()));
@@ -850,6 +886,70 @@ impl qobject::AppBackend {
                             .set_sync_status(QString::from(sync_status.as_str()));
                         backend.as_mut().set_status(QString::from("Ready"));
                     }
+                    Err(error) => backend.as_mut().set_status(QString::from(error.as_str())),
+                }
+            });
+        });
+    }
+
+    pub fn navigate_active_branch(mut self: Pin<&mut Self>, direction: i32) {
+        if *self.busy() {
+            return;
+        }
+        let conversation_id = self.active_conversation_id().to_string();
+        let Ok(conversation_uuid) = Uuid::parse_str(&conversation_id) else {
+            self.as_mut()
+                .set_status(QString::from("Select a conversation first"));
+            return;
+        };
+        self.as_mut().set_busy(true);
+        self.as_mut().set_status(QString::from("Switching branch…"));
+        let qt_thread = self.qt_thread();
+        thread::spawn(move || {
+            let result = (|| {
+                let mut app = AppCore::open(database_file()?).map_err(|error| error.to_string())?;
+                let Some((conversation, position)) = app
+                    .navigate_active_branch(ConversationId(conversation_uuid), direction)
+                    .map_err(|error| error.to_string())?
+                else {
+                    return Ok::<_, String>(None);
+                };
+                let summary = ConversationSummary {
+                    id: conversation.id,
+                    title: conversation.title.clone(),
+                    updated_at_ms: conversation.updated_at_ms,
+                    sync_policy: conversation.sync_policy,
+                    sync_instance_id: conversation.sync_instance_id.clone(),
+                };
+                let sync_status = conversation_sync_status(&app, &summary)?;
+                Ok(Some((
+                    render_active_branch(&conversation),
+                    branch_navigation_display(Some(position)),
+                    sync_status,
+                )))
+            })();
+            let _ = qt_thread.queue(move |mut backend| {
+                backend.as_mut().set_busy(false);
+                match result {
+                    Ok(Some((lines, navigation, sync_status))) => {
+                        backend.as_mut().set_message_lines(to_qstring_list(lines));
+                        backend
+                            .as_mut()
+                            .set_can_navigate_previous_branch(navigation.0);
+                        backend.as_mut().set_can_navigate_next_branch(navigation.1);
+                        backend
+                            .as_mut()
+                            .set_branch_navigation_label(QString::from(navigation.2.as_str()));
+                        backend
+                            .as_mut()
+                            .set_sync_status(QString::from(sync_status.as_str()));
+                        backend
+                            .as_mut()
+                            .set_status(QString::from("Alternative response selected"));
+                    }
+                    Ok(None) => backend
+                        .as_mut()
+                        .set_status(QString::from("No alternate response")),
                     Err(error) => backend.as_mut().set_status(QString::from(error.as_str())),
                 }
             });
@@ -1448,6 +1548,19 @@ fn render_active_branch(conversation: &Conversation) -> Vec<String> {
         .into_iter()
         .map(render_message)
         .collect()
+}
+
+fn branch_navigation_display(state: Option<BranchNavigationState>) -> (bool, bool, String) {
+    state.map_or_else(
+        || (false, false, String::new()),
+        |state| {
+            (
+                state.current > 1,
+                state.current < state.total,
+                format!("Alternative {} of {}", state.current, state.total),
+            )
+        },
+    )
 }
 
 fn active_branch_openwebui_messages(conversation: &Conversation) -> Vec<Value> {

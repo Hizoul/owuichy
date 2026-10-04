@@ -377,6 +377,25 @@ ApplicationWindow {
                         }
                     }
 
+                    RowLayout {
+                        Layout.alignment: Qt.AlignHCenter
+                        visible: root.backend.branch_navigation_label.length > 0
+                        Button {
+                            text: qsTr("‹")
+                            enabled: root.backend.can_navigate_previous_branch && !root.backend.busy
+                            onClicked: root.backend.navigateActiveBranch(-1)
+                        }
+                        Label {
+                            text: root.backend.branch_navigation_label
+                            color: "#aeb6c4"
+                        }
+                        Button {
+                            text: qsTr("›")
+                            enabled: root.backend.can_navigate_next_branch && !root.backend.busy
+                            onClicked: root.backend.navigateActiveBranch(1)
+                        }
+                    }
+
                     Label {
                         Layout.fillWidth: true
                         text: root.backend.status

@@ -1,5 +1,6 @@
 use conversation_model::{
-    ContentBlock, Conversation, ConversationId, MessageId, MessageRole, ModelError, SyncPolicy,
+    BranchNavigationState, ContentBlock, Conversation, ConversationId, MessageId, MessageRole,
+    ModelError, SyncPolicy,
 };
 use omarchy_owui_openwebui_protocol::{
     from_openwebui_chat, to_openwebui_chat, OpenWebUiAuth, OpenWebUiCapabilities, OpenWebUiClient,
@@ -265,6 +266,21 @@ impl AppCore {
             }
         }
         Ok(conversation)
+    }
+
+    pub fn navigate_active_branch(
+        &mut self,
+        conversation_id: ConversationId,
+        direction: i32,
+    ) -> Result<Option<(Conversation, BranchNavigationState)>, AppCoreError> {
+        let mut conversation = self
+            .load_conversation(conversation_id)?
+            .ok_or(AppCoreError::ConversationNotFound(conversation_id))?;
+        let Some(position) = conversation.step_active_branch(direction) else {
+            return Ok(None);
+        };
+        self.save_conversation_by_policy(&conversation)?;
+        Ok(Some((conversation, position)))
     }
 
     pub fn list_sync_items(

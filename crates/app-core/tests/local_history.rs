@@ -68,6 +68,82 @@ fn app_core_appends_turn_messages_to_local_history() {
 }
 
 #[test]
+fn app_core_navigates_alternative_branches_and_persists_the_selected_leaf() {
+    let path = std::env::temp_dir().join(format!("omarchy-branch-{}.sqlite3", Uuid::new_v4()));
+    let _cleanup = TemporaryDatabase(path.clone());
+    let mut app = AppCore::open(&path).unwrap();
+    let mut conversation = app.create_conversation("Branch navigation").unwrap();
+    let user = app
+        .append_message(
+            &mut conversation,
+            None,
+            MessageRole::User,
+            vec![ContentBlock::Text("Question".into())],
+            None,
+            None,
+        )
+        .unwrap();
+    let first_answer = app
+        .append_message(
+            &mut conversation,
+            Some(user),
+            MessageRole::Assistant,
+            vec![ContentBlock::Text("First answer".into())],
+            None,
+            None,
+        )
+        .unwrap();
+    let follow_up = app
+        .append_message(
+            &mut conversation,
+            Some(first_answer),
+            MessageRole::User,
+            vec![ContentBlock::Text("Follow-up".into())],
+            None,
+            None,
+        )
+        .unwrap();
+    let first_branch_leaf = app
+        .append_message(
+            &mut conversation,
+            Some(follow_up),
+            MessageRole::Assistant,
+            vec![ContentBlock::Text("Follow-up answer".into())],
+            None,
+            None,
+        )
+        .unwrap();
+    let second_answer = app
+        .append_message(
+            &mut conversation,
+            Some(user),
+            MessageRole::Assistant,
+            vec![ContentBlock::Text("Alternative answer".into())],
+            None,
+            None,
+        )
+        .unwrap();
+
+    let (selected, position) = app
+        .navigate_active_branch(conversation.id, -1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(position.current, 1);
+    assert_eq!(position.total, 2);
+    assert_eq!(selected.active_message_id, Some(first_branch_leaf));
+    drop(app);
+
+    let app = AppCore::open(&path).unwrap();
+    let reloaded = app.load_conversation(conversation.id).unwrap().unwrap();
+    assert_eq!(reloaded.active_message_id, Some(first_branch_leaf));
+    assert_eq!(reloaded.messages.len(), 5);
+    assert!(reloaded
+        .messages
+        .iter()
+        .any(|message| message.id == second_answer));
+}
+
+#[test]
 fn app_core_updates_streaming_content_in_place() {
     let path = std::env::temp_dir().join(format!("omarchy-update-{}.sqlite3", Uuid::new_v4()));
     let _cleanup = TemporaryDatabase(path.clone());

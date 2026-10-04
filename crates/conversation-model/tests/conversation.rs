@@ -23,6 +23,66 @@ fn new_conversation_defaults_to_local_only_and_no_remote_instance() {
 }
 
 #[test]
+fn selecting_an_alternative_response_switches_to_its_deepest_descendant() {
+    let mut conversation = Conversation::new("response branches");
+    let user = conversation
+        .append_message(
+            None,
+            MessageRole::User,
+            vec![ContentBlock::Text("Question".into())],
+            None,
+            None,
+        )
+        .unwrap();
+    let first_response = conversation
+        .append_message(
+            Some(user),
+            MessageRole::Assistant,
+            vec![ContentBlock::Text("First answer".into())],
+            None,
+            None,
+        )
+        .unwrap();
+    let follow_up = conversation
+        .append_message(
+            Some(first_response),
+            MessageRole::User,
+            vec![ContentBlock::Text("Follow-up".into())],
+            None,
+            None,
+        )
+        .unwrap();
+    let first_branch_leaf = conversation
+        .append_message(
+            Some(follow_up),
+            MessageRole::Assistant,
+            vec![ContentBlock::Text("Follow-up answer".into())],
+            None,
+            None,
+        )
+        .unwrap();
+    let second_response = conversation
+        .append_message(
+            Some(user),
+            MessageRole::Assistant,
+            vec![ContentBlock::Text("Alternative answer".into())],
+            None,
+            None,
+        )
+        .unwrap();
+
+    assert_eq!(conversation.branch_navigation_state().unwrap().current, 2);
+    let previous = conversation.step_active_branch(-1).unwrap();
+    assert_eq!(previous.current, 1);
+    assert_eq!(conversation.active_message_id, Some(first_branch_leaf));
+
+    let next = conversation.step_active_branch(1).unwrap();
+    assert_eq!(next.current, 2);
+    assert_eq!(conversation.active_message_id, Some(second_response));
+    assert_eq!(conversation.messages.len(), 5);
+}
+
+#[test]
 fn source_content_block_roundtrips_as_structured_data() {
     let source = ContentBlock::Source(conversation_model::Source {
         title: "Rust release notes".into(),
