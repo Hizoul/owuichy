@@ -1,7 +1,7 @@
 use crate::markdown::{escape_html_text, is_safe_external_link, render_markdown};
 use conversation_model::{
-    BranchNavigationState, ContentBlock, Conversation, ConversationId, Message, MessageRole,
-    SyncPolicy,
+    BranchNavigationState, ContentBlock, Conversation, ConversationId, Message, MessageId,
+    MessageRole, SyncPolicy,
 };
 use core::pin::Pin;
 use cxx_qt::Threading;
@@ -43,6 +43,7 @@ pub mod qobject {
         #[qproperty(QStringList, conversation_titles)]
         #[qproperty(QStringList, conversation_ids)]
         #[qproperty(QStringList, message_lines)]
+        #[qproperty(QStringList, message_roles)]
         #[qproperty(QString, streaming_text)]
         #[qproperty(QStringList, model_names)]
         #[qproperty(QString, selected_model)]
@@ -59,6 +60,8 @@ pub mod qobject {
         #[qproperty(QStringList, openwebui_model_names)]
         #[qproperty(QString, selected_openwebui_model)]
         #[qproperty(QString, inference_route)]
+        #[qproperty(QString, edit_source_message_id)]
+        #[qproperty(QString, edit_draft)]
         #[qproperty(QString, sync_policy)]
         #[qproperty(QString, sync_status)]
         #[qproperty(bool, web_search_available)]
@@ -109,6 +112,10 @@ pub mod qobject {
         fn select_conversation(self: Pin<&mut AppBackend>, conversation_id: QString);
 
         #[qinvokable]
+        #[cxx_name = "prepareUserEdit"]
+        fn prepare_user_edit(self: Pin<&mut AppBackend>, message_index: i32);
+
+        #[qinvokable]
         #[cxx_name = "navigateActiveBranch"]
         fn navigate_active_branch(self: Pin<&mut AppBackend>, direction: i32);
 
@@ -149,6 +156,7 @@ pub struct AppBackendRust {
     conversation_titles: QStringList,
     conversation_ids: QStringList,
     message_lines: QStringList,
+    message_roles: QStringList,
     streaming_text: QString,
     model_names: QStringList,
     selected_model: QString,
@@ -165,6 +173,8 @@ pub struct AppBackendRust {
     openwebui_model_names: QStringList,
     selected_openwebui_model: QString,
     inference_route: QString,
+    edit_source_message_id: QString,
+    edit_draft: QString,
     sync_policy: QString,
     sync_status: QString,
     web_search_available: bool,
@@ -183,6 +193,7 @@ impl Default for AppBackendRust {
             conversation_titles: QStringList::default(),
             conversation_ids: QStringList::default(),
             message_lines: QStringList::default(),
+            message_roles: QStringList::default(),
             streaming_text: QString::default(),
             model_names: QStringList::default(),
             selected_model: QString::from("nemotron-3-nano:30b-cloud"),
@@ -199,6 +210,8 @@ impl Default for AppBackendRust {
             openwebui_model_names: QStringList::default(),
             selected_openwebui_model: QString::default(),
             inference_route: QString::from("Direct"),
+            edit_source_message_id: QString::default(),
+            edit_draft: QString::default(),
             sync_policy: QString::from("Local Only"),
             sync_status: QString::from("Local Only"),
             web_search_available: false,
@@ -793,6 +806,7 @@ impl qobject::AppBackend {
                             .as_mut()
                             .set_active_conversation_id(QString::from(conversation_id.as_str()));
                         backend.as_mut().set_message_lines(QStringList::default());
+                        backend.as_mut().set_message_roles(QStringList::default());
                         backend.as_mut().set_can_navigate_previous_branch(false);
                         backend.as_mut().set_can_navigate_next_branch(false);
                         backend
@@ -837,6 +851,7 @@ impl qobject::AppBackend {
                     .map_err(|error| error.to_string())?
                     .ok_or_else(|| "conversation not found".to_owned())?;
                 let lines = render_active_branch(&conversation);
+                let roles = active_branch_roles(&conversation);
                 let summary = ConversationSummary {
                     id: conversation.id,
                     title: conversation.title.clone(),
@@ -855,6 +870,7 @@ impl qobject::AppBackend {
                 Ok::<_, String>((
                     conversation_id,
                     lines,
+                    roles,
                     policy.to_owned(),
                     sync_status,
                     branch_navigation,
@@ -864,11 +880,12 @@ impl qobject::AppBackend {
             let _ = qt_thread.queue(move |mut backend| {
                 backend.as_mut().set_busy(false);
                 match result {
-                    Ok((conversation_id, lines, policy, sync_status, branch_navigation)) => {
+                    Ok((conversation_id, lines, roles, policy, sync_status, branch_navigation)) => {
                         backend
                             .as_mut()
                             .set_active_conversation_id(QString::from(conversation_id.as_str()));
                         backend.as_mut().set_message_lines(to_qstring_list(lines));
+                        backend.as_mut().set_message_roles(to_qstring_list(roles));
                         backend
                             .as_mut()
                             .set_can_navigate_previous_branch(branch_navigation.0);
@@ -885,6 +902,67 @@ impl qobject::AppBackend {
                             .as_mut()
                             .set_sync_status(QString::from(sync_status.as_str()));
                         backend.as_mut().set_status(QString::from("Ready"));
+                    }
+                    Err(error) => backend.as_mut().set_status(QString::from(error.as_str())),
+                }
+            });
+        });
+    }
+
+    pub fn prepare_user_edit(mut self: Pin<&mut Self>, message_index: i32) {
+        if *self.busy() {
+            return;
+        }
+        let conversation_id = self.active_conversation_id().to_string();
+        let Ok(conversation_uuid) = Uuid::parse_str(&conversation_id) else {
+            self.as_mut()
+                .set_status(QString::from("Select a conversation first"));
+            return;
+        };
+        if message_index < 0 {
+            return;
+        }
+        self.as_mut().set_busy(true);
+        self.as_mut()
+            .set_status(QString::from("Loading edit draft…"));
+        let qt_thread = self.qt_thread();
+        thread::spawn(move || {
+            let result = (|| {
+                let app = AppCore::open(database_file()?).map_err(|error| error.to_string())?;
+                let conversation = app
+                    .load_conversation(ConversationId(conversation_uuid))
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| "conversation not found".to_owned())?;
+                let message = active_branch_messages(&conversation)
+                    .get(message_index as usize)
+                    .copied()
+                    .ok_or_else(|| "message is no longer on the active branch".to_owned())?;
+                if message.role != MessageRole::User {
+                    return Err("only user turns can be edited".to_owned());
+                }
+                let draft = message
+                    .content_blocks
+                    .iter()
+                    .filter_map(|block| match block {
+                        ContentBlock::Text(text) => Some(text.as_str()),
+                        ContentBlock::Reasoning(_) | ContentBlock::Source(_) => None,
+                    })
+                    .collect::<String>();
+                Ok::<_, String>((message.id.to_string(), draft))
+            })();
+            let _ = qt_thread.queue(move |mut backend| {
+                backend.as_mut().set_busy(false);
+                match result {
+                    Ok((message_id, draft)) => {
+                        backend
+                            .as_mut()
+                            .set_edit_source_message_id(QString::from(message_id.as_str()));
+                        backend
+                            .as_mut()
+                            .set_edit_draft(QString::from(draft.as_str()));
+                        backend
+                            .as_mut()
+                            .set_status(QString::from("Editing creates an alternate branch"));
                     }
                     Err(error) => backend.as_mut().set_status(QString::from(error.as_str())),
                 }
@@ -922,8 +1000,10 @@ impl qobject::AppBackend {
                     sync_instance_id: conversation.sync_instance_id.clone(),
                 };
                 let sync_status = conversation_sync_status(&app, &summary)?;
+                let roles = active_branch_roles(&conversation);
                 Ok(Some((
                     render_active_branch(&conversation),
+                    roles,
                     branch_navigation_display(Some(position)),
                     sync_status,
                 )))
@@ -931,8 +1011,9 @@ impl qobject::AppBackend {
             let _ = qt_thread.queue(move |mut backend| {
                 backend.as_mut().set_busy(false);
                 match result {
-                    Ok(Some((lines, navigation, sync_status))) => {
+                    Ok(Some((lines, roles, navigation, sync_status))) => {
                         backend.as_mut().set_message_lines(to_qstring_list(lines));
+                        backend.as_mut().set_message_roles(to_qstring_list(roles));
                         backend
                             .as_mut()
                             .set_can_navigate_previous_branch(navigation.0);
@@ -987,6 +1068,7 @@ impl qobject::AppBackend {
         let profile_id = self.active_profile_id().to_string();
         let openwebui_instance_id = self.active_openwebui_instance_id().to_string();
         let selected_openwebui_model = self.selected_openwebui_model().to_string();
+        let edit_source_message_id = self.edit_source_message_id().to_string();
         let use_openwebui = search_enabled || openwebui_mode;
         if conversation_id.is_empty()
             || (use_openwebui && openwebui_instance_id.is_empty())
@@ -998,6 +1080,8 @@ impl qobject::AppBackend {
             return;
         }
         let selected_model = self.selected_model().to_string();
+        self.as_mut().set_edit_source_message_id(QString::default());
+        self.as_mut().set_edit_draft(QString::default());
         let (cancel_sender, cancel_receiver) = tokio::sync::watch::channel(false);
         *ACTIVE_CANCEL
             .get_or_init(|| Mutex::new(None))
@@ -1024,18 +1108,26 @@ impl qobject::AppBackend {
                     .load_conversation(ConversationId(conversation_uuid))
                     .map_err(|error| error.to_string())?
                     .ok_or_else(|| "conversation not found".to_owned())?;
-                let user_parent = conversation.active_message_id;
-                let user_message_id = app
-                    .append_message(
+                let active_parent = conversation.active_message_id;
+                let user_message_id = if edit_source_message_id.is_empty() {
+                    app.append_message(
                         &mut conversation,
-                        user_parent,
+                        active_parent,
                         MessageRole::User,
-                        vec![ContentBlock::Text(text)],
+                        vec![ContentBlock::Text(text.clone())],
                         None,
                         None,
                     )
-                    .map_err(|error| error.to_string())?;
+                } else {
+                    let source_id = MessageId(
+                        Uuid::parse_str(&edit_source_message_id)
+                            .map_err(|error| error.to_string())?,
+                    );
+                    app.append_edited_user_message(&mut conversation, source_id, text)
+                }
+                .map_err(|error| error.to_string())?;
                 let user_lines = render_active_branch(&conversation);
+                let user_roles = active_branch_roles(&conversation);
                 let route_status = if search_enabled {
                     "Preparing Open WebUI Search…"
                 } else if openwebui_mode {
@@ -1047,6 +1139,9 @@ impl qobject::AppBackend {
                     backend
                         .as_mut()
                         .set_message_lines(to_qstring_list(user_lines));
+                    backend
+                        .as_mut()
+                        .set_message_roles(to_qstring_list(user_roles));
                     backend.as_mut().set_status(QString::from(route_status));
                 });
 
@@ -1133,7 +1228,11 @@ impl qobject::AppBackend {
                     conversation = runtime
                         .block_on(app.import_openwebui_chat(instance_uuid, &remote_chat_id))
                         .map_err(|error| error.to_string())?;
-                    return Ok::<_, String>((render_active_branch(&conversation), false));
+                    return Ok::<_, String>((
+                        render_active_branch(&conversation),
+                        active_branch_roles(&conversation),
+                        false,
+                    ));
                 }
 
                 let profile_uuid = profile_uuid
@@ -1211,7 +1310,11 @@ impl qobject::AppBackend {
                     Ok::<(), String>(())
                 })?;
 
-                Ok::<_, String>((render_active_branch(&conversation), cancelled))
+                Ok::<_, String>((
+                    render_active_branch(&conversation),
+                    active_branch_roles(&conversation),
+                    cancelled,
+                ))
             })();
 
             if let Ok(mut active) = ACTIVE_CANCEL.get_or_init(|| Mutex::new(None)).lock() {
@@ -1222,8 +1325,9 @@ impl qobject::AppBackend {
                 backend.as_mut().set_busy(false);
                 backend.as_mut().set_can_cancel(false);
                 match result {
-                    Ok((lines, cancelled)) => {
+                    Ok((lines, roles, cancelled)) => {
                         backend.as_mut().set_message_lines(to_qstring_list(lines));
+                        backend.as_mut().set_message_roles(to_qstring_list(roles));
                         backend.as_mut().set_streaming_text(QString::default());
                         let status = if cancelled {
                             "Generation stopped; partial response saved"
@@ -1547,6 +1651,18 @@ fn render_active_branch(conversation: &Conversation) -> Vec<String> {
     active_branch_messages(conversation)
         .into_iter()
         .map(render_message)
+        .collect()
+}
+
+fn active_branch_roles(conversation: &Conversation) -> Vec<String> {
+    active_branch_messages(conversation)
+        .into_iter()
+        .map(|message| match message.role {
+            MessageRole::System => "system",
+            MessageRole::User => "user",
+            MessageRole::Assistant => "assistant",
+        })
+        .map(str::to_owned)
         .collect()
 }
 

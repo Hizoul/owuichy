@@ -357,22 +357,34 @@ ApplicationWindow {
                         clip: true
                         spacing: 12
                         model: root.backend.message_lines
-                        delegate: Label {
+                        delegate: ColumnLayout {
                             required property int index
+                            required property string modelData
                             width: messageList.width
-                            text: modelData
-                            textFormat: Text.RichText
-                            color: "#e7eaf0"
-                            wrapMode: Text.Wrap
-                            linkColor: "#8ab4ff"
-                            onLinkActivated: function(link) {
-                                if (link.startsWith("https://") || link.startsWith("http://"))
-                                    Qt.openUrlExternally(link)
+                            spacing: 4
+                            Label {
+                                Layout.fillWidth: true
+                                text: modelData
+                                textFormat: Text.RichText
+                                color: "#e7eaf0"
+                                wrapMode: Text.Wrap
+                                linkColor: "#8ab4ff"
+                                onLinkActivated: function(link) {
+                                    if (link.startsWith("https://") || link.startsWith("http://"))
+                                        Qt.openUrlExternally(link)
+                                }
+                                padding: 12
+                                background: Rectangle {
+                                    radius: 8
+                                    color: index % 2 === 0 ? "#20232b" : "#1b1e24"
+                                }
                             }
-                            padding: 12
-                            background: Rectangle {
-                                radius: 8
-                                color: index % 2 === 0 ? "#20232b" : "#1b1e24"
+                            Button {
+                                Layout.alignment: Qt.AlignRight
+                                visible: root.backend.message_roles[index] === "user"
+                                enabled: visible && !root.backend.busy
+                                text: qsTr("Edit & Resubmit")
+                                onClicked: root.backend.prepareUserEdit(index)
                             }
                         }
                     }
@@ -467,12 +479,23 @@ ApplicationWindow {
                             wrapMode: TextEdit.Wrap
                         }
                         Button {
+                            text: qsTr("Cancel edit")
+                            visible: root.backend.edit_source_message_id.length > 0
+                            onClicked: {
+                                root.backend.edit_source_message_id = ""
+                                root.backend.edit_draft = ""
+                                composer.clear()
+                            }
+                        }
+                        Button {
                             text: qsTr("Stop")
                             visible: root.backend.busy && root.backend.can_cancel
                             onClicked: root.backend.cancelGeneration()
                         }
                         Button {
-                            text: qsTr("Send")
+                            text: root.backend.edit_source_message_id.length > 0
+                                ? qsTr("Resubmit")
+                                : qsTr("Send")
                             enabled: !root.backend.busy
                                 && root.backend.active_conversation_id.length > 0
                                 && (searchToggle.checked
@@ -509,6 +532,12 @@ ApplicationWindow {
         function onBusyChanged() { root.completeSmokeWhenReady() }
         function onSync_policyChanged() { if (root.backend.sync_policy !== "Synced") searchToggle.checked = false }
         function onWeb_search_availableChanged() { if (!root.backend.web_search_available) searchToggle.checked = false }
+        function onEdit_draftChanged() {
+            if (root.backend.edit_source_message_id.length > 0) {
+                composer.text = root.backend.edit_draft
+                composer.forceActiveFocus()
+            }
+        }
     }
 
     Component.onCompleted: {

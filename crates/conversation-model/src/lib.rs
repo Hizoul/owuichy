@@ -181,13 +181,12 @@ impl Conversation {
         let mut visited = HashSet::new();
         while visited.insert(current) {
             let message = self.messages.iter().find(|message| message.id == current)?;
-            if message.role == MessageRole::Assistant {
+            if matches!(message.role, MessageRole::Assistant | MessageRole::User) {
                 let siblings = self
                     .messages
                     .iter()
                     .filter(|candidate| {
-                        candidate.role == MessageRole::Assistant
-                            && candidate.parent_id == message.parent_id
+                        candidate.role == message.role && candidate.parent_id == message.parent_id
                     })
                     .map(|candidate| candidate.id)
                     .collect::<Vec<_>>();

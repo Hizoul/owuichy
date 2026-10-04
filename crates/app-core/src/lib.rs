@@ -61,6 +61,8 @@ pub enum AppCoreError {
     OpenWebUiInstanceNotFound(Uuid),
     #[error("conversation {0} was not found")]
     ConversationNotFound(ConversationId),
+    #[error("message {0} is not an editable user message in this conversation")]
+    InvalidEditSourceMessage(MessageId),
     #[error("Open WebUI remote read-back did not preserve the uploaded message identities")]
     RemoteMessageIdentityMismatch,
     #[error("conversation changed while synchronization was in flight")]
@@ -137,6 +139,29 @@ impl AppCore {
             conversation.append_message(parent_id, role, content_blocks, provider, model)?;
         self.save_conversation_by_policy(conversation)?;
         Ok(message_id)
+    }
+
+    pub fn append_edited_user_message(
+        &mut self,
+        conversation: &mut Conversation,
+        original_user_id: MessageId,
+        revised_text: String,
+    ) -> Result<MessageId, AppCoreError> {
+        let parent_id = conversation
+            .messages
+            .iter()
+            .find(|message| message.id == original_user_id)
+            .filter(|message| message.role == MessageRole::User)
+            .map(|message| message.parent_id)
+            .ok_or(AppCoreError::InvalidEditSourceMessage(original_user_id))?;
+        self.append_message(
+            conversation,
+            parent_id,
+            MessageRole::User,
+            vec![ContentBlock::Text(revised_text)],
+            None,
+            None,
+        )
     }
 
     pub fn update_message_content(

@@ -68,6 +68,72 @@ fn app_core_appends_turn_messages_to_local_history() {
 }
 
 #[test]
+fn edited_user_turn_creates_a_sibling_and_preserves_the_original_branch() {
+    let path = std::env::temp_dir().join(format!("omarchy-edit-{}.sqlite3", Uuid::new_v4()));
+    let _cleanup = TemporaryDatabase(path.clone());
+    let mut app = AppCore::open(&path).unwrap();
+    let mut conversation = app.create_conversation("Edit branch").unwrap();
+    let original_user = app
+        .append_message(
+            &mut conversation,
+            None,
+            MessageRole::User,
+            vec![ContentBlock::Text("Original question".into())],
+            None,
+            None,
+        )
+        .unwrap();
+    let original_assistant = app
+        .append_message(
+            &mut conversation,
+            Some(original_user),
+            MessageRole::Assistant,
+            vec![ContentBlock::Text("Original answer".into())],
+            None,
+            None,
+        )
+        .unwrap();
+
+    let edited_user = app
+        .append_edited_user_message(&mut conversation, original_user, "Revised question".into())
+        .unwrap();
+    let branch_state = conversation.branch_navigation_state().unwrap();
+    assert_eq!(branch_state.current, 2);
+    assert_eq!(branch_state.total, 2);
+    let loaded = app.load_conversation(conversation.id).unwrap().unwrap();
+
+    assert_eq!(loaded.active_message_id, Some(edited_user));
+    assert_eq!(loaded.messages.len(), 3);
+    assert_eq!(
+        loaded
+            .messages
+            .iter()
+            .find(|message| message.id == original_user)
+            .unwrap()
+            .content_blocks,
+        vec![ContentBlock::Text("Original question".into())]
+    );
+    assert_eq!(
+        loaded
+            .messages
+            .iter()
+            .find(|message| message.id == original_assistant)
+            .unwrap()
+            .parent_id,
+        Some(original_user)
+    );
+    assert_eq!(
+        loaded
+            .messages
+            .iter()
+            .find(|message| message.id == edited_user)
+            .unwrap()
+            .parent_id,
+        None
+    );
+}
+
+#[test]
 fn app_core_navigates_alternative_branches_and_persists_the_selected_leaf() {
     let path = std::env::temp_dir().join(format!("omarchy-branch-{}.sqlite3", Uuid::new_v4()));
     let _cleanup = TemporaryDatabase(path.clone());
