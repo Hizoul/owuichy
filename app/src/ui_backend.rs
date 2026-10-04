@@ -807,11 +807,7 @@ impl qobject::AppBackend {
                     .load_conversation(ConversationId(uuid))
                     .map_err(|error| error.to_string())?
                     .ok_or_else(|| "conversation not found".to_owned())?;
-                let lines = conversation
-                    .messages
-                    .iter()
-                    .map(render_message)
-                    .collect::<Vec<_>>();
+                let lines = render_active_branch(&conversation);
                 let summary = ConversationSummary {
                     id: conversation.id,
                     title: conversation.title.clone(),
@@ -905,11 +901,7 @@ impl qobject::AppBackend {
                         None,
                     )
                     .map_err(|error| error.to_string())?;
-                let user_lines = conversation
-                    .messages
-                    .iter()
-                    .map(render_message)
-                    .collect::<Vec<_>>();
+                let user_lines = render_active_branch(&conversation);
                 let route_status = if search_enabled {
                     "Preparing Open WebUI Search…"
                 } else if openwebui_mode {
@@ -1007,13 +999,7 @@ impl qobject::AppBackend {
                     conversation = runtime
                         .block_on(app.import_openwebui_chat(instance_uuid, &remote_chat_id))
                         .map_err(|error| error.to_string())?;
-                    return Ok::<_, String>(
-                        conversation
-                            .messages
-                            .iter()
-                            .map(render_message)
-                            .collect::<Vec<_>>(),
-                    );
+                    return Ok::<_, String>(render_active_branch(&conversation));
                 }
 
                 let profile_uuid = profile_uuid
@@ -1085,13 +1071,7 @@ impl qobject::AppBackend {
                     Ok::<(), String>(())
                 })?;
 
-                Ok::<_, String>(
-                    conversation
-                        .messages
-                        .iter()
-                        .map(render_message)
-                        .collect::<Vec<_>>(),
-                )
+                Ok::<_, String>(render_active_branch(&conversation))
             })();
 
             let smoke_test = std::env::var_os("OMARCHY_OWUI_SMOKE_TEST").is_some();
@@ -1370,10 +1350,14 @@ fn to_qstring_list(values: Vec<String>) -> QStringList {
         .collect()
 }
 
-fn active_branch_openwebui_messages(conversation: &Conversation) -> Vec<Value> {
+fn active_branch_messages(conversation: &Conversation) -> Vec<&Message> {
     let mut branch = Vec::new();
+    let mut visited = HashSet::new();
     let mut current = conversation.active_message_id;
     while let Some(message_id) = current {
+        if !visited.insert(message_id) {
+            break;
+        }
         let Some(message) = conversation
             .messages
             .iter()
@@ -1384,9 +1368,20 @@ fn active_branch_openwebui_messages(conversation: &Conversation) -> Vec<Value> {
         current = message.parent_id;
         branch.push(message);
     }
+    branch.reverse();
     branch
+}
+
+fn render_active_branch(conversation: &Conversation) -> Vec<String> {
+    active_branch_messages(conversation)
         .into_iter()
-        .rev()
+        .map(render_message)
+        .collect()
+}
+
+fn active_branch_openwebui_messages(conversation: &Conversation) -> Vec<Value> {
+    active_branch_messages(conversation)
+        .into_iter()
         .filter_map(|message| {
             let role = match message.role {
                 MessageRole::System => "system",
@@ -1556,5 +1551,45 @@ mod tests {
         assert_eq!(request_messages.len(), 2);
         assert_eq!(request_messages[0]["content"], "question");
         assert_eq!(request_messages[1]["content"], "selected answer");
+    }
+
+    #[test]
+    fn transcript_renders_only_the_active_message_branch() {
+        use super::render_active_branch;
+        use conversation_model::{ContentBlock, Conversation, MessageRole};
+        let mut conversation = Conversation::new("branches");
+        let user = conversation
+            .append_message(
+                None,
+                MessageRole::User,
+                vec![ContentBlock::Text("question".into())],
+                None,
+                None,
+            )
+            .unwrap();
+        let selected = conversation
+            .append_message(
+                Some(user),
+                MessageRole::Assistant,
+                vec![ContentBlock::Text("active answer".into())],
+                None,
+                None,
+            )
+            .unwrap();
+        conversation
+            .append_message(
+                Some(user),
+                MessageRole::Assistant,
+                vec![ContentBlock::Text("inactive answer".into())],
+                None,
+                None,
+            )
+            .unwrap();
+        conversation.active_message_id = Some(selected);
+
+        let transcript = render_active_branch(&conversation).join("\n");
+        assert!(transcript.contains("question"));
+        assert!(transcript.contains("active answer"));
+        assert!(!transcript.contains("inactive answer"));
     }
 }

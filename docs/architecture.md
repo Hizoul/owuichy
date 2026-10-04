@@ -62,7 +62,7 @@ The composer can choose Direct or Open WebUI inference independently of the conv
 Milestone 4 is verified; Milestone 5 production-chat hardening is current.
 
 ## Milestone 5 — production chat (in progress)
-The first production-chat slice renders assistant Markdown, fenced code, reasoning, and normalized sources. Rust `pulldown-cmark` converts CommonMark/GFM to HTML; the parser drops raw HTML, strips image destinations while retaining alt text, and preserves only HTTP(S) links. Source titles/snippets/URLs are HTML-escaped before RichText insertion; the QML link handler opens HTTP(S) only. Tests cover code output, raw HTML/image suppression, unsafe URL rejection, separate reasoning/source blocks, and escaped source metadata. Cancellation, attachments, editing/regeneration/branch controls, model switching, and richer error/reconnect behavior remain M5 work.
+The first production-chat slice renders assistant Markdown, fenced code, reasoning, and normalized sources. Rust `pulldown-cmark` converts CommonMark/GFM to HTML; the parser drops raw HTML, strips image destinations while retaining alt text, and preserves only HTTP(S) links. Source titles/snippets/URLs are HTML-escaped before RichText insertion; the QML link handler opens HTTP(S) only. The transcript projects only the active ancestry while SQLite retains all branches. Tests cover code output, raw HTML/image suppression, unsafe URL rejection, separate reasoning/source blocks, escaped source metadata, and active-branch filtering. Branch navigation/regeneration, cancellation, attachments, model switching, and richer error/reconnect behavior remain M5 work.
 
 ## Sources (consulted 2026-10-04)
 - Open WebUI API endpoints: https://docs.openwebui.com/reference/api-endpoints
