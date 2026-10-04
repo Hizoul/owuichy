@@ -1,6 +1,7 @@
 #[cfg(debug_assertions)]
 mod smoke_server;
 
+mod markdown;
 pub mod ui_backend;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QUrl};

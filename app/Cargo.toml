@@ -15,6 +15,7 @@ omarchy-owui-app-core = { path = "../crates/app-core" }
 omarchy-owui-openwebui-protocol = { path = "../crates/openwebui-protocol" }
 omarchy-owui-secret-storage = { path = "../crates/secret-storage" }
 omarchy-owui-storage = { path = "../crates/storage" }
+pulldown-cmark = { version = "0.13.4", default-features = false, features = ["html"] }
 serde_json = "1.0"
 tokio = { version = "1.0", features = ["net", "rt", "time"] }
 uuid = { version = "1.26", features = ["v4"] }

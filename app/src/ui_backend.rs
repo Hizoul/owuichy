@@ -1,3 +1,4 @@
+use crate::markdown::{escape_html_text, is_safe_external_link, render_markdown};
 use conversation_model::{
     ContentBlock, Conversation, ConversationId, Message, MessageRole, SyncPolicy,
 };
@@ -1416,32 +1417,56 @@ fn render_message(message: &Message) -> String {
         MessageRole::Assistant => "Assistant",
     };
     let mut content = String::new();
+    let mut reasoning = String::new();
     let mut sources = Vec::new();
     for block in &message.content_blocks {
         match block {
-            ContentBlock::Text(text) | ContentBlock::Reasoning(text) => content.push_str(text),
+            ContentBlock::Text(text) => content.push_str(text),
+            ContentBlock::Reasoning(text) => reasoning.push_str(text),
             ContentBlock::Source(source) => sources.push(source),
         }
     }
+    let mut rendered = format!(
+        "<p><strong>{}:</strong></p>{}",
+        escape_html_text(role),
+        render_markdown(&content)
+    );
+    if !reasoning.is_empty() {
+        rendered.push_str("<blockquote><p><strong>Reasoning</strong></p>");
+        rendered.push_str(&render_markdown(&reasoning));
+        rendered.push_str("</blockquote>");
+    }
     if !sources.is_empty() {
-        content.push_str("\n\nSources:\n");
+        rendered.push_str("<hr /><p><strong>Sources:</strong></p><ul>");
         for source in sources {
-            content.push_str("- ");
-            content.push_str(&source.title);
-            content.push_str(" — ");
-            content.push_str(&source.url);
+            let title = escape_html_text(&source.title);
+            let url = escape_html_text(&source.url);
+            rendered.push_str("<li>");
+            if is_safe_external_link(&source.url) {
+                rendered.push_str("<a href=\"");
+                rendered.push_str(&url);
+                rendered.push_str("\">");
+                rendered.push_str(&title);
+                rendered.push_str("</a>");
+            } else {
+                rendered.push_str(&title);
+            }
+            rendered.push_str(" — ");
+            rendered.push_str(&url);
             if let Some(snippet) = source
                 .snippet
                 .as_deref()
                 .filter(|snippet| !snippet.is_empty())
             {
-                content.push_str("\n  ");
-                content.push_str(snippet);
+                rendered.push_str("<p><small>");
+                rendered.push_str(&escape_html_text(snippet));
+                rendered.push_str("</small></p>");
             }
-            content.push('\n');
+            rendered.push_str("</li>");
         }
+        rendered.push_str("</ul>");
     }
-    format!("{role}: {content}")
+    rendered
 }
 
 #[cfg(test)]
@@ -1462,8 +1487,9 @@ mod tests {
             model: None,
             content_blocks: vec![
                 ContentBlock::Text("Answer".into()),
+                ContentBlock::Reasoning("Private reasoning".into()),
                 ContentBlock::Source(Source {
-                    title: "Release notes".into(),
+                    title: "<img src=x onerror=alert(1)>Release notes".into(),
                     url: "https://example.test/release".into(),
                     snippet: Some("Published today".into()),
                 }),
@@ -1473,9 +1499,14 @@ mod tests {
         };
 
         let rendered = render_message(&message);
-        assert!(rendered.starts_with("Assistant: Answer"));
-        assert!(rendered.contains("Sources:\n- Release notes — https://example.test/release"));
-        assert!(rendered.contains("  Published today"));
+        assert!(rendered.contains("<p><strong>Assistant:</strong></p>"));
+        assert!(rendered.contains("<p>Answer</p>"));
+        assert!(rendered.contains("<blockquote>"));
+        assert!(rendered.contains("Private reasoning"));
+        assert!(rendered.contains("href=\"https://example.test/release\""));
+        assert!(rendered.contains("&lt;img src=x onerror=alert(1)&gt;Release notes"));
+        assert!(!rendered.contains("<img src=x"));
+        assert!(rendered.contains("Published today"));
     }
 
     #[test]

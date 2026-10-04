@@ -79,7 +79,7 @@ ApplicationWindow {
             return
         }
         if (!root.backend.busy
-                && root.backend.message_lines.indexOf("Assistant: Smoke response") >= 0) {
+                && root.backend.message_lines.join(" ").includes("Smoke response")) {
             Qt.quit()
         }
     }
@@ -361,9 +361,14 @@ ApplicationWindow {
                             required property int index
                             width: messageList.width
                             text: modelData
-                            textFormat: Text.PlainText
+                            textFormat: Text.RichText
                             color: "#e7eaf0"
                             wrapMode: Text.Wrap
+                            linkColor: "#8ab4ff"
+                            onLinkActivated: function(link) {
+                                if (link.startsWith("https://") || link.startsWith("http://"))
+                                    Qt.openUrlExternally(link)
+                            }
                             padding: 12
                             background: Rectangle {
                                 radius: 8
