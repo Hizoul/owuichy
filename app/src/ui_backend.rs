@@ -1,14 +1,17 @@
-use conversation_model::{ContentBlock, ConversationId, Message, MessageRole};
+use conversation_model::{ContentBlock, ConversationId, Message, MessageRole, SyncPolicy};
 use core::pin::Pin;
 use cxx_qt::Threading;
 use cxx_qt_lib::{QString, QStringList};
 use futures_util::StreamExt;
 use omarchy_owui_app_core::{database_path, AppCore};
+use omarchy_owui_openwebui_protocol::OpenWebUiAuth;
 use omarchy_owui_secret_storage::SecretValue;
+use omarchy_owui_storage::{ConversationSummary, SyncQueueState};
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 #[cxx_qt::bridge]
@@ -35,11 +38,43 @@ pub mod qobject {
         #[qproperty(QString, active_profile_id)]
         #[qproperty(QString, provider_name)]
         #[qproperty(QString, provider_base_url)]
+        #[qproperty(QString, openwebui_instance_name)]
+        #[qproperty(QString, openwebui_base_url)]
+        #[qproperty(QStringList, openwebui_instance_names)]
+        #[qproperty(QStringList, openwebui_instance_ids)]
+        #[qproperty(QStringList, openwebui_instance_urls)]
+        #[qproperty(QString, active_openwebui_instance_id)]
+        #[qproperty(QString, sync_policy)]
+        #[qproperty(QString, sync_status)]
+        #[qproperty(QStringList, conversation_sync_states)]
         type AppBackend = super::AppBackendRust;
 
         #[qinvokable]
         #[cxx_name = "loadConversations"]
         fn load_conversations(self: Pin<&mut AppBackend>);
+
+        #[qinvokable]
+        #[cxx_name = "loadOpenWebUiSettings"]
+        fn load_openwebui_settings(self: Pin<&mut AppBackend>);
+
+        #[qinvokable]
+        #[cxx_name = "saveOpenWebUiInstance"]
+        fn save_openwebui_instance(
+            self: Pin<&mut AppBackend>,
+            name: QString,
+            base_url: QString,
+            auth_mode: QString,
+            email: QString,
+            secret: QString,
+        );
+
+        #[qinvokable]
+        #[cxx_name = "setConversationSyncPolicy"]
+        fn set_conversation_sync_policy(
+            self: Pin<&mut AppBackend>,
+            conversation_id: QString,
+            policy: QString,
+        );
 
         #[qinvokable]
         #[cxx_name = "createConversation"]
@@ -80,6 +115,15 @@ pub struct AppBackendRust {
     active_profile_id: QString,
     provider_name: QString,
     provider_base_url: QString,
+    openwebui_instance_name: QString,
+    openwebui_base_url: QString,
+    openwebui_instance_names: QStringList,
+    openwebui_instance_ids: QStringList,
+    openwebui_instance_urls: QStringList,
+    active_openwebui_instance_id: QString,
+    sync_policy: QString,
+    sync_status: QString,
+    conversation_sync_states: QStringList,
 }
 
 impl Default for AppBackendRust {
@@ -97,6 +141,15 @@ impl Default for AppBackendRust {
             active_profile_id: QString::default(),
             provider_name: QString::from("Ollama Cloud"),
             provider_base_url: QString::from("https://ollama.com/v1"),
+            openwebui_instance_name: QString::from("Open WebUI"),
+            openwebui_base_url: QString::default(),
+            openwebui_instance_names: QStringList::default(),
+            openwebui_instance_ids: QStringList::default(),
+            openwebui_instance_urls: QStringList::default(),
+            active_openwebui_instance_id: QString::default(),
+            sync_policy: QString::from("Local Only"),
+            sync_status: QString::from("Local Only"),
+            conversation_sync_states: QStringList::default(),
         }
     }
 }
@@ -129,10 +182,14 @@ impl qobject::AppBackend {
                     .iter()
                     .map(|conversation| conversation.id.to_string())
                     .collect::<Vec<_>>();
-                Ok::<_, String>((app, titles, ids, profiles.into_iter().next()))
+                let states = conversations
+                    .iter()
+                    .map(|conversation| conversation_sync_status(&app, conversation))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, String>((app, titles, ids, states, profiles.into_iter().next()))
             })();
 
-            let (app, titles, ids, profile) = match loaded {
+            let (app, titles, ids, states, profile) = match loaded {
                 Ok(loaded) => loaded,
                 Err(error) => {
                     let _ = qt_thread.queue(move |mut backend| {
@@ -150,6 +207,9 @@ impl qobject::AppBackend {
                     .as_mut()
                     .set_conversation_titles(to_qstring_list(titles));
                 backend.as_mut().set_conversation_ids(to_qstring_list(ids));
+                backend
+                    .as_mut()
+                    .set_conversation_sync_states(to_qstring_list(states));
                 if let Some(profile) = profile_for_ui {
                     let profile_id = profile.id.to_string();
                     let default_model = profile.default_model.unwrap_or_default();
@@ -222,6 +282,319 @@ impl qobject::AppBackend {
         });
     }
 
+    pub fn load_openwebui_settings(self: Pin<&mut Self>) {
+        let qt_thread = self.qt_thread();
+        thread::spawn(move || {
+            let loaded = (|| {
+                let app = AppCore::open(database_file()?).map_err(|error| error.to_string())?;
+                let instances = app
+                    .list_openwebui_instances()
+                    .map_err(|error| error.to_string())?;
+                let summaries = app
+                    .list_conversations(200)
+                    .map_err(|error| error.to_string())?;
+                let states = summaries
+                    .iter()
+                    .map(|summary| conversation_sync_status(&app, summary))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, String>((instances, states))
+            })();
+            match loaded {
+                Err(_) => {
+                    let _ = qt_thread.queue(|mut backend| {
+                        backend
+                            .as_mut()
+                            .set_sync_status(QString::from("Open WebUI settings unavailable"));
+                    });
+                }
+                Ok((instances, states)) => {
+                    let names = instances
+                        .iter()
+                        .map(|instance| instance.name.clone())
+                        .collect::<Vec<_>>();
+                    let ids = instances
+                        .iter()
+                        .map(|instance| instance.id.to_string())
+                        .collect::<Vec<_>>();
+                    let urls = instances
+                        .iter()
+                        .map(|instance| instance.base_url.clone())
+                        .collect::<Vec<_>>();
+                    let worker_ids = instances
+                        .iter()
+                        .map(|instance| instance.id)
+                        .collect::<Vec<_>>();
+                    let (selected_id, selected_name, selected_url) = instances
+                        .first()
+                        .map(|instance| {
+                            (
+                                instance.id.to_string(),
+                                instance.name.clone(),
+                                instance.base_url.clone(),
+                            )
+                        })
+                        .unwrap_or_default();
+                    let _ = qt_thread.queue(move |mut backend| {
+                        backend
+                            .as_mut()
+                            .set_openwebui_instance_names(to_qstring_list(names));
+                        backend
+                            .as_mut()
+                            .set_openwebui_instance_ids(to_qstring_list(ids));
+                        backend
+                            .as_mut()
+                            .set_openwebui_instance_urls(to_qstring_list(urls));
+                        backend
+                            .as_mut()
+                            .set_active_openwebui_instance_id(QString::from(selected_id.as_str()));
+                        backend
+                            .as_mut()
+                            .set_openwebui_instance_name(QString::from(selected_name.as_str()));
+                        backend
+                            .as_mut()
+                            .set_openwebui_base_url(QString::from(selected_url.as_str()));
+                        backend
+                            .as_mut()
+                            .set_conversation_sync_states(to_qstring_list(states));
+                        if selected_id.is_empty() {
+                            backend
+                                .as_mut()
+                                .set_sync_status(QString::from("Open WebUI not configured"));
+                        }
+                    });
+                    for instance_id in worker_ids {
+                        let worker_qt_thread = qt_thread.clone();
+                        start_sync_worker(instance_id, move |conversation_id, state, states| {
+                            let _ = worker_qt_thread.queue(move |mut backend| {
+                                backend
+                                    .as_mut()
+                                    .set_conversation_sync_states(to_qstring_list(states));
+                                if backend.active_conversation_id().to_string() == conversation_id {
+                                    backend
+                                        .as_mut()
+                                        .set_sync_status(QString::from(state.as_str()));
+                                }
+                            });
+                        });
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn save_openwebui_instance(
+        mut self: Pin<&mut Self>,
+        name: QString,
+        base_url: QString,
+        auth_mode: QString,
+        email: QString,
+        secret: QString,
+    ) {
+        if *self.busy() {
+            return;
+        }
+        let name = name.to_string();
+        let base_url = base_url.to_string();
+        let auth_mode = auth_mode.to_string();
+        let email = email.to_string();
+        let secret = secret.to_string();
+        if name.trim().is_empty() || base_url.trim().is_empty() || secret.is_empty() {
+            self.as_mut().set_status(QString::from(
+                "Enter an Open WebUI name, URL, and credential",
+            ));
+            return;
+        }
+        let auth = if auth_mode == "Password" {
+            if email.trim().is_empty() {
+                self.as_mut()
+                    .set_status(QString::from("Enter the account email"));
+                return;
+            }
+            OpenWebUiAuth::Password {
+                email,
+                password: SecretValue::new(secret),
+            }
+        } else {
+            OpenWebUiAuth::ApiKey(SecretValue::new(secret))
+        };
+        self.as_mut().set_busy(true);
+        self.as_mut()
+            .set_status(QString::from("Saving Open WebUI instance…"));
+        let qt_thread = self.qt_thread();
+        thread::spawn(move || {
+            let result = (|| {
+                let mut app = AppCore::open(database_file()?).map_err(|error| error.to_string())?;
+                let instance = app
+                    .save_openwebui_instance(name, base_url, auth)
+                    .map_err(|error| error.to_string())?;
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|error| error.to_string())?;
+                runtime
+                    .block_on(app.discover_openwebui_capabilities(instance.id))
+                    .map_err(|error| error.to_string())?;
+                let instances = app
+                    .list_openwebui_instances()
+                    .map_err(|error| error.to_string())?;
+                let summaries = app
+                    .list_conversations(200)
+                    .map_err(|error| error.to_string())?;
+                let states = summaries
+                    .iter()
+                    .map(|summary| conversation_sync_status(&app, summary))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, String>((instance.id, instances, states))
+            })();
+            let worker_id = result.as_ref().ok().map(|(id, _, _)| *id);
+            let _ = qt_thread.queue(move |mut backend| {
+                backend.as_mut().set_busy(false);
+                match result {
+                    Ok((selected_id, instances, states)) => {
+                        let names = instances
+                            .iter()
+                            .map(|instance| instance.name.clone())
+                            .collect::<Vec<_>>();
+                        let ids = instances
+                            .iter()
+                            .map(|instance| instance.id.to_string())
+                            .collect::<Vec<_>>();
+                        let urls = instances
+                            .iter()
+                            .map(|instance| instance.base_url.clone())
+                            .collect::<Vec<_>>();
+                        let selected = instances.iter().find(|instance| instance.id == selected_id);
+                        backend
+                            .as_mut()
+                            .set_openwebui_instance_names(to_qstring_list(names));
+                        backend
+                            .as_mut()
+                            .set_openwebui_instance_ids(to_qstring_list(ids));
+                        backend
+                            .as_mut()
+                            .set_openwebui_instance_urls(to_qstring_list(urls));
+                        backend
+                            .as_mut()
+                            .set_active_openwebui_instance_id(QString::from(
+                                selected_id.to_string().as_str(),
+                            ));
+                        if let Some(instance) = selected {
+                            backend
+                                .as_mut()
+                                .set_openwebui_instance_name(QString::from(instance.name.as_str()));
+                            backend
+                                .as_mut()
+                                .set_openwebui_base_url(QString::from(instance.base_url.as_str()));
+                        }
+                        backend
+                            .as_mut()
+                            .set_conversation_sync_states(to_qstring_list(states));
+                        backend
+                            .as_mut()
+                            .set_status(QString::from("Open WebUI connected"));
+                    }
+                    Err(error) => backend.as_mut().set_status(QString::from(error.as_str())),
+                }
+            });
+            if let Some(instance_id) = worker_id {
+                let worker_qt_thread = qt_thread.clone();
+                start_sync_worker(instance_id, move |conversation_id, state, states| {
+                    let _ = worker_qt_thread.queue(move |mut backend| {
+                        backend
+                            .as_mut()
+                            .set_conversation_sync_states(to_qstring_list(states));
+                        if backend.active_conversation_id().to_string() == conversation_id {
+                            backend
+                                .as_mut()
+                                .set_sync_status(QString::from(state.as_str()));
+                        }
+                    });
+                });
+            }
+        });
+    }
+
+    pub fn set_conversation_sync_policy(
+        mut self: Pin<&mut Self>,
+        conversation_id: QString,
+        policy: QString,
+    ) {
+        if *self.busy() {
+            return;
+        }
+        let policy_text = policy.to_string();
+        let policy = match policy_text.as_str() {
+            "Synced" => SyncPolicy::Synced,
+            "Local Only" => SyncPolicy::LocalOnly,
+            _ => {
+                self.as_mut()
+                    .set_status(QString::from("Unsupported sync policy"));
+                return;
+            }
+        };
+        let conversation_id = match Uuid::parse_str(&conversation_id.to_string()) {
+            Ok(id) => ConversationId(id),
+            Err(_) => {
+                self.as_mut()
+                    .set_status(QString::from("Select a conversation first"));
+                return;
+            }
+        };
+        let instance_id = Uuid::parse_str(&self.active_openwebui_instance_id().to_string()).ok();
+        self.as_mut().set_busy(true);
+        self.as_mut()
+            .set_sync_status(QString::from(if policy == SyncPolicy::Synced {
+                "Pending"
+            } else {
+                "Local Only"
+            }));
+        let qt_thread = self.qt_thread();
+        thread::spawn(move || {
+            let result = (|| {
+                let mut app = AppCore::open(database_file()?).map_err(|error| error.to_string())?;
+                let conversation = app
+                    .set_conversation_sync_policy(conversation_id, policy, instance_id)
+                    .map_err(|error| error.to_string())?;
+                let summaries = app
+                    .list_conversations(200)
+                    .map_err(|error| error.to_string())?;
+                let states = summaries
+                    .iter()
+                    .map(|summary| conversation_sync_status(&app, summary))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, String>((conversation, states))
+            })();
+            let _ = qt_thread.queue(move |mut backend| {
+                backend.as_mut().set_busy(false);
+                match result {
+                    Ok((conversation, states)) => {
+                        let policy_label = match conversation.sync_policy {
+                            SyncPolicy::LocalOnly => "Local Only",
+                            SyncPolicy::Synced => "Synced",
+                            SyncPolicy::Temporary => "Temporary",
+                        };
+                        let status = if conversation.sync_policy == SyncPolicy::LocalOnly {
+                            "Local Only"
+                        } else {
+                            "Pending"
+                        };
+                        backend
+                            .as_mut()
+                            .set_sync_policy(QString::from(policy_label));
+                        backend.as_mut().set_sync_status(QString::from(status));
+                        backend
+                            .as_mut()
+                            .set_conversation_sync_states(to_qstring_list(states));
+                    }
+                    Err(error) => {
+                        backend.as_mut().set_sync_status(QString::from("Error"));
+                        backend.as_mut().set_status(QString::from(error.as_str()));
+                    }
+                }
+            });
+        });
+    }
+
     pub fn create_conversation(mut self: Pin<&mut Self>, title: QString) {
         if *self.busy() {
             return;
@@ -267,6 +640,12 @@ impl qobject::AppBackend {
                         backend.as_mut().set_message_lines(QStringList::default());
                         backend
                             .as_mut()
+                            .set_sync_policy(QString::from("Local Only"));
+                        backend
+                            .as_mut()
+                            .set_sync_status(QString::from("Local Only"));
+                        backend
+                            .as_mut()
                             .set_status(QString::from("Conversation created"));
                         if std::env::var_os("OMARCHY_OWUI_SMOKE_TEST").is_some() {
                             println!("LOCAL_HISTORY_READY");
@@ -302,17 +681,36 @@ impl qobject::AppBackend {
                     .iter()
                     .map(render_message)
                     .collect::<Vec<_>>();
-                Ok::<_, String>((conversation_id, lines))
+                let summary = ConversationSummary {
+                    id: conversation.id,
+                    title: conversation.title.clone(),
+                    updated_at_ms: conversation.updated_at_ms,
+                    sync_policy: conversation.sync_policy,
+                    sync_instance_id: conversation.sync_instance_id.clone(),
+                };
+                let sync_status = conversation_sync_status(&app, &summary)?;
+                let policy = match conversation.sync_policy {
+                    SyncPolicy::LocalOnly => "Local Only",
+                    SyncPolicy::Synced => "Synced",
+                    SyncPolicy::Temporary => "Temporary",
+                };
+                Ok::<_, String>((conversation_id, lines, policy.to_owned(), sync_status))
             })();
 
             let _ = qt_thread.queue(move |mut backend| {
                 backend.as_mut().set_busy(false);
                 match result {
-                    Ok((conversation_id, lines)) => {
+                    Ok((conversation_id, lines, policy, sync_status)) => {
                         backend
                             .as_mut()
                             .set_active_conversation_id(QString::from(conversation_id.as_str()));
                         backend.as_mut().set_message_lines(to_qstring_list(lines));
+                        backend
+                            .as_mut()
+                            .set_sync_policy(QString::from(policy.as_str()));
+                        backend
+                            .as_mut()
+                            .set_sync_status(QString::from(sync_status.as_str()));
                         backend.as_mut().set_status(QString::from("Ready"));
                     }
                     Err(error) => backend.as_mut().set_status(QString::from(error.as_str())),
@@ -590,6 +988,107 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis().min(i64::MAX as u128) as i64)
         .unwrap_or_default()
+}
+
+fn queue_state_label(state: SyncQueueState) -> &'static str {
+    match state {
+        SyncQueueState::Pending => "Pending",
+        SyncQueueState::Processing => "Syncing",
+        SyncQueueState::Completed => "Synced",
+        SyncQueueState::Conflict => "Conflict",
+        SyncQueueState::Error => "Error",
+    }
+}
+
+fn conversation_sync_status(
+    app: &AppCore,
+    summary: &ConversationSummary,
+) -> Result<String, String> {
+    match summary.sync_policy {
+        SyncPolicy::LocalOnly => Ok("Local Only".into()),
+        SyncPolicy::Temporary => Ok("Temporary".into()),
+        SyncPolicy::Synced => {
+            let Some(instance_id) = summary
+                .sync_instance_id
+                .as_deref()
+                .and_then(|value| Uuid::parse_str(value).ok())
+            else {
+                return Ok("Error".into());
+            };
+            if let Some(item) = app
+                .openwebui_sync_status(instance_id, summary.id)
+                .map_err(|error| error.to_string())?
+            {
+                return Ok(queue_state_label(item.state).into());
+            }
+            let conversation = app
+                .load_conversation(summary.id)
+                .map_err(|error| error.to_string())?;
+            Ok(if conversation.is_some_and(|conversation| {
+                conversation
+                    .remote_mappings
+                    .contains_key(&instance_id.to_string())
+            }) {
+                "Synced"
+            } else {
+                "Pending"
+            }
+            .into())
+        }
+    }
+}
+
+fn start_sync_worker<F>(instance_id: Uuid, mut notify: F)
+where
+    F: FnMut(String, String, Vec<String>) + Send + 'static,
+{
+    static WORKERS: std::sync::OnceLock<std::sync::Mutex<HashSet<Uuid>>> =
+        std::sync::OnceLock::new();
+    let workers = WORKERS.get_or_init(|| std::sync::Mutex::new(HashSet::new()));
+    if !workers
+        .lock()
+        .expect("sync worker mutex poisoned")
+        .insert(instance_id)
+    {
+        return;
+    }
+    thread::spawn(move || {
+        let mut app = match database_file()
+            .and_then(|path| AppCore::open(path).map_err(|error| error.to_string()))
+        {
+            Ok(app) => app,
+            Err(_) => return,
+        };
+        let runtime = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime,
+            Err(_) => return,
+        };
+        loop {
+            match runtime.block_on(app.process_next_openwebui_sync(instance_id, 120_000)) {
+                Ok(Some(item)) => {
+                    let states = app
+                        .list_conversations(200)
+                        .ok()
+                        .and_then(|summaries| {
+                            summaries
+                                .iter()
+                                .map(|summary| conversation_sync_status(&app, summary).ok())
+                                .collect::<Option<Vec<_>>>()
+                        })
+                        .unwrap_or_default();
+                    notify(item.object_id, queue_state_label(item.state).into(), states);
+                }
+                Ok(None) => thread::sleep(Duration::from_secs(5)),
+                Err(_) => {
+                    notify(String::new(), "Error".into(), Vec::new());
+                    thread::sleep(Duration::from_secs(5));
+                }
+            }
+        }
+    });
 }
 
 #[cfg(debug_assertions)]

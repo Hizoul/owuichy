@@ -1,10 +1,12 @@
-use conversation_model::Conversation;
+use conversation_model::{Conversation, SyncPolicy};
 use omarchy_owui_storage::{SqliteRepository, SyncObjectType};
 
 #[test]
 fn conversation_save_and_sync_enqueue_are_one_transaction() {
     let mut repository = SqliteRepository::open_in_memory().unwrap();
     let mut first = Conversation::new("First");
+    first.sync_policy = SyncPolicy::Synced;
+    first.sync_instance_id = Some("instance-a".into());
     first
         .remote_mappings
         .insert("instance-a".into(), "remote-chat".into());
@@ -13,6 +15,8 @@ fn conversation_save_and_sync_enqueue_are_one_transaction() {
         .unwrap();
 
     let mut duplicate = Conversation::new("Duplicate");
+    duplicate.sync_policy = SyncPolicy::Synced;
+    duplicate.sync_instance_id = Some("instance-a".into());
     duplicate
         .remote_mappings
         .insert("instance-a".into(), "remote-chat".into());

@@ -38,6 +38,15 @@ pub enum ContentBlock {
     Reasoning(String),
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncPolicy {
+    Synced,
+    #[default]
+    LocalOnly,
+    Temporary,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Message {
     pub id: MessageId,
@@ -61,6 +70,10 @@ pub struct Conversation {
     pub active_message_id: Option<MessageId>,
     pub messages: Vec<Message>,
     pub remote_mappings: BTreeMap<String, String>,
+    #[serde(default)]
+    pub sync_policy: SyncPolicy,
+    #[serde(default)]
+    pub sync_instance_id: Option<String>,
 }
 
 impl Conversation {
@@ -74,6 +87,8 @@ impl Conversation {
             active_message_id: None,
             messages: Vec::new(),
             remote_mappings: BTreeMap::new(),
+            sync_policy: SyncPolicy::LocalOnly,
+            sync_instance_id: None,
         }
     }
 

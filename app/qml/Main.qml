@@ -104,9 +104,42 @@ ApplicationWindow {
                         delegate: ItemDelegate {
                             required property int index
                             width: conversationList.width
-                            text: modelData
+                            contentItem: RowLayout {
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: modelData
+                                    elide: Text.ElideRight
+                                }
+                                Label {
+                                    text: root.backend.conversation_sync_states.length > index
+                                        ? root.backend.conversation_sync_states[index] : ""
+                                    color: "#8993a3"
+                                    font.pixelSize: 10
+                                }
+                            }
                             highlighted: root.backend.active_conversation_id === root.backend.conversation_ids[index]
                             onClicked: root.backend.selectConversation(root.backend.conversation_ids[index])
+                        }
+                    }
+                    GroupBox {
+                        Layout.fillWidth: true
+                        title: qsTr("Conversation privacy")
+                        ColumnLayout {
+                            anchors.fill: parent
+                            ComboBox {
+                                Layout.fillWidth: true
+                                model: [qsTr("Local Only"), qsTr("Synced")]
+                                currentIndex: root.backend.sync_policy === "Synced" ? 1 : 0
+                                enabled: root.backend.active_conversation_id.length > 0
+                                onActivated: root.backend.setConversationSyncPolicy(
+                                    root.backend.active_conversation_id, currentText)
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: root.backend.sync_status
+                                color: "#aeb6c4"
+                                wrapMode: Text.Wrap
+                            }
                         }
                     }
                     GroupBox {
@@ -161,6 +194,75 @@ ApplicationWindow {
                                         modelInput.text,
                                         apiKeyInput.text)
                                     apiKeyInput.clear()
+                                }
+                            }
+                        }
+                    }
+                    GroupBox {
+                        Layout.fillWidth: true
+                        title: qsTr("Open WebUI sync")
+                        ColumnLayout {
+                            anchors.fill: parent
+                            ComboBox {
+                                id: syncInstanceSelector
+                                Layout.fillWidth: true
+                                visible: root.backend.openwebui_instance_names.length > 0
+                                model: root.backend.openwebui_instance_names
+                                currentIndex: root.backend.openwebui_instance_ids.indexOf(
+                                    root.backend.active_openwebui_instance_id)
+                                onActivated: {
+                                    root.backend.active_openwebui_instance_id =
+                                        root.backend.openwebui_instance_ids[index]
+                                    root.backend.openwebui_instance_name = currentText
+                                    root.backend.openwebui_base_url =
+                                        root.backend.openwebui_instance_urls[index]
+                                }
+                            }
+                            TextField {
+                                id: syncInstanceName
+                                Layout.fillWidth: true
+                                placeholderText: qsTr("Instance name")
+                                text: root.backend.openwebui_instance_name
+                                onTextEdited: root.backend.openwebui_instance_name = text
+                            }
+                            TextField {
+                                id: syncBaseUrl
+                                Layout.fillWidth: true
+                                placeholderText: qsTr("Open WebUI URL")
+                                text: root.backend.openwebui_base_url
+                                onTextEdited: root.backend.openwebui_base_url = text
+                            }
+                            ComboBox {
+                                id: syncAuthMode
+                                Layout.fillWidth: true
+                                model: [qsTr("API key"), qsTr("Password")]
+                            }
+                            TextField {
+                                id: syncEmail
+                                Layout.fillWidth: true
+                                visible: syncAuthMode.currentText === "Password"
+                                placeholderText: qsTr("Account email")
+                            }
+                            TextField {
+                                id: syncSecret
+                                Layout.fillWidth: true
+                                placeholderText: syncAuthMode.currentText === "Password"
+                                    ? qsTr("Account password (stored in Secret Service)")
+                                    : qsTr("API key (stored in Secret Service)")
+                                echoMode: TextInput.Password
+                            }
+                            Button {
+                                Layout.fillWidth: true
+                                text: qsTr("Save and connect")
+                                enabled: !root.backend.busy
+                                onClicked: {
+                                    root.backend.saveOpenWebUiInstance(
+                                        syncInstanceName.text,
+                                        syncBaseUrl.text,
+                                        syncAuthMode.currentText,
+                                        syncEmail.text,
+                                        syncSecret.text)
+                                    syncSecret.clear()
                                 }
                             }
                         }
@@ -256,6 +358,7 @@ ApplicationWindow {
     }
 
     Component.onCompleted: {
+        root.backend.loadOpenWebUiSettings()
         if (Qt.application.arguments.includes("--smoke-test")) {
             root.backend.createConversation("Smoke conversation")
         } else {

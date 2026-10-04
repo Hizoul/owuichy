@@ -1,5 +1,5 @@
 use conversation_model::{
-    ContentBlock, Conversation, ConversationId, Message, MessageId, MessageRole,
+    ContentBlock, Conversation, ConversationId, Message, MessageId, MessageRole, SyncPolicy,
 };
 use omarchy_owui_secret_storage::CredentialId;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -31,8 +31,33 @@ pub enum StorageError {
         conversation_id: ConversationId,
         message_id: MessageId,
     },
+    #[error("a Synced conversation must select an Open WebUI instance")]
+    SyncedPolicyRequiresInstance,
+    #[error("only Synced conversations can be added to the synchronization queue")]
+    SyncPolicyDoesNotAllowUpload,
+    #[error("sync queue backend does not match the conversation's selected instance")]
+    SyncInstanceMismatch,
+    #[error("invalid conversation sync policy stored in database: {0}")]
+    InvalidSyncPolicy(String),
     #[error("invalid Open WebUI auth mode stored in database: {0}")]
     InvalidOpenWebUiAuthMode(String),
+}
+
+fn sync_policy_db_str(policy: SyncPolicy) -> &'static str {
+    match policy {
+        SyncPolicy::Synced => "synced",
+        SyncPolicy::LocalOnly => "local_only",
+        SyncPolicy::Temporary => "temporary",
+    }
+}
+
+fn parse_sync_policy(value: &str) -> Result<SyncPolicy, StorageError> {
+    match value {
+        "synced" => Ok(SyncPolicy::Synced),
+        "local_only" => Ok(SyncPolicy::LocalOnly),
+        "temporary" => Ok(SyncPolicy::Temporary),
+        other => Err(StorageError::InvalidSyncPolicy(other.into())),
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -40,6 +65,8 @@ pub struct ConversationSummary {
     pub id: ConversationId,
     pub title: String,
     pub updated_at_ms: i64,
+    pub sync_policy: SyncPolicy,
+    pub sync_instance_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -115,6 +142,8 @@ impl SqliteRepository {
                 updated_at_ms INTEGER NOT NULL,
                 active_message_id TEXT,
                 remote_mappings_json TEXT NOT NULL,
+                sync_policy TEXT NOT NULL DEFAULT 'local_only',
+                sync_instance_id TEXT,
                 FOREIGN KEY (id, active_message_id)
                     REFERENCES messages(conversation_id, message_id)
                     DEFERRABLE INITIALLY DEFERRED
@@ -204,6 +233,29 @@ impl SqliteRepository {
                 [],
             )?;
         }
+        let conversation_columns = {
+            let mut statement = connection.prepare("PRAGMA table_info(conversations)")?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if !conversation_columns
+            .iter()
+            .any(|column| column == "sync_policy")
+        {
+            connection.execute(
+                "ALTER TABLE conversations ADD COLUMN sync_policy TEXT NOT NULL DEFAULT 'local_only'",
+                [],
+            )?;
+        }
+        if !conversation_columns
+            .iter()
+            .any(|column| column == "sync_instance_id")
+        {
+            connection.execute(
+                "ALTER TABLE conversations ADD COLUMN sync_instance_id TEXT",
+                [],
+            )?;
+        }
         Ok(Self { connection })
     }
 
@@ -223,7 +275,7 @@ impl SqliteRepository {
             .connection
             .query_row(
                 "SELECT title, created_at_ms, updated_at_ms,
-                        active_message_id, remote_mappings_json
+                        active_message_id, remote_mappings_json, sync_policy, sync_instance_id
                  FROM conversations WHERE id = ?1",
                 [&id_text],
                 |row| {
@@ -233,11 +285,22 @@ impl SqliteRepository {
                         row.get::<_, i64>(2)?,
                         row.get::<_, Option<String>>(3)?,
                         row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, Option<String>>(6)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((title, created_at_ms, updated_at_ms, active_id, mappings_json)) = header else {
+        let Some((
+            title,
+            created_at_ms,
+            updated_at_ms,
+            active_id,
+            mappings_json,
+            sync_policy,
+            sync_instance_id,
+        )) = header
+        else {
             return Ok(None);
         };
 
@@ -302,6 +365,8 @@ impl SqliteRepository {
                 .transpose()?,
             messages,
             remote_mappings,
+            sync_policy: parse_sync_policy(&sync_policy)?,
+            sync_instance_id,
         }))
     }
 
@@ -370,7 +435,7 @@ impl SqliteRepository {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let records = {
             let mut statement = self.connection.prepare(
-                "SELECT id, title, updated_at_ms
+                "SELECT id, title, updated_at_ms, sync_policy, sync_instance_id
                  FROM conversations
                  ORDER BY updated_at_ms DESC, id DESC
                  LIMIT ?1",
@@ -380,6 +445,8 @@ impl SqliteRepository {
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
                 ))
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
@@ -387,13 +454,17 @@ impl SqliteRepository {
 
         records
             .into_iter()
-            .map(|(id, title, updated_at_ms)| {
-                Ok(ConversationSummary {
-                    id: ConversationId(Uuid::parse_str(&id)?),
-                    title,
-                    updated_at_ms,
-                })
-            })
+            .map(
+                |(id, title, updated_at_ms, sync_policy, sync_instance_id)| {
+                    Ok(ConversationSummary {
+                        id: ConversationId(Uuid::parse_str(&id)?),
+                        title,
+                        updated_at_ms,
+                        sync_policy: parse_sync_policy(&sync_policy)?,
+                        sync_instance_id,
+                    })
+                },
+            )
             .collect()
     }
 
@@ -612,12 +683,33 @@ impl SqliteRepository {
             updated_at_ms,
         }))
     }
+
+    pub fn list_openwebui_instances(&self) -> Result<Vec<OpenWebUiInstance>, StorageError> {
+        let ids = {
+            let mut statement = self.connection.prepare(
+                "SELECT id FROM openwebui_instances ORDER BY updated_at_ms DESC, id DESC",
+            )?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut instances = Vec::with_capacity(ids.len());
+        for id in ids {
+            let id = Uuid::parse_str(&id)?;
+            if let Some(instance) = self.load_openwebui_instance(id)? {
+                instances.push(instance);
+            }
+        }
+        Ok(instances)
+    }
 }
 
 fn save_conversation_in_transaction(
     transaction: &Transaction<'_>,
     conversation: &Conversation,
 ) -> Result<(), StorageError> {
+    if conversation.sync_policy == SyncPolicy::Synced && conversation.sync_instance_id.is_none() {
+        return Err(StorageError::SyncedPolicyRequiresInstance);
+    }
     let id = conversation.id.to_string();
     let active_message_id = conversation.active_message_id.map(|id| id.to_string());
     let remote_mappings = serde_json::to_string(&conversation.remote_mappings)?;
@@ -644,13 +736,15 @@ fn save_conversation_in_transaction(
     transaction.execute(
         "INSERT INTO conversations (
             id, title, created_at_ms, updated_at_ms,
-            active_message_id, remote_mappings_json
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            active_message_id, remote_mappings_json, sync_policy, sync_instance_id
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
         ON CONFLICT(id) DO UPDATE SET
             title = excluded.title,
             updated_at_ms = excluded.updated_at_ms,
             active_message_id = excluded.active_message_id,
-            remote_mappings_json = excluded.remote_mappings_json",
+            remote_mappings_json = excluded.remote_mappings_json,
+            sync_policy = excluded.sync_policy,
+            sync_instance_id = excluded.sync_instance_id",
         params![
             id,
             conversation.title,
@@ -658,6 +752,8 @@ fn save_conversation_in_transaction(
             conversation.updated_at_ms,
             active_message_id,
             remote_mappings,
+            sync_policy_db_str(conversation.sync_policy),
+            conversation.sync_instance_id.clone(),
         ],
     )?;
 

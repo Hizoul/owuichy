@@ -1,4 +1,4 @@
-use conversation_model::{ContentBlock, MessageRole};
+use conversation_model::{ContentBlock, MessageRole, SyncPolicy};
 use omarchy_owui_app_core::AppCore;
 use omarchy_owui_openwebui_protocol::OpenWebUiAuth;
 use omarchy_owui_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
@@ -198,13 +198,19 @@ async fn uploads_local_chat_and_persists_mappings_after_remote_readback() {
     )
     .unwrap();
     let local_message_id = conversation.messages[0].id;
+    let conversation = app
+        .set_conversation_sync_policy(conversation.id, SyncPolicy::Synced, Some(instance_id))
+        .unwrap();
 
-    let synced = app
-        .sync_openwebui_conversation(instance_id, conversation.id)
+    let processed = app
+        .process_next_openwebui_sync(instance_id, 30_000)
         .await
+        .unwrap()
         .unwrap();
     let requests = server.join().unwrap();
-    let stored = app.load_conversation(synced.id).unwrap().unwrap();
+    let stored = app.load_conversation(conversation.id).unwrap().unwrap();
+
+    assert_eq!(processed.state, SyncQueueState::Completed);
 
     assert_eq!(requests.len(), 2);
     assert!(requests[0].starts_with("POST /api/v1/chats/new "));
@@ -264,6 +270,8 @@ async fn transient_sync_failure_is_retried_later_without_losing_local_conversati
     )
     .unwrap();
     let conversation_id = conversation.id;
+    app.set_conversation_sync_policy(conversation_id, SyncPolicy::Synced, Some(instance_id))
+        .unwrap();
     let queued = app
         .enqueue_openwebui_sync(instance_id, conversation_id)
         .unwrap();

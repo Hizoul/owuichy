@@ -25,6 +25,8 @@ fn openwebui_instance_persists_credential_reference_and_capabilities() {
         .load_openwebui_instance(instance.id)
         .unwrap()
         .unwrap();
+    let listed = repository.list_openwebui_instances().unwrap();
 
     assert_eq!(loaded, instance);
+    assert_eq!(listed, vec![instance]);
 }

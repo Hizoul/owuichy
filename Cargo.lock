@@ -1341,7 +1341,9 @@ dependencies = [
  "cxx-qt-lib",
  "futures-util",
  "omarchy-owui-app-core",
+ "omarchy-owui-openwebui-protocol",
  "omarchy-owui-secret-storage",
+ "omarchy-owui-storage",
  "tokio",
  "uuid",
 ]

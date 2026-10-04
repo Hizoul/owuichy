@@ -12,7 +12,7 @@ Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without a
 |---|---|---|
 | 0 — Research and Critical Hybrid Spike | Verified complete (2026-10-03) | Direct/sync/search flow, remote readback, local tree integrity, and user-confirmed final direct reply in official UI; see spike record |
 | 1 — Direct Client | Verified (2026-10-03) | `cargo build --workspace --release`; unit/integration tests; clippy; CXX-Qt/QML smoke with local history, keyring-backed config, discovery, and streamed response |
-| 2 — Hybrid Synchronization | In progress | Authenticated instance config, capability discovery, import/upload, durable queue, mappings, reconnect and conflict detection |
+| 2 — Hybrid Synchronization | In progress | Authenticated instance config, capability discovery, import/upload, durable queue, explicit policy, UI worker/status, reconnect and conflict detection |
 | 3 — Web Search Routing | Not started | Per-turn Open WebUI search routing and normalized citations |
 | 4 — Open WebUI Mode | Not started | Complete Open WebUI inference routing |
 | 5 — Production Chat | Not started | Production chat features and recovery |
@@ -30,8 +30,8 @@ Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without a
 - The user refreshed the official UI after the final mixed-route writes and confirmed the latest direct reply (`7 + 8 equals 15`) rendered in the same target chat; this closes Step 14. No browser-driver interaction was used.
 
 ## Immediate next work
-1. Add an explicit per-conversation Synced/Local Only/Temporary policy and atomically enqueue only Synced conversations for their selected Open WebUI instance.
-2. Run due queue items asynchronously at startup/reconnect and surface Synced/Syncing/Pending/Conflict/Error in Qt without gating direct inference.
+1. Verify the in-progress explicit per-conversation Synced/Local Only/Temporary policy and atomic enqueue behavior in the complete test/build gates.
+2. Finish asynchronous startup/reconnect queue scheduling and Qt status presentation without gating direct inference.
 3. Verify import/upload through the configured live Open WebUI API with exact GET readbacks; reserve official-UI checks for visual requirements.
 4. Complete sync/search/mode docs and milestone gates before moving to Milestone 3.
 

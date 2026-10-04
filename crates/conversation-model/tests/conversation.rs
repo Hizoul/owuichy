@@ -1,4 +1,6 @@
-use conversation_model::{ContentBlock, Conversation, MessageId, MessageRole, ModelError};
+use conversation_model::{
+    ContentBlock, Conversation, MessageId, MessageRole, ModelError, SyncPolicy,
+};
 use uuid::Uuid;
 
 #[test]
@@ -10,6 +12,14 @@ fn new_conversation_has_local_identity_and_empty_history() {
     assert!(conversation.messages.is_empty());
     assert!(conversation.active_message_id.is_none());
     assert!(conversation.updated_at_ms >= conversation.created_at_ms);
+}
+
+#[test]
+fn new_conversation_defaults_to_local_only_and_no_remote_instance() {
+    let conversation = Conversation::new("Private by default");
+
+    assert_eq!(conversation.sync_policy, SyncPolicy::LocalOnly);
+    assert_eq!(conversation.sync_instance_id, None);
 }
 
 #[test]

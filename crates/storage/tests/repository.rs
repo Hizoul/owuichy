@@ -1,4 +1,4 @@
-use conversation_model::{ContentBlock, Conversation, MessageRole};
+use conversation_model::{ContentBlock, Conversation, MessageRole, SyncPolicy};
 use omarchy_owui_storage::SqliteRepository;
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -38,6 +38,8 @@ fn saves_and_reloads_branched_conversation_without_duplicate_rows() {
         "openwebui-instance-1".into(),
         "remote-conversation-1".into(),
     );
+    conversation.sync_policy = SyncPolicy::Synced;
+    conversation.sync_instance_id = Some("openwebui-instance-1".into());
     conversation.messages[0]
         .remote_mappings
         .insert("openwebui-instance-1".into(), "remote-user-1".into());

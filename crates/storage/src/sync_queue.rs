@@ -242,6 +242,12 @@ impl SqliteRepository {
         backend: &str,
         now_ms: i64,
     ) -> Result<SyncQueueItem, StorageError> {
+        if conversation.sync_policy != conversation_model::SyncPolicy::Synced {
+            return Err(StorageError::SyncPolicyDoesNotAllowUpload);
+        }
+        if conversation.sync_instance_id.as_deref() != Some(backend) {
+            return Err(StorageError::SyncInstanceMismatch);
+        }
         let transaction = self.connection.transaction()?;
         save_conversation_in_transaction(&transaction, conversation)?;
         let item = enqueue_sync_in_transaction(

@@ -1,4 +1,4 @@
-use conversation_model::{ContentBlock, Conversation, MessageId, MessageRole};
+use conversation_model::{ContentBlock, Conversation, MessageId, MessageRole, SyncPolicy};
 use omarchy_owui_secret_storage::SecretValue;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -525,6 +525,8 @@ pub fn from_openwebui_chat(
     conversation
         .remote_mappings
         .insert(instance_id.to_owned(), remote_chat_id.to_owned());
+    conversation.sync_policy = SyncPolicy::Synced;
+    conversation.sync_instance_id = Some(instance_id.to_owned());
 
     let mut remote_to_local = HashMap::with_capacity(remote_messages.len());
     let mut remote_parent_ids = HashMap::with_capacity(remote_messages.len());

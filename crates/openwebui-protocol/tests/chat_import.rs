@@ -1,4 +1,4 @@
-use conversation_model::{ContentBlock, MessageRole};
+use conversation_model::{ContentBlock, MessageRole, SyncPolicy};
 use omarchy_owui_openwebui_protocol::{from_openwebui_chat, to_openwebui_chat, OpenWebUiError};
 use serde_json::json;
 use std::collections::HashMap;
@@ -48,6 +48,8 @@ fn remote_chat() -> serde_json::Value {
 #[test]
 fn imports_complete_tree_with_stable_local_ids_and_active_tip() {
     let imported = from_openwebui_chat(&remote_chat(), "instance-1", None).unwrap();
+    assert_eq!(imported.sync_policy, SyncPolicy::Synced);
+    assert_eq!(imported.sync_instance_id.as_deref(), Some("instance-1"));
     let local_user = imported
         .messages
         .iter()

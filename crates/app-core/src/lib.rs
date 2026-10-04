@@ -1,5 +1,5 @@
 use conversation_model::{
-    ContentBlock, Conversation, ConversationId, MessageId, MessageRole, ModelError,
+    ContentBlock, Conversation, ConversationId, MessageId, MessageRole, ModelError, SyncPolicy,
 };
 use omarchy_owui_openwebui_protocol::{
     from_openwebui_chat, to_openwebui_chat, OpenWebUiAuth, OpenWebUiCapabilities, OpenWebUiClient,
@@ -52,15 +52,25 @@ pub enum AppCoreError {
     ConversationNotFound(ConversationId),
     #[error("Open WebUI remote read-back did not preserve the uploaded message identities")]
     RemoteMessageIdentityMismatch,
+    #[error("conversation changed while synchronization was in flight")]
+    ConcurrentConversationEdit,
+    #[error("choose an Open WebUI instance before setting this conversation to Synced")]
+    SyncInstanceRequired,
+    #[error("Temporary conversations are unavailable until session-only storage is implemented")]
+    TemporaryPolicyUnavailable,
+    #[error("this conversation's sync policy does not permit upload")]
+    SyncPolicyDoesNotAllowUpload,
     #[error("sync queue entry {0} was not found")]
     SyncQueueItemNotFound(Uuid),
     #[error("sync queue conversation id is invalid: {0}")]
     InvalidSyncConversationId(String),
-    #[error("saving Open WebUI instance failed ({storage_error}); credential cleanup failed ({cleanup_error})")]
+    #[error("Open WebUI instance save failed ({storage_error}); new credential cleanup failed ({cleanup_error})")]
     OpenWebUiInstanceSaveRollback {
         storage_error: StorageError,
         cleanup_error: SecretStorageError,
     },
+    #[error("Open WebUI instance was saved but old credential cleanup failed ({0})")]
+    OpenWebUiCredentialCleanup(SecretStorageError),
 }
 
 pub struct AppCore {
@@ -96,7 +106,7 @@ impl AppCore {
     ) -> Result<MessageId, AppCoreError> {
         let message_id =
             conversation.append_message(parent_id, role, content_blocks, provider, model)?;
-        self.repository.save_conversation(conversation)?;
+        self.save_conversation_by_policy(conversation)?;
         Ok(message_id)
     }
 
@@ -120,12 +130,14 @@ impl AppCore {
         }
 
         let updated_at_ms = conversation.updated_at_ms.max(updated_at_ms);
-        self.repository.update_message_content(
-            conversation.id,
-            message_id,
-            content_blocks.clone(),
-            updated_at_ms,
-        )?;
+        if conversation.sync_policy == SyncPolicy::LocalOnly {
+            self.repository.update_message_content(
+                conversation.id,
+                message_id,
+                content_blocks.clone(),
+                updated_at_ms,
+            )?;
+        }
         if let Some(message) = conversation
             .messages
             .iter_mut()
@@ -134,7 +146,11 @@ impl AppCore {
             message.content_blocks = content_blocks;
         }
         conversation.updated_at_ms = updated_at_ms;
-        Ok(())
+        match conversation.sync_policy {
+            SyncPolicy::LocalOnly => Ok(()),
+            SyncPolicy::Synced => self.save_conversation_by_policy(conversation),
+            SyncPolicy::Temporary => Err(AppCoreError::TemporaryPolicyUnavailable),
+        }
     }
 
     pub fn load_conversation(
@@ -142,6 +158,75 @@ impl AppCore {
         id: ConversationId,
     ) -> Result<Option<Conversation>, AppCoreError> {
         Ok(self.repository.load_conversation(id)?)
+    }
+
+    fn save_conversation_by_policy(
+        &mut self,
+        conversation: &Conversation,
+    ) -> Result<(), AppCoreError> {
+        match conversation.sync_policy {
+            SyncPolicy::LocalOnly => self.repository.save_conversation(conversation)?,
+            SyncPolicy::Synced => {
+                let backend = conversation
+                    .sync_instance_id
+                    .as_deref()
+                    .ok_or(AppCoreError::SyncInstanceRequired)?;
+                self.repository.save_conversation_and_enqueue_sync(
+                    conversation,
+                    backend,
+                    now_ms(),
+                )?;
+            }
+            SyncPolicy::Temporary => return Err(AppCoreError::TemporaryPolicyUnavailable),
+        }
+        Ok(())
+    }
+
+    pub fn set_conversation_sync_policy(
+        &mut self,
+        conversation_id: ConversationId,
+        policy: SyncPolicy,
+        instance_id: Option<Uuid>,
+    ) -> Result<Conversation, AppCoreError> {
+        let mut conversation = self
+            .repository
+            .load_conversation(conversation_id)?
+            .ok_or(AppCoreError::ConversationNotFound(conversation_id))?;
+        match policy {
+            SyncPolicy::Temporary => return Err(AppCoreError::TemporaryPolicyUnavailable),
+            SyncPolicy::LocalOnly => {
+                conversation.sync_policy = SyncPolicy::LocalOnly;
+                conversation.sync_instance_id = None;
+                self.repository.save_conversation(&conversation)?;
+            }
+            SyncPolicy::Synced => {
+                let instance_id = instance_id.ok_or(AppCoreError::SyncInstanceRequired)?;
+                self.repository
+                    .load_openwebui_instance(instance_id)?
+                    .ok_or(AppCoreError::OpenWebUiInstanceNotFound(instance_id))?;
+                let backend = instance_id.to_string();
+                conversation.sync_policy = SyncPolicy::Synced;
+                conversation.sync_instance_id = Some(backend.clone());
+                self.repository.save_conversation_and_enqueue_sync(
+                    &conversation,
+                    &backend,
+                    now_ms(),
+                )?;
+            }
+        }
+        Ok(conversation)
+    }
+
+    pub fn list_sync_items(
+        &self,
+        instance_id: Uuid,
+        conversation_id: ConversationId,
+    ) -> Result<Vec<SyncQueueItem>, AppCoreError> {
+        Ok(self.repository.list_sync_items_for_object(
+            &instance_id.to_string(),
+            SyncObjectType::Conversation,
+            &conversation_id.to_string(),
+        )?)
     }
 
     pub fn list_conversations(
@@ -229,21 +314,35 @@ impl AppCore {
             },
         )?;
 
+        let existing = self
+            .repository
+            .list_openwebui_instances()?
+            .into_iter()
+            .find(|instance| instance.base_url == base_url);
+        let old_credential_id = existing.as_ref().map(|instance| instance.credential_id);
         let credential_id = CredentialId::new();
         self.secret_store.store(credential_id, &secret)?;
         let now = now_ms();
         let instance = OpenWebUiInstance {
-            id: Uuid::new_v4(),
+            id: existing
+                .as_ref()
+                .map_or_else(Uuid::new_v4, |instance| instance.id),
             name,
             base_url,
             email,
             auth_mode,
             credential_id,
-            server_version: None,
-            web_search: None,
-            websocket: None,
-            model_ids: Vec::new(),
-            created_at_ms: now,
+            server_version: existing
+                .as_ref()
+                .and_then(|instance| instance.server_version.clone()),
+            web_search: existing.as_ref().and_then(|instance| instance.web_search),
+            websocket: existing.as_ref().and_then(|instance| instance.websocket),
+            model_ids: existing
+                .as_ref()
+                .map_or_else(Vec::new, |instance| instance.model_ids.clone()),
+            created_at_ms: existing
+                .as_ref()
+                .map_or(now, |instance| instance.created_at_ms),
             updated_at_ms: now,
         };
         if let Err(storage_error) = self.repository.save_openwebui_instance(&instance) {
@@ -255,6 +354,13 @@ impl AppCore {
             }
             return Err(storage_error.into());
         }
+        if let Some(old_credential_id) = old_credential_id {
+            if old_credential_id != credential_id {
+                self.secret_store
+                    .delete(old_credential_id)
+                    .map_err(AppCoreError::OpenWebUiCredentialCleanup)?;
+            }
+        }
         Ok(instance)
     }
 
@@ -263,6 +369,10 @@ impl AppCore {
         id: Uuid,
     ) -> Result<Option<OpenWebUiInstance>, AppCoreError> {
         Ok(self.repository.load_openwebui_instance(id)?)
+    }
+
+    pub fn list_openwebui_instances(&self) -> Result<Vec<OpenWebUiInstance>, AppCoreError> {
+        Ok(self.repository.list_openwebui_instances()?)
     }
 
     pub async fn discover_openwebui_capabilities(
@@ -343,6 +453,15 @@ impl AppCore {
             .load_conversation(conversation_id)?
             .ok_or(AppCoreError::ConversationNotFound(conversation_id))?;
         let instance_key = instance_id.to_string();
+        if conversation.sync_policy != SyncPolicy::Synced
+            || conversation.sync_instance_id.as_deref() != Some(instance_key.as_str())
+        {
+            return Err(AppCoreError::SyncPolicyDoesNotAllowUpload);
+        }
+        let initial_updated_at_ms = conversation.updated_at_ms;
+        let queued_generation = self
+            .openwebui_sync_status(instance_id, conversation_id)?
+            .map(|item| item.generation);
         let local_to_remote = conversation
             .messages
             .iter()
@@ -383,17 +502,45 @@ impl AppCore {
                     .to_owned()
             }
         };
-        conversation
+        let mut latest = self
+            .repository
+            .load_conversation(conversation_id)?
+            .ok_or(AppCoreError::ConversationNotFound(conversation_id))?;
+        if latest.sync_policy != SyncPolicy::Synced
+            || latest.sync_instance_id.as_deref() != Some(instance_key.as_str())
+        {
+            return Err(AppCoreError::SyncPolicyDoesNotAllowUpload);
+        }
+        latest
             .remote_mappings
             .insert(instance_key.clone(), remote_chat_id.clone());
-        for message in &mut conversation.messages {
-            message
-                .remote_mappings
-                .insert(instance_key.clone(), local_to_remote[&message.id].clone());
+        for message in &mut latest.messages {
+            if let Some(remote_id) = local_to_remote.get(&message.id) {
+                message
+                    .remote_mappings
+                    .insert(instance_key.clone(), remote_id.clone());
+            }
         }
-        self.repository.save_conversation(&conversation)?;
+        self.repository.save_conversation(&latest)?;
+        conversation = latest;
 
         let remote_chat = client.get_chat(&remote_chat_id).await?;
+        let current = self
+            .repository
+            .load_conversation(conversation_id)?
+            .ok_or(AppCoreError::ConversationNotFound(conversation_id))?;
+        let current_generation = self
+            .openwebui_sync_status(instance_id, conversation_id)?
+            .map(|item| item.generation);
+        if current.sync_policy != SyncPolicy::Synced
+            || current.sync_instance_id.as_deref() != Some(instance_key.as_str())
+        {
+            return Err(AppCoreError::SyncPolicyDoesNotAllowUpload);
+        }
+        if current.updated_at_ms != initial_updated_at_ms || current_generation != queued_generation
+        {
+            return Err(AppCoreError::ConcurrentConversationEdit);
+        }
         let synchronized =
             from_openwebui_chat(&remote_chat, &instance_key, Some(conversation.clone()))?;
         let original_ids = conversation
@@ -412,6 +559,23 @@ impl AppCore {
         {
             return Err(AppCoreError::RemoteMessageIdentityMismatch);
         }
+        let current = self
+            .repository
+            .load_conversation(conversation_id)?
+            .ok_or(AppCoreError::ConversationNotFound(conversation_id))?;
+        let current_generation = self
+            .openwebui_sync_status(instance_id, conversation_id)?
+            .map(|item| item.generation);
+        if current.sync_policy != SyncPolicy::Synced
+            || current.sync_instance_id.as_deref() != Some(instance_key.as_str())
+        {
+            return Err(AppCoreError::SyncPolicyDoesNotAllowUpload);
+        }
+        if current.updated_at_ms != conversation.updated_at_ms
+            || current_generation != queued_generation
+        {
+            return Err(AppCoreError::ConcurrentConversationEdit);
+        }
         self.repository.save_conversation(&synchronized)?;
         Ok(synchronized)
     }
@@ -424,11 +588,18 @@ impl AppCore {
         self.repository
             .load_openwebui_instance(instance_id)?
             .ok_or(AppCoreError::OpenWebUiInstanceNotFound(instance_id))?;
-        self.repository
+        let conversation = self
+            .repository
             .load_conversation(conversation_id)?
             .ok_or(AppCoreError::ConversationNotFound(conversation_id))?;
+        let backend = instance_id.to_string();
+        if conversation.sync_policy != SyncPolicy::Synced
+            || conversation.sync_instance_id.as_deref() != Some(backend.as_str())
+        {
+            return Err(AppCoreError::SyncPolicyDoesNotAllowUpload);
+        }
         Ok(self.repository.enqueue_sync(
-            &instance_id.to_string(),
+            &backend,
             SyncObjectType::Conversation,
             &conversation_id.to_string(),
             SyncOperation::Upsert,
@@ -480,6 +651,18 @@ impl AppCore {
             .map_err(|_| AppCoreError::InvalidSyncConversationId(item.object_id.clone()));
         let outcome = match local_id {
             Ok(local_id) => {
+                let selected_for_sync =
+                    self.repository
+                        .load_conversation(local_id)?
+                        .is_some_and(|conversation| {
+                            conversation.sync_policy == SyncPolicy::Synced
+                                && conversation.sync_instance_id.as_deref()
+                                    == Some(instance_id.to_string().as_str())
+                        });
+                if !selected_for_sync {
+                    self.repository.mark_sync_completed(&item)?;
+                    return self.load_processed_sync_item(item.id);
+                }
                 self.sync_openwebui_conversation(instance_id, local_id)
                     .await
             }
@@ -615,7 +798,7 @@ fn sync_retry_delay_ms(attempt_count: i64) -> i64 {
 
 fn classify_sync_failure(error: &AppCoreError) -> (SyncFailureKind, String) {
     match error {
-        AppCoreError::RemoteMessageIdentityMismatch => (
+        AppCoreError::RemoteMessageIdentityMismatch | AppCoreError::ConcurrentConversationEdit => (
             SyncFailureKind::Conflict,
             "Remote conversation changed".into(),
         ),
