@@ -5,15 +5,16 @@ Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without a
 ## Current work
 - **Milestone 0 — Research and Critical Hybrid Spike: VERIFIED COMPLETE (2026-10-03).** Direct inference, sync, search, source normalization, and local/remote tree checks passed. After the final mixed-route writes, the user refreshed the same official chat and confirmed the latest direct reply (`7 + 8 equals 15`) is visible. No browser driver was used.
 - **Milestone 1 — Direct Client: VERIFIED COMPLETE (2026-10-03).** The Rust workspace builds a native Qt/QML app with disk-backed SQLite history, Linux Secret Service credentials, OpenAI-compatible model discovery, and direct streaming chat. The headless QML smoke exercises conversation creation, profile persistence, model discovery, and a mock streamed turn end-to-end.
-- **Milestone 2 — Hybrid Synchronization: IN PROGRESS.** Authenticated profiles, keyring credentials, capability discovery, production import/export, REST readback, scoped message mappings, and a durable SQLite outbox with retry/backoff and conflict states are implemented. Remaining: explicit sync policy, atomic UI enqueue, scheduled worker/status presentation, and live REST confirmation.
+- **Milestone 2 — Hybrid Synchronization: VERIFIED COMPLETE (2026-10-04).** Production auth/capability discovery, live import/upload/readback, scoped ID mappings, durable retry/reconnect worker, explicit privacy policy (including session-only Temporary), bidirectional foundations, and conflict detection/recovery are implemented and verified.
+- **Milestone 3 — Web Search Routing: IN PROGRESS (2026-10-04).** Add the native Search toggle and per-turn Open WebUI completion route; normalize/render sources, persist and sync results, then restore direct routing for ordinary turns.
 
 ## Milestones
 | Milestone | Status | Exit evidence |
 |---|---|---|
 | 0 — Research and Critical Hybrid Spike | Verified complete (2026-10-03) | Direct/sync/search flow, remote readback, local tree integrity, and user-confirmed final direct reply in official UI; see spike record |
 | 1 — Direct Client | Verified (2026-10-03) | `cargo build --workspace --release`; unit/integration tests; clippy; CXX-Qt/QML smoke with local history, keyring-backed config, discovery, and streamed response |
-| 2 — Hybrid Synchronization | In progress | Authenticated instance config, capability discovery, import/upload, durable queue, explicit policy, startup workers/status; live-instance verification and remaining policy/UI gates |
-| 3 — Web Search Routing | Not started | Per-turn Open WebUI search routing and normalized citations |
+| 2 — Hybrid Synchronization | Verified complete (2026-10-04) | Live import/upload exact readback; durable queue/retry; Temporary session semantics; conflict UI/recovery; full native and Rust verification |
+| 3 — Web Search Routing | In progress (2026-10-04) | Search toggle, per-turn delegated inference, streamed response, source normalization/rendering, synchronization, return to direct |
 | 4 — Open WebUI Mode | Not started | Complete Open WebUI inference routing |
 | 5 — Production Chat | Not started | Production chat features and recovery |
 | 6 — Conduit/Open WebUI Parity | Not started | Evaluated parity work, no blind feature copying |
@@ -30,9 +31,9 @@ Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without a
 - The user refreshed the official UI after the final mixed-route writes and confirmed the latest direct reply (`7 + 8 equals 15`) rendered in the same target chat; this closes Step 14. No browser-driver interaction was used.
 
 ## Immediate next work
-1. Verify production import/upload against the configured live Open WebUI API with exact GET readbacks; use a disposable conversation and retain no credential output.
-2. Implement or explicitly scope the remaining Temporary-session behavior and conflict-resolution UI before treating policy/status as complete.
-3. Keep M2 open until live readback and required UI acceptance are evidenced; then complete sync/search/mode docs and milestone gates before moving to Milestone 3.
+1. Implement the Milestone 3 Search toggle and automatic per-turn Open WebUI routing.
+2. Stream the delegated response, normalize/render returned citations/sources, and synchronize the canonical conversation.
+3. Verify the next ordinary turn returns to direct inference; run and document the live Search acceptance path when complete.
 
 ## Checkpoint/verification log
 - Research baseline commits: `edcdc9c`, `5ede787`, `709e797`, `c131f36`, `9c043bb`.
@@ -43,4 +44,5 @@ Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without a
 - M2 import/upload checkpoint: `37d02a9`. Full-tree import validates parents/cycles/current leaf, preserves instance-scoped conversation/message IDs and safe source/search fields, and rejects remote deletions rather than silently discarding local state. App-core create/update performs exact REST GET readback before persisting reconciled mappings. Storage persists message mappings and migrates existing databases. Verified with workspace tests, Clippy, release build, native QML smoke, and explicit `openwebui_sync -- --ignored` plus capabilities tests against the unlocked Secret Service. The HTTP server was mocked; a fresh live-instance readback remains pending.
 - M2 outbox checkpoint: `5d4beb9`. SQLite queue rows are keyed by backend/object/operation; atomic save+enqueue, retry timing, expiring leases, generation/lease fencing, and Pending/Processing/Conflict/Error/Completed states are tested. App-core classifies connection/timeouts and HTTP 408/429/5xx for bounded exponential backoff (503 is integration-tested); remote message disappearance/readback mismatch produces Conflict without deleting local history. Formatter, workspace tests, Clippy, release build, native smoke, and four explicit keyring-backed app-core sync tests passed at that checkpoint. Startup scheduling and status were subsequently added in `274e02e`; live REST confirmation and conflict resolution controls remain pending.
 - M2 policy/UI checkpoint: `274e02e`. Conversations default to Local Only; only Synced conversations bound to an instance can be atomically queued. Qt loads saved instances at startup, runs one polling worker per instance, and presents queue state asynchronously without gating direct inference. App-core currently rejects Temporary until session-only persistence exists. Full workspace tests, Clippy, release build, native QML smoke, four keyring-backed sync integration tests, one delayed-readback race test, and policy tests passed. Live-instance readback and conflict-resolution controls remain pending.
+- M2 completion (2026-10-04): app-core stores Temporary conversations only in process memory and removes their SQLite/outbox rows transactionally; QML warns before switching and explains existing remote copies remain. Conflict recovery offers an explicit “Upload as new remote copy” action that preserves local history and the existing remote chat. A live test imported the configured read-only target chat and verified per-instance mappings; it also uploaded a disposable new conversation, read back exact title/active tip/message IDs, and deleted only that probe. `cargo fmt`, workspace tests, Clippy (`-D warnings`), release build, native QML smoke, keyring-backed sync/retry/conflict/race tests, Temporary tests, and the live test passed. Qt/GCC header and Gold linker warnings are host/toolchain warnings.
 - Known limitation: reasoning blocks still return an explicit export error; conflict detection currently covers remote message disappearance, ambiguous message identity, malformed trees, and 409/412 status only.

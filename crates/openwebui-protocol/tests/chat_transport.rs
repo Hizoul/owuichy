@@ -15,6 +15,7 @@ fn start_server() -> (String, JoinHandle<Vec<String>>) {
             r#"{"id":"remote-chat-1"}"#,
             r#"{"id":"remote-chat-1","chat":{"title":"Test","history":{"currentId":null,"messages":{}}}}"#,
             r#"{"ok":true}"#,
+            r#"{"ok":true}"#,
         ] {
             let (mut stream, _) = listener.accept().unwrap();
             stream
@@ -79,6 +80,7 @@ async fn creates_reads_back_and_updates_a_chat_with_authenticated_rest_calls() {
     let chat_id = created["id"].as_str().unwrap();
     let fetched = client.get_chat(chat_id).await.unwrap();
     client.update_chat(chat_id, &payload).await.unwrap();
+    client.delete_chat(chat_id).await.unwrap();
     let requests = server.join().unwrap();
 
     assert_eq!(fetched["id"], "remote-chat-1");
@@ -90,6 +92,10 @@ async fn creates_reads_back_and_updates_a_chat_with_authenticated_rest_calls() {
     assert_eq!(
         requests[2].lines().next(),
         Some("POST /api/v1/chats/remote-chat-1 HTTP/1.1")
+    );
+    assert_eq!(
+        requests[3].lines().next(),
+        Some("DELETE /api/v1/chats/remote-chat-1 HTTP/1.1")
     );
     for request in requests {
         assert!(request

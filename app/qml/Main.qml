@@ -16,6 +16,45 @@ ApplicationWindow {
     readonly property AppBackend backend: AppBackend {}
     property bool smokeProviderRequested: false
     property bool smokeMessageRequested: false
+    property string pendingTemporaryConversationId: ""
+    property string pendingConflictConversationId: ""
+
+    Dialog {
+        id: temporaryPolicyConfirmation
+        title: qsTr("Make conversation temporary?")
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onAccepted: {
+            root.backend.setConversationSyncPolicy(
+                root.pendingTemporaryConversationId, "Temporary")
+            root.pendingTemporaryConversationId = ""
+        }
+        onRejected: {
+            syncPolicySelector.currentIndex = root.backend.sync_policy === "Synced" ? 1
+                : root.backend.sync_policy === "Temporary" ? 2 : 0
+            root.pendingTemporaryConversationId = ""
+        }
+        contentItem: Label {
+            text: qsTr("This removes the saved local copy. It will remain only until the app exits and will not sync. If it was previously synced, its existing remote copy will remain.")
+            wrapMode: Text.Wrap
+        }
+    }
+
+    Dialog {
+        id: conflictRecoveryConfirmation
+        title: qsTr("Upload a new remote copy?")
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onAccepted: {
+            root.backend.uploadConflictAsNewRemote(root.pendingConflictConversationId)
+            root.pendingConflictConversationId = ""
+        }
+        onRejected: root.pendingConflictConversationId = ""
+        contentItem: Label {
+            text: qsTr("The local conversation will be kept. Its stale remote IDs will be detached and it will upload as a new chat. The existing remote copy will not be changed or deleted.")
+            wrapMode: Text.Wrap
+        }
+    }
 
     function completeSmokeWhenReady() {
         if (!Qt.application.arguments.includes("--smoke-test")
@@ -127,18 +166,40 @@ ApplicationWindow {
                         ColumnLayout {
                             anchors.fill: parent
                             ComboBox {
+                                id: syncPolicySelector
                                 Layout.fillWidth: true
-                                model: [qsTr("Local Only"), qsTr("Synced")]
-                                currentIndex: root.backend.sync_policy === "Synced" ? 1 : 0
+                                model: [qsTr("Local Only"), qsTr("Synced"), qsTr("Temporary")]
+                                currentIndex: root.backend.sync_policy === "Synced" ? 1
+                                    : root.backend.sync_policy === "Temporary" ? 2 : 0
                                 enabled: root.backend.active_conversation_id.length > 0
-                                onActivated: root.backend.setConversationSyncPolicy(
-                                    root.backend.active_conversation_id, currentText)
+                                onActivated: {
+                                    if (currentText === "Temporary"
+                                            && root.backend.sync_policy !== "Temporary") {
+                                        root.pendingTemporaryConversationId =
+                                            root.backend.active_conversation_id
+                                        temporaryPolicyConfirmation.open()
+                                    } else {
+                                        root.backend.setConversationSyncPolicy(
+                                            root.backend.active_conversation_id, currentText)
+                                    }
+                                }
                             }
                             Label {
                                 Layout.fillWidth: true
                                 text: root.backend.sync_status
                                 color: "#aeb6c4"
                                 wrapMode: Text.Wrap
+                            }
+                            Button {
+                                Layout.fillWidth: true
+                                visible: root.backend.sync_status === "Conflict"
+                                    && root.backend.active_conversation_id.length > 0
+                                text: qsTr("Upload as new remote copy…")
+                                onClicked: {
+                                    root.pendingConflictConversationId =
+                                        root.backend.active_conversation_id
+                                    conflictRecoveryConfirmation.open()
+                                }
                             }
                         }
                     }

@@ -13,15 +13,24 @@ use omarchy_owui_secret_storage::{
 };
 use omarchy_owui_storage::{
     ConversationSummary, OpenWebUiAuthMode, OpenWebUiInstance, ProviderProfile, SqliteRepository,
-    StorageError, SyncObjectType, SyncOperation, SyncQueueItem,
+    StorageError, SyncObjectType, SyncOperation, SyncQueueItem, SyncQueueState,
 };
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use uuid::Uuid;
 
 mod paths;
 pub use paths::{database_path, DataDirectoryError};
+
+static TEMPORARY_CONVERSATIONS: OnceLock<Mutex<HashMap<ConversationId, Conversation>>> =
+    OnceLock::new();
+
+fn temporary_conversations() -> &'static Mutex<HashMap<ConversationId, Conversation>> {
+    TEMPORARY_CONVERSATIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 #[derive(Debug, Error)]
 pub enum AppCoreError {
@@ -56,10 +65,10 @@ pub enum AppCoreError {
     ConcurrentConversationEdit,
     #[error("choose an Open WebUI instance before setting this conversation to Synced")]
     SyncInstanceRequired,
-    #[error("Temporary conversations are unavailable until session-only storage is implemented")]
-    TemporaryPolicyUnavailable,
     #[error("this conversation's sync policy does not permit upload")]
     SyncPolicyDoesNotAllowUpload,
+    #[error("this conversation has no Open WebUI sync conflict to resolve")]
+    SyncConflictNotFound,
     #[error("sync queue entry {0} was not found")]
     SyncQueueItemNotFound(Uuid),
     #[error("sync queue conversation id is invalid: {0}")]
@@ -130,14 +139,6 @@ impl AppCore {
         }
 
         let updated_at_ms = conversation.updated_at_ms.max(updated_at_ms);
-        if conversation.sync_policy == SyncPolicy::LocalOnly {
-            self.repository.update_message_content(
-                conversation.id,
-                message_id,
-                content_blocks.clone(),
-                updated_at_ms,
-            )?;
-        }
         if let Some(message) = conversation
             .messages
             .iter_mut()
@@ -146,17 +147,21 @@ impl AppCore {
             message.content_blocks = content_blocks;
         }
         conversation.updated_at_ms = updated_at_ms;
-        match conversation.sync_policy {
-            SyncPolicy::LocalOnly => Ok(()),
-            SyncPolicy::Synced => self.save_conversation_by_policy(conversation),
-            SyncPolicy::Temporary => Err(AppCoreError::TemporaryPolicyUnavailable),
-        }
+        self.save_conversation_by_policy(conversation)
     }
 
     pub fn load_conversation(
         &self,
         id: ConversationId,
     ) -> Result<Option<Conversation>, AppCoreError> {
+        if let Some(conversation) = temporary_conversations()
+            .lock()
+            .expect("temporary conversation mutex poisoned")
+            .get(&id)
+            .cloned()
+        {
+            return Ok(Some(conversation));
+        }
         Ok(self.repository.load_conversation(id)?)
     }
 
@@ -177,7 +182,12 @@ impl AppCore {
                     now_ms(),
                 )?;
             }
-            SyncPolicy::Temporary => return Err(AppCoreError::TemporaryPolicyUnavailable),
+            SyncPolicy::Temporary => {
+                temporary_conversations()
+                    .lock()
+                    .expect("temporary conversation mutex poisoned")
+                    .insert(conversation.id, conversation.clone());
+            }
         }
         Ok(())
     }
@@ -189,15 +199,32 @@ impl AppCore {
         instance_id: Option<Uuid>,
     ) -> Result<Conversation, AppCoreError> {
         let mut conversation = self
-            .repository
             .load_conversation(conversation_id)?
             .ok_or(AppCoreError::ConversationNotFound(conversation_id))?;
         match policy {
-            SyncPolicy::Temporary => return Err(AppCoreError::TemporaryPolicyUnavailable),
+            SyncPolicy::Temporary => {
+                conversation.sync_policy = SyncPolicy::Temporary;
+                conversation.sync_instance_id = None;
+                if !temporary_conversations()
+                    .lock()
+                    .expect("temporary conversation mutex poisoned")
+                    .contains_key(&conversation_id)
+                {
+                    self.repository.delete_conversation(conversation_id)?;
+                }
+                temporary_conversations()
+                    .lock()
+                    .expect("temporary conversation mutex poisoned")
+                    .insert(conversation_id, conversation.clone());
+            }
             SyncPolicy::LocalOnly => {
                 conversation.sync_policy = SyncPolicy::LocalOnly;
                 conversation.sync_instance_id = None;
                 self.repository.save_conversation(&conversation)?;
+                temporary_conversations()
+                    .lock()
+                    .expect("temporary conversation mutex poisoned")
+                    .remove(&conversation_id);
             }
             SyncPolicy::Synced => {
                 let instance_id = instance_id.ok_or(AppCoreError::SyncInstanceRequired)?;
@@ -212,6 +239,10 @@ impl AppCore {
                     &backend,
                     now_ms(),
                 )?;
+                temporary_conversations()
+                    .lock()
+                    .expect("temporary conversation mutex poisoned")
+                    .remove(&conversation_id);
             }
         }
         Ok(conversation)
@@ -233,7 +264,25 @@ impl AppCore {
         &self,
         limit: usize,
     ) -> Result<Vec<ConversationSummary>, AppCoreError> {
-        Ok(self.repository.list_conversations(limit)?)
+        let mut summaries = self
+            .repository
+            .list_conversations(limit.saturating_add(1_000))?;
+        summaries.extend(
+            temporary_conversations()
+                .lock()
+                .expect("temporary conversation mutex poisoned")
+                .values()
+                .map(|conversation| ConversationSummary {
+                    id: conversation.id,
+                    title: conversation.title.clone(),
+                    updated_at_ms: conversation.updated_at_ms,
+                    sync_policy: SyncPolicy::Temporary,
+                    sync_instance_id: None,
+                }),
+        );
+        summaries.sort_by_key(|summary| std::cmp::Reverse(summary.updated_at_ms));
+        summaries.truncate(limit);
+        Ok(summaries)
     }
 
     pub fn save_provider_profile(
@@ -621,6 +670,39 @@ impl AppCore {
             )?
             .into_iter()
             .last())
+    }
+
+    pub fn upload_conflict_as_new_remote(
+        &mut self,
+        instance_id: Uuid,
+        conversation_id: ConversationId,
+    ) -> Result<SyncQueueItem, AppCoreError> {
+        self.repository
+            .load_openwebui_instance(instance_id)?
+            .ok_or(AppCoreError::OpenWebUiInstanceNotFound(instance_id))?;
+        let mut conversation = self
+            .repository
+            .load_conversation(conversation_id)?
+            .ok_or(AppCoreError::ConversationNotFound(conversation_id))?;
+        let instance_key = instance_id.to_string();
+        if conversation.sync_policy != SyncPolicy::Synced
+            || conversation.sync_instance_id.as_deref() != Some(instance_key.as_str())
+        {
+            return Err(AppCoreError::SyncPolicyDoesNotAllowUpload);
+        }
+        let status = self
+            .openwebui_sync_status(instance_id, conversation_id)?
+            .ok_or(AppCoreError::SyncConflictNotFound)?;
+        if status.state != SyncQueueState::Conflict {
+            return Err(AppCoreError::SyncConflictNotFound);
+        }
+        conversation.remote_mappings.remove(&instance_key);
+        for message in &mut conversation.messages {
+            message.remote_mappings.remove(&instance_key);
+        }
+        self.repository
+            .save_conversation_and_enqueue_sync(&conversation, &instance_key, now_ms())
+            .map_err(AppCoreError::from)
     }
 
     pub async fn process_next_openwebui_sync(

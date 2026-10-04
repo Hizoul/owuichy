@@ -331,4 +331,16 @@ async fn remote_message_deletion_marks_conflict_without_deleting_local_copy() {
         still_local.messages[0].content_blocks,
         imported.messages[0].content_blocks
     );
+    let recovery_item = app
+        .upload_conflict_as_new_remote(instance_id, imported.id)
+        .unwrap();
+    let recovered_local = app.load_conversation(imported.id).unwrap().unwrap();
+    assert_eq!(recovery_item.state, SyncQueueState::Pending);
+    assert!(recovery_item.generation > processed.generation);
+    assert!(recovered_local.remote_mappings.is_empty());
+    assert!(recovered_local
+        .messages
+        .iter()
+        .all(|message| message.remote_mappings.is_empty()));
+    assert_eq!(recovered_local.messages.len(), 1);
 }

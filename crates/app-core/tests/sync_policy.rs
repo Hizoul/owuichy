@@ -1,5 +1,6 @@
-use conversation_model::{ConversationId, SyncPolicy};
+use conversation_model::{ContentBlock, ConversationId, MessageRole, SyncPolicy};
 use omarchy_owui_app_core::{AppCore, AppCoreError};
+use omarchy_owui_storage::SqliteRepository;
 use uuid::Uuid;
 
 struct TemporaryDatabase(std::path::PathBuf);
@@ -30,19 +31,53 @@ fn synced_policy_requires_a_configured_instance_and_leaves_local_policy_unchange
 }
 
 #[test]
-fn temporary_policy_fails_closed_until_session_only_storage_is_available() {
+fn temporary_policy_keeps_chat_in_session_memory_and_out_of_sqlite() {
     let (mut app, _cleanup) = open_app();
     let conversation = app.create_conversation("Persistent").unwrap();
 
     let result = app.set_conversation_sync_policy(conversation.id, SyncPolicy::Temporary, None);
 
-    assert!(matches!(
-        result,
-        Err(AppCoreError::TemporaryPolicyUnavailable)
-    ));
-    let loaded = app
+    assert_eq!(result.unwrap().sync_policy, SyncPolicy::Temporary);
+    let mut session_copy = app
         .load_conversation(ConversationId(conversation.id.0))
         .unwrap()
         .unwrap();
-    assert_eq!(loaded.sync_policy, SyncPolicy::LocalOnly);
+    assert_eq!(session_copy.sync_policy, SyncPolicy::Temporary);
+    app.append_message(
+        &mut session_copy,
+        None,
+        MessageRole::User,
+        vec![ContentBlock::Text("memory only".into())],
+        None,
+        None,
+    )
+    .unwrap();
+    let mut second_handle = AppCore::open(&_cleanup.0).unwrap();
+    assert_eq!(
+        second_handle
+            .load_conversation(conversation.id)
+            .unwrap()
+            .unwrap()
+            .messages[0]
+            .content_blocks,
+        vec![ContentBlock::Text("memory only".into())]
+    );
+    assert!(second_handle
+        .list_conversations(10)
+        .unwrap()
+        .iter()
+        .any(|summary| summary.id == conversation.id));
+    assert!(SqliteRepository::open(&_cleanup.0)
+        .unwrap()
+        .load_conversation(conversation.id)
+        .unwrap()
+        .is_none());
+    second_handle
+        .set_conversation_sync_policy(conversation.id, SyncPolicy::LocalOnly, None)
+        .unwrap();
+    assert!(SqliteRepository::open(&_cleanup.0)
+        .unwrap()
+        .load_conversation(conversation.id)
+        .unwrap()
+        .is_some());
 }

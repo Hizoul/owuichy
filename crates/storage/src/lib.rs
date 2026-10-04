@@ -266,6 +266,18 @@ impl SqliteRepository {
         Ok(())
     }
 
+    pub fn delete_conversation(&mut self, id: ConversationId) -> Result<(), StorageError> {
+        let transaction = self.connection.transaction()?;
+        let id_text = id.to_string();
+        transaction.execute(
+            "DELETE FROM sync_queue WHERE object_type = 'conversation' AND object_id = ?1",
+            params![id_text],
+        )?;
+        transaction.execute("DELETE FROM conversations WHERE id = ?1", params![id_text])?;
+        transaction.commit()?;
+        Ok(())
+    }
+
     pub fn load_conversation(
         &self,
         id: ConversationId,

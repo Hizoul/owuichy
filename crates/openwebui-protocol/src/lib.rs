@@ -4,6 +4,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 use thiserror::Error;
 use tokio::sync::Mutex;
 use url::Url;
@@ -164,7 +165,7 @@ impl OpenWebUiClient {
             base_url.set_path(&path);
         }
         Ok(Self {
-            client: Client::new(),
+            client: Client::builder().timeout(Duration::from_secs(30)).build()?,
             base_url,
             auth,
             session_token: Mutex::new(None),
@@ -254,6 +255,23 @@ impl OpenWebUiClient {
             .post(self.chat_url(chat_id)?)
             .bearer_auth(token.expose_secret())
             .json(payload)
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(OpenWebUiError::HttpStatus {
+                endpoint: "api/v1/chats/{id}",
+                status: response.status().as_u16(),
+            });
+        }
+        Ok(())
+    }
+
+    pub async fn delete_chat(&self, chat_id: &str) -> Result<(), OpenWebUiError> {
+        let token = self.bearer_token().await?;
+        let response = self
+            .client
+            .delete(self.chat_url(chat_id)?)
+            .bearer_auth(token.expose_secret())
             .send()
             .await?;
         if !response.status().is_success() {

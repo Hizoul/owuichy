@@ -77,6 +77,10 @@ pub mod qobject {
         );
 
         #[qinvokable]
+        #[cxx_name = "uploadConflictAsNewRemote"]
+        fn upload_conflict_as_new_remote(self: Pin<&mut AppBackend>, conversation_id: QString);
+
+        #[qinvokable]
         #[cxx_name = "createConversation"]
         fn create_conversation(self: Pin<&mut AppBackend>, title: QString);
 
@@ -514,6 +518,55 @@ impl qobject::AppBackend {
         });
     }
 
+    pub fn upload_conflict_as_new_remote(mut self: Pin<&mut Self>, conversation_id: QString) {
+        let conversation_text = conversation_id.to_string();
+        let Ok(conversation_uuid) = Uuid::parse_str(&conversation_text) else {
+            self.as_mut()
+                .set_status(QString::from("Select a conversation first"));
+            return;
+        };
+        let Ok(instance_id) = Uuid::parse_str(&self.active_openwebui_instance_id().to_string())
+        else {
+            self.as_mut()
+                .set_status(QString::from("Select an Open WebUI instance first"));
+            return;
+        };
+        self.as_mut().set_sync_status(QString::from("Pending"));
+        self.as_mut()
+            .set_status(QString::from("Queueing a new remote copy…"));
+        let qt_thread = self.qt_thread();
+        thread::spawn(move || {
+            let result = (|| {
+                let mut app = AppCore::open(database_file()?).map_err(|error| error.to_string())?;
+                app.upload_conflict_as_new_remote(instance_id, ConversationId(conversation_uuid))
+                    .map_err(|error| error.to_string())?;
+                let summaries = app
+                    .list_conversations(200)
+                    .map_err(|error| error.to_string())?;
+                let states = summaries
+                    .iter()
+                    .map(|summary| conversation_sync_status(&app, summary))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, String>(states)
+            })();
+            let _ = qt_thread.queue(move |mut backend| match result {
+                Ok(states) => {
+                    backend
+                        .as_mut()
+                        .set_conversation_sync_states(to_qstring_list(states));
+                    backend.as_mut().set_sync_status(QString::from("Pending"));
+                    backend.as_mut().set_status(QString::from(
+                        "New remote copy queued; the old remote copy is unchanged",
+                    ));
+                }
+                Err(error) => {
+                    backend.as_mut().set_sync_status(QString::from("Conflict"));
+                    backend.as_mut().set_status(QString::from(error.as_str()));
+                }
+            });
+        });
+    }
+
     pub fn set_conversation_sync_policy(
         mut self: Pin<&mut Self>,
         conversation_id: QString,
@@ -526,6 +579,7 @@ impl qobject::AppBackend {
         let policy = match policy_text.as_str() {
             "Synced" => SyncPolicy::Synced,
             "Local Only" => SyncPolicy::LocalOnly,
+            "Temporary" => SyncPolicy::Temporary,
             _ => {
                 self.as_mut()
                     .set_status(QString::from("Unsupported sync policy"));
@@ -573,10 +627,10 @@ impl qobject::AppBackend {
                             SyncPolicy::Synced => "Synced",
                             SyncPolicy::Temporary => "Temporary",
                         };
-                        let status = if conversation.sync_policy == SyncPolicy::LocalOnly {
-                            "Local Only"
-                        } else {
-                            "Pending"
+                        let status = match conversation.sync_policy {
+                            SyncPolicy::LocalOnly => "Local Only",
+                            SyncPolicy::Synced => "Pending",
+                            SyncPolicy::Temporary => "Temporary",
                         };
                         backend
                             .as_mut()
