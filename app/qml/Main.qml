@@ -75,7 +75,7 @@ ApplicationWindow {
         }
         if (!root.smokeMessageRequested) {
             root.smokeMessageRequested = true
-            root.backend.sendMessage("Reply with exactly Smoke response.", false, false)
+            root.backend.sendMessage("Reply with exactly Smoke response.", false, false, false)
             return
         }
         if (!root.backend.busy
@@ -386,6 +386,19 @@ ApplicationWindow {
                                 text: qsTr("Edit & Resubmit")
                                 onClicked: root.backend.prepareUserEdit(index)
                             }
+                            Button {
+                                Layout.alignment: Qt.AlignRight
+                                visible: root.backend.message_roles[index] === "assistant"
+                                enabled: visible && !root.backend.busy
+                                text: qsTr("Regenerate")
+                                onClicked: {
+                                    root.backend.prepareAssistantRegeneration(
+                                        index,
+                                        searchToggle.checked,
+                                        inferenceRouteSelector.currentText === "Open WebUI")
+                                    searchToggle.checked = false
+                                }
+                            }
                         }
                     }
 
@@ -511,7 +524,8 @@ ApplicationWindow {
                                 root.backend.sendMessage(
                                     composer.text,
                                     searchToggle.checked,
-                                    inferenceRouteSelector.currentText === "Open WebUI")
+                                    inferenceRouteSelector.currentText === "Open WebUI",
+                                    false)
                                 searchToggle.checked = false
                                 composer.clear()
                             }
@@ -525,7 +539,13 @@ ApplicationWindow {
     Connections {
         target: root.backend
         function onConversation_titlesChanged() { root.completeSmokeWhenReady() }
-        function onActive_conversation_idChanged() { root.completeSmokeWhenReady() }
+        function onActive_conversation_idChanged() {
+            root.backend.edit_source_message_id = ""
+            root.backend.edit_draft = ""
+            root.backend.regeneration_source_message_id = ""
+            composer.clear()
+            root.completeSmokeWhenReady()
+        }
         function onActive_profile_idChanged() { root.completeSmokeWhenReady() }
         function onModel_namesChanged() { root.completeSmokeWhenReady() }
         function onMessage_linesChanged() { root.completeSmokeWhenReady() }

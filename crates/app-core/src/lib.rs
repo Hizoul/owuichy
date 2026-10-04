@@ -63,6 +63,8 @@ pub enum AppCoreError {
     ConversationNotFound(ConversationId),
     #[error("message {0} is not an editable user message in this conversation")]
     InvalidEditSourceMessage(MessageId),
+    #[error("message {0} is not a regeneratable assistant response")]
+    InvalidRegenerationSourceMessage(MessageId),
     #[error("Open WebUI remote read-back did not preserve the uploaded message identities")]
     RemoteMessageIdentityMismatch,
     #[error("conversation changed while synchronization was in flight")]
@@ -162,6 +164,29 @@ impl AppCore {
             None,
             None,
         )
+    }
+
+    pub fn regeneration_parent(
+        &self,
+        conversation: &Conversation,
+        assistant_id: MessageId,
+    ) -> Result<MessageId, AppCoreError> {
+        let assistant = conversation
+            .messages
+            .iter()
+            .find(|message| message.id == assistant_id)
+            .filter(|message| message.role == MessageRole::Assistant)
+            .ok_or(AppCoreError::InvalidRegenerationSourceMessage(assistant_id))?;
+        let parent_id = assistant
+            .parent_id
+            .ok_or(AppCoreError::InvalidRegenerationSourceMessage(assistant_id))?;
+        let parent = conversation
+            .messages
+            .iter()
+            .find(|message| message.id == parent_id)
+            .filter(|message| message.role == MessageRole::User)
+            .ok_or(AppCoreError::InvalidRegenerationSourceMessage(assistant_id))?;
+        Ok(parent.id)
     }
 
     pub fn update_message_content(

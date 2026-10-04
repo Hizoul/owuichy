@@ -134,6 +134,55 @@ fn edited_user_turn_creates_a_sibling_and_preserves_the_original_branch() {
 }
 
 #[test]
+fn regeneration_resolves_the_user_parent_without_mutating_the_existing_branch() {
+    let path = std::env::temp_dir().join(format!("omarchy-regenerate-{}.sqlite3", Uuid::new_v4()));
+    let _cleanup = TemporaryDatabase(path.clone());
+    let mut app = AppCore::open(&path).unwrap();
+    let mut conversation = app.create_conversation("Regeneration").unwrap();
+    let user = app
+        .append_message(
+            &mut conversation,
+            None,
+            MessageRole::User,
+            vec![ContentBlock::Text("Question".into())],
+            None,
+            None,
+        )
+        .unwrap();
+    let assistant = app
+        .append_message(
+            &mut conversation,
+            Some(user),
+            MessageRole::Assistant,
+            vec![ContentBlock::Text("Original answer".into())],
+            None,
+            None,
+        )
+        .unwrap();
+
+    assert_eq!(
+        app.regeneration_parent(&conversation, assistant).unwrap(),
+        user
+    );
+    assert!(app.regeneration_parent(&conversation, user).is_err());
+    assert_eq!(conversation.active_message_id, Some(assistant));
+    assert_eq!(conversation.messages.len(), 2);
+    let regenerated = app
+        .append_message(
+            &mut conversation,
+            Some(user),
+            MessageRole::Assistant,
+            vec![ContentBlock::Text("Regenerated answer".into())],
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(conversation.active_message_id, Some(regenerated));
+    assert_eq!(conversation.messages.len(), 3);
+    assert_eq!(conversation.branch_navigation_state().unwrap().total, 2);
+}
+
+#[test]
 fn app_core_navigates_alternative_branches_and_persists_the_selected_leaf() {
     let path = std::env::temp_dir().join(format!("omarchy-branch-{}.sqlite3", Uuid::new_v4()));
     let _cleanup = TemporaryDatabase(path.clone());

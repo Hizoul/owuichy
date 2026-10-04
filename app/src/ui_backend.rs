@@ -62,6 +62,7 @@ pub mod qobject {
         #[qproperty(QString, inference_route)]
         #[qproperty(QString, edit_source_message_id)]
         #[qproperty(QString, edit_draft)]
+        #[qproperty(QString, regeneration_source_message_id)]
         #[qproperty(QString, sync_policy)]
         #[qproperty(QString, sync_status)]
         #[qproperty(bool, web_search_available)]
@@ -116,6 +117,15 @@ pub mod qobject {
         fn prepare_user_edit(self: Pin<&mut AppBackend>, message_index: i32);
 
         #[qinvokable]
+        #[cxx_name = "prepareAssistantRegeneration"]
+        fn prepare_assistant_regeneration(
+            self: Pin<&mut AppBackend>,
+            message_index: i32,
+            search_enabled: bool,
+            openwebui_mode: bool,
+        );
+
+        #[qinvokable]
         #[cxx_name = "navigateActiveBranch"]
         fn navigate_active_branch(self: Pin<&mut AppBackend>, direction: i32);
 
@@ -136,6 +146,7 @@ pub mod qobject {
             text: QString,
             search_enabled: bool,
             openwebui_mode: bool,
+            regenerate_enabled: bool,
         );
 
         #[qinvokable]
@@ -175,6 +186,7 @@ pub struct AppBackendRust {
     inference_route: QString,
     edit_source_message_id: QString,
     edit_draft: QString,
+    regeneration_source_message_id: QString,
     sync_policy: QString,
     sync_status: QString,
     web_search_available: bool,
@@ -212,6 +224,7 @@ impl Default for AppBackendRust {
             inference_route: QString::from("Direct"),
             edit_source_message_id: QString::default(),
             edit_draft: QString::default(),
+            regeneration_source_message_id: QString::default(),
             sync_policy: QString::from("Local Only"),
             sync_status: QString::from("Local Only"),
             web_search_available: false,
@@ -970,6 +983,63 @@ impl qobject::AppBackend {
         });
     }
 
+    pub fn prepare_assistant_regeneration(
+        mut self: Pin<&mut Self>,
+        message_index: i32,
+        search_enabled: bool,
+        openwebui_mode: bool,
+    ) {
+        if *self.busy() || message_index < 0 {
+            return;
+        }
+        let conversation_id = self.active_conversation_id().to_string();
+        let Ok(conversation_uuid) = Uuid::parse_str(&conversation_id) else {
+            self.as_mut()
+                .set_status(QString::from("Select a conversation first"));
+            return;
+        };
+        self.as_mut().set_busy(true);
+        self.as_mut()
+            .set_status(QString::from("Preparing regeneration…"));
+        let qt_thread = self.qt_thread();
+        thread::spawn(move || {
+            let result = (|| {
+                let app = AppCore::open(database_file()?).map_err(|error| error.to_string())?;
+                let conversation = app
+                    .load_conversation(ConversationId(conversation_uuid))
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| "conversation not found".to_owned())?;
+                let message = active_branch_messages(&conversation)
+                    .get(message_index as usize)
+                    .copied()
+                    .ok_or_else(|| "message is no longer on the active branch".to_owned())?;
+                if message.role != MessageRole::Assistant {
+                    return Err("only assistant responses can be regenerated".to_owned());
+                }
+                app.regeneration_parent(&conversation, message.id)
+                    .map_err(|error| error.to_string())?;
+                Ok::<_, String>(message.id.to_string())
+            })();
+            let _ = qt_thread.queue(move |mut backend| {
+                backend.as_mut().set_busy(false);
+                match result {
+                    Ok(message_id) => {
+                        backend
+                            .as_mut()
+                            .set_regeneration_source_message_id(QString::from(message_id.as_str()));
+                        backend.as_mut().send_message(
+                            QString::default(),
+                            search_enabled,
+                            openwebui_mode,
+                            true,
+                        );
+                    }
+                    Err(error) => backend.as_mut().set_status(QString::from(error.as_str())),
+                }
+            });
+        });
+    }
+
     pub fn navigate_active_branch(mut self: Pin<&mut Self>, direction: i32) {
         if *self.busy() {
             return;
@@ -1059,9 +1129,10 @@ impl qobject::AppBackend {
         text: QString,
         search_enabled: bool,
         openwebui_mode: bool,
+        regenerate_enabled: bool,
     ) {
         let text = text.to_string();
-        if *self.busy() || text.trim().is_empty() {
+        if *self.busy() || (text.trim().is_empty() && !regenerate_enabled) {
             return;
         }
         let conversation_id = self.active_conversation_id().to_string();
@@ -1069,6 +1140,12 @@ impl qobject::AppBackend {
         let openwebui_instance_id = self.active_openwebui_instance_id().to_string();
         let selected_openwebui_model = self.selected_openwebui_model().to_string();
         let edit_source_message_id = self.edit_source_message_id().to_string();
+        let regeneration_source_message_id = self.regeneration_source_message_id().to_string();
+        if regenerate_enabled && regeneration_source_message_id.is_empty() {
+            self.as_mut()
+                .set_status(QString::from("Select an assistant response to regenerate"));
+            return;
+        }
         let use_openwebui = search_enabled || openwebui_mode;
         if conversation_id.is_empty()
             || (use_openwebui && openwebui_instance_id.is_empty())
@@ -1082,6 +1159,8 @@ impl qobject::AppBackend {
         let selected_model = self.selected_model().to_string();
         self.as_mut().set_edit_source_message_id(QString::default());
         self.as_mut().set_edit_draft(QString::default());
+        self.as_mut()
+            .set_regeneration_source_message_id(QString::default());
         let (cancel_sender, cancel_receiver) = tokio::sync::watch::channel(false);
         *ACTIVE_CANCEL
             .get_or_init(|| Mutex::new(None))
@@ -1109,7 +1188,17 @@ impl qobject::AppBackend {
                     .map_err(|error| error.to_string())?
                     .ok_or_else(|| "conversation not found".to_owned())?;
                 let active_parent = conversation.active_message_id;
-                let user_message_id = if edit_source_message_id.is_empty() {
+                let user_message_id = if regenerate_enabled {
+                    let source_id = MessageId(
+                        Uuid::parse_str(&regeneration_source_message_id)
+                            .map_err(|error| error.to_string())?,
+                    );
+                    let parent = app
+                        .regeneration_parent(&conversation, source_id)
+                        .map_err(|error| error.to_string())?;
+                    conversation.active_message_id = Some(parent);
+                    Ok(parent)
+                } else if edit_source_message_id.is_empty() {
                     app.append_message(
                         &mut conversation,
                         active_parent,
@@ -1128,7 +1217,9 @@ impl qobject::AppBackend {
                 .map_err(|error| error.to_string())?;
                 let user_lines = render_active_branch(&conversation);
                 let user_roles = active_branch_roles(&conversation);
-                let route_status = if search_enabled {
+                let route_status = if regenerate_enabled {
+                    "Regenerating response…"
+                } else if search_enabled {
                     "Preparing Open WebUI Search…"
                 } else if openwebui_mode {
                     "Requesting Open WebUI completion…"
