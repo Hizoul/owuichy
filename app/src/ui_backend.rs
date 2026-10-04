@@ -14,9 +14,12 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
+
+static ACTIVE_CANCEL: OnceLock<Mutex<Option<tokio::sync::watch::Sender<bool>>>> = OnceLock::new();
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -32,6 +35,7 @@ pub mod qobject {
         #[qml_element]
         #[qproperty(QString, status)]
         #[qproperty(bool, busy)]
+        #[qproperty(bool, can_cancel)]
         #[qproperty(QStringList, conversation_titles)]
         #[qproperty(QStringList, conversation_ids)]
         #[qproperty(QStringList, message_lines)]
@@ -118,6 +122,10 @@ pub mod qobject {
             search_enabled: bool,
             openwebui_mode: bool,
         );
+
+        #[qinvokable]
+        #[cxx_name = "cancelGeneration"]
+        fn cancel_generation(self: Pin<&mut AppBackend>);
     }
 
     impl cxx_qt::Threading for AppBackend {}
@@ -126,6 +134,7 @@ pub mod qobject {
 pub struct AppBackendRust {
     status: QString,
     busy: bool,
+    can_cancel: bool,
     conversation_titles: QStringList,
     conversation_ids: QStringList,
     message_lines: QStringList,
@@ -156,6 +165,7 @@ impl Default for AppBackendRust {
         Self {
             status: QString::from("Loading local history…"),
             busy: false,
+            can_cancel: false,
             conversation_titles: QStringList::default(),
             conversation_ids: QStringList::default(),
             message_lines: QStringList::default(),
@@ -846,6 +856,23 @@ impl qobject::AppBackend {
         });
     }
 
+    pub fn cancel_generation(mut self: Pin<&mut Self>) {
+        if !*self.can_cancel() {
+            return;
+        }
+        if let Some(sender) = ACTIVE_CANCEL
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .expect("generation cancel mutex poisoned")
+            .as_ref()
+        {
+            let _ = sender.send(true);
+        }
+        self.as_mut().set_can_cancel(false);
+        self.as_mut()
+            .set_status(QString::from("Stopping direct generation…"));
+    }
+
     pub fn send_message(
         mut self: Pin<&mut Self>,
         text: QString,
@@ -871,12 +898,19 @@ impl qobject::AppBackend {
             return;
         }
         let selected_model = self.selected_model().to_string();
+        let (cancel_sender, cancel_receiver) = tokio::sync::watch::channel(false);
+        *ACTIVE_CANCEL
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .expect("generation cancel mutex poisoned") = Some(cancel_sender);
+        self.as_mut().set_can_cancel(!use_openwebui);
         self.as_mut().set_busy(true);
         self.as_mut()
             .set_status(QString::from("Saving message and connecting…"));
         let qt_thread = self.qt_thread();
 
         thread::spawn(move || {
+            let mut cancel_receiver = cancel_receiver;
             let result = (|| {
                 let conversation_uuid =
                     Uuid::parse_str(&conversation_id).map_err(|error| error.to_string())?;
@@ -999,7 +1033,7 @@ impl qobject::AppBackend {
                     conversation = runtime
                         .block_on(app.import_openwebui_chat(instance_uuid, &remote_chat_id))
                         .map_err(|error| error.to_string())?;
-                    return Ok::<_, String>(render_active_branch(&conversation));
+                    return Ok::<_, String>((render_active_branch(&conversation), false));
                 }
 
                 let profile_uuid = profile_uuid
@@ -1035,8 +1069,14 @@ impl qobject::AppBackend {
                     .map_err(|error| error.to_string())?;
                 let mut content = String::new();
                 let mut reasoning = String::new();
+                let mut cancelled = false;
                 runtime.block_on(async {
-                    while let Some(next) = stream.next().await {
+                    loop {
+                        let Some(next) = next_or_cancel(&mut stream, &mut cancel_receiver).await
+                        else {
+                            cancelled = *cancel_receiver.borrow();
+                            break;
+                        };
                         let delta = next.map_err(|error| error.to_string())?;
                         let mut changed = false;
                         if let Some(text) = delta.content {
@@ -1071,18 +1111,27 @@ impl qobject::AppBackend {
                     Ok::<(), String>(())
                 })?;
 
-                Ok::<_, String>(render_active_branch(&conversation))
+                Ok::<_, String>((render_active_branch(&conversation), cancelled))
             })();
 
+            if let Ok(mut active) = ACTIVE_CANCEL.get_or_init(|| Mutex::new(None)).lock() {
+                *active = None;
+            }
             let smoke_test = std::env::var_os("OMARCHY_OWUI_SMOKE_TEST").is_some();
             let _ = qt_thread.queue(move |mut backend| {
                 backend.as_mut().set_busy(false);
+                backend.as_mut().set_can_cancel(false);
                 match result {
-                    Ok(lines) => {
+                    Ok((lines, cancelled)) => {
                         backend.as_mut().set_message_lines(to_qstring_list(lines));
                         backend.as_mut().set_streaming_text(QString::default());
-                        backend.as_mut().set_status(QString::from("Ready"));
-                        if smoke_test {
+                        let status = if cancelled {
+                            "Generation stopped; partial response saved"
+                        } else {
+                            "Ready"
+                        };
+                        backend.as_mut().set_status(QString::from(status));
+                        if smoke_test && !cancelled {
                             println!("DIRECT_STREAM_READY");
                         }
                     }
@@ -1350,6 +1399,28 @@ fn to_qstring_list(values: Vec<String>) -> QStringList {
         .collect()
 }
 
+async fn next_or_cancel<S>(
+    stream: &mut S,
+    cancel: &mut tokio::sync::watch::Receiver<bool>,
+) -> Option<S::Item>
+where
+    S: futures_util::Stream + Unpin,
+{
+    loop {
+        if *cancel.borrow() {
+            return None;
+        }
+        tokio::select! {
+            item = stream.next() => return item,
+            changed = cancel.changed() => {
+                if changed.is_err() {
+                    return stream.next().await;
+                }
+            }
+        }
+    }
+}
+
 fn active_branch_messages(conversation: &Conversation) -> Vec<&Message> {
     let mut branch = Vec::new();
     let mut visited = HashSet::new();
@@ -1591,5 +1662,24 @@ mod tests {
         assert!(transcript.contains("question"));
         assert!(transcript.contains("active answer"));
         assert!(!transcript.contains("inactive answer"));
+    }
+
+    #[test]
+    fn cancellation_interrupts_a_pending_direct_stream_read() {
+        use super::next_or_cancel;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let cancelled = runtime.block_on(async {
+            let (cancel, mut receiver) = tokio::sync::watch::channel(false);
+            let waiter = tokio::spawn(async move {
+                let mut pending = futures_util::stream::pending::<()>();
+                next_or_cancel(&mut pending, &mut receiver).await.is_none()
+            });
+            cancel.send(true).unwrap();
+            waiter.await.unwrap()
+        });
+        assert!(cancelled);
     }
 }

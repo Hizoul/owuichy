@@ -448,6 +448,11 @@ ApplicationWindow {
                             wrapMode: TextEdit.Wrap
                         }
                         Button {
+                            text: qsTr("Stop")
+                            visible: root.backend.busy && root.backend.can_cancel
+                            onClicked: root.backend.cancelGeneration()
+                        }
+                        Button {
                             text: qsTr("Send")
                             enabled: !root.backend.busy
                                 && root.backend.active_conversation_id.length > 0
