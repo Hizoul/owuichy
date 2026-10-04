@@ -184,7 +184,7 @@ async fn live_upload_reads_back_exact_chat_then_deletes_only_its_probe() {
     let remote_assistant_id = Uuid::new_v4();
     let session_id = Uuid::new_v4();
     let assistant_message_id = app
-        .append_openwebui_search_placeholder(
+        .append_openwebui_assistant_placeholder(
             &mut live_conversation,
             Some(search_user_id),
             instance.id,
@@ -278,7 +278,7 @@ async fn live_upload_reads_back_exact_chat_then_deletes_only_its_probe() {
         parsed_delta_count += 1;
         if let Some(text) = delta.content {
             search_answer.push_str(&text);
-            app.update_openwebui_search_content(
+            app.update_openwebui_assistant_content(
                 &mut live_conversation,
                 assistant_message_id,
                 instance.id,
@@ -287,7 +287,7 @@ async fn live_upload_reads_back_exact_chat_then_deletes_only_its_probe() {
             .unwrap();
         }
     }
-    app.complete_openwebui_search_placeholder(
+    app.complete_openwebui_assistant_placeholder(
         &mut live_conversation,
         assistant_message_id,
         instance.id,
@@ -327,6 +327,104 @@ async fn live_upload_reads_back_exact_chat_then_deletes_only_its_probe() {
         .content_blocks
         .iter()
         .any(|block| { matches!(block, ContentBlock::Source(source) if !source.url.is_empty()) }));
+
+    let mut ordinary_conversation = imported_search;
+    let ordinary_prompt = "Summarize the previous answer in one short sentence.";
+    let ordinary_parent = ordinary_conversation.active_message_id;
+    let ordinary_user_id = app
+        .append_message(
+            &mut ordinary_conversation,
+            ordinary_parent,
+            MessageRole::User,
+            vec![ContentBlock::Text(ordinary_prompt.into())],
+            None,
+            None,
+        )
+        .unwrap();
+    let ordinary_remote_assistant_id = Uuid::new_v4();
+    let ordinary_session_id = Uuid::new_v4();
+    let ordinary_assistant_id = app
+        .append_openwebui_assistant_placeholder(
+            &mut ordinary_conversation,
+            Some(ordinary_user_id),
+            instance.id,
+            ordinary_remote_assistant_id,
+        )
+        .unwrap();
+    let ordinary_messages = ordinary_conversation
+        .messages
+        .iter()
+        .filter_map(|message| {
+            let role = match message.role {
+                MessageRole::System => "system",
+                MessageRole::User => "user",
+                MessageRole::Assistant => "assistant",
+            };
+            let content = message
+                .content_blocks
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::Text(text) => Some(text.as_str()),
+                    ContentBlock::Reasoning(_) | ContentBlock::Source(_) => None,
+                })
+                .collect::<String>();
+            if role == "assistant" && content.is_empty() {
+                None
+            } else {
+                Some(serde_json::json!({"role":role,"content":content}))
+            }
+        })
+        .collect();
+    let mut ordinary_stream = app
+        .start_openwebui_chat(
+            instance.id,
+            local_id,
+            search_model,
+            ordinary_remote_assistant_id,
+            ordinary_session_id,
+            ordinary_messages,
+        )
+        .await
+        .unwrap();
+    ordinary_conversation = app.load_conversation(local_id).unwrap().unwrap();
+    let mut ordinary_answer = String::new();
+    while let Some(delta) = ordinary_stream.next().await {
+        let delta = delta.unwrap();
+        if let Some(text) = delta.content {
+            if delta.replace {
+                ordinary_answer = text;
+            } else {
+                ordinary_answer.push_str(&text);
+            }
+            app.update_openwebui_assistant_content(
+                &mut ordinary_conversation,
+                ordinary_assistant_id,
+                instance.id,
+                ordinary_answer.clone(),
+            )
+            .unwrap();
+        }
+    }
+    assert!(!ordinary_answer.trim().is_empty());
+    app.complete_openwebui_assistant_placeholder(
+        &mut ordinary_conversation,
+        ordinary_assistant_id,
+        instance.id,
+    )
+    .unwrap();
+    let ordinary_imported = app
+        .import_openwebui_chat(instance.id, &remote_chat_id)
+        .await
+        .unwrap();
+    let ordinary_assistant = ordinary_imported
+        .messages
+        .iter()
+        .find(|message| message.id == ordinary_assistant_id)
+        .unwrap();
+    assert!(ordinary_assistant
+        .content_blocks
+        .iter()
+        .any(|block| { matches!(block, ContentBlock::Text(text) if !text.trim().is_empty()) }));
 
     client.delete_chat(&remote_chat_id).await.unwrap();
     let verify_deleted = OpenWebUiClient::new(

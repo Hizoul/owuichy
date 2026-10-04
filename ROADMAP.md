@@ -7,7 +7,8 @@ Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without a
 - **Milestone 1 — Direct Client: VERIFIED COMPLETE (2026-10-03).** The Rust workspace builds a native Qt/QML app with disk-backed SQLite history, Linux Secret Service credentials, OpenAI-compatible model discovery, and direct streaming chat. The headless QML smoke exercises conversation creation, profile persistence, model discovery, and a mock streamed turn end-to-end.
 - **Milestone 2 — Hybrid Synchronization: VERIFIED COMPLETE (2026-10-04).** Production auth/capability discovery, live import/upload/readback, scoped ID mappings, durable retry/reconnect worker, explicit privacy policy (including session-only Temporary), bidirectional foundations, and conflict detection/recovery are implemented and verified.
 - **Milestone 3 — Web Search Routing: VERIFIED COMPLETE (2026-10-04).** Native per-turn Search toggle, capability/privacy gates, task-ack streaming via chat-record polling, source normalization/rendering and ordinary-turn direct routing are implemented and live-tested.
-- **Milestone 4 — Open WebUI Mode: IN PROGRESS (2026-10-04).** Extend delegated routing from the Search-only capability turn to ordinary Open WebUI inference while keeping the same local conversation and UI model.
+- **Milestone 4 — Open WebUI Mode: VERIFIED COMPLETE (2026-10-04).** The native route selector and instance model selector route ordinary turns through the shared task stream with Search disabled; Direct remains independently selectable.
+- **Milestone 5 — Production Chat: IN PROGRESS (2026-10-04).** Harden Markdown/code rendering, reasoning/citations, attachments, editing/regeneration, branching, cancellation, model switching, errors, and reconnect behavior.
 
 ## Milestones
 | Milestone | Status | Exit evidence |
@@ -16,8 +17,8 @@ Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without a
 | 1 — Direct Client | Verified (2026-10-03) | `cargo build --workspace --release`; unit/integration tests; clippy; CXX-Qt/QML smoke with local history, keyring-backed config, discovery, and streamed response |
 | 2 — Hybrid Synchronization | Verified complete (2026-10-04) | Live import/upload exact readback; durable queue/retry; Temporary session semantics; conflict UI/recovery; full native and Rust verification |
 | 3 — Web Search Routing | Verified complete (2026-10-04) | Live Open WebUI Search with >1 incremental delta, normalized source readback, synced assistant ID, QML one-shot toggle and direct default restoration |
-| 4 — Open WebUI Mode | In progress (2026-10-04) | Complete Open WebUI inference routing |
-| 5 — Production Chat | Not started | Production chat features and recovery |
+| 4 — Open WebUI Mode | Verified complete (2026-10-04) | Native Direct/Open WebUI mode and Open WebUI model selector; ordinary Search-off streaming on the same canonical synced conversation; live dual-mode disposable-chat test |
+| 5 — Production Chat | In progress (2026-10-04) | Markdown/code, reasoning/citations, attachments, edit/regenerate/branch, cancellation, model switching, errors, reconnect |
 | 6 — Conduit/Open WebUI Parity | Not started | Evaluated parity work, no blind feature copying |
 | 7 — Omarchy | Not started | Thin shell integration and IPC |
 | 8 — Hardening | Not started | Security, performance, offline, packaging, crash recovery |
@@ -32,9 +33,9 @@ Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without a
 - The user refreshed the official UI after the final mixed-route writes and confirmed the latest direct reply (`7 + 8 equals 15`) rendered in the same target chat; this closes Step 14. No browser-driver interaction was used.
 
 ## Immediate next work
-1. Add an explicit Direct/Open WebUI inference-mode choice distinct from Hybrid sync policy.
-2. Route ordinary Open WebUI turns through the same mapped-chat, task-stream, canonical-message path without enabling Web Search.
-3. Verify Open WebUI mode and Direct mode share conversation history and that Hybrid Search remains one-turn-only.
+1. Improve assistant transcript rendering with safe Markdown/code formatting and keep normalized source cards distinct.
+2. Add robust reasoning/cancellation/edit/regeneration behaviors without violating branch identity or sync fencing.
+3. Continue through attachments, model switching, error presentation, and reconnect behavior in runnable vertical slices.
 
 ## Checkpoint/verification log
 - Research baseline commits: `edcdc9c`, `5ede787`, `709e797`, `c131f36`, `9c043bb`.
@@ -47,4 +48,5 @@ Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without a
 - M2 policy/UI checkpoint: `274e02e`. Conversations default to Local Only; only Synced conversations bound to an instance can be atomically queued. Qt loads saved instances at startup, runs one polling worker per instance, and presents queue state asynchronously without gating direct inference. App-core currently rejects Temporary until session-only persistence exists. Full workspace tests, Clippy, release build, native QML smoke, four keyring-backed sync integration tests, one delayed-readback race test, and policy tests passed. Live-instance readback and conflict-resolution controls remain pending.
 - M2 completion (2026-10-04): app-core stores Temporary conversations only in process memory and removes their SQLite/outbox rows transactionally; QML warns before switching and explains existing remote copies remain. Conflict recovery offers an explicit “Upload as new remote copy” action that preserves local history and the existing remote chat. A live test imported the configured read-only target chat and verified per-instance mappings; it also uploaded a disposable new conversation, read back exact title/active tip/message IDs, and deleted only that probe. `cargo fmt`, workspace tests, Clippy (`-D warnings`), release build, native QML smoke, keyring-backed sync/retry/conflict/race tests, Temporary tests, and the live test passed. Qt/GCC header and Gold linker warnings are host/toolchain warnings.
 - M3 completion (2026-10-04): Search is a one-turn QML toggle gated on Synced policy, selected instance, and discovered Web Search capability. The app uploads and verifies a mapped assistant placeholder (`done:false`) before dispatch, consumes either SSE or Open WebUI’s task-ack response by polling `/api/tasks/chat/{chat_id}` plus chat-record deltas, then imports the finalized assistant and normalizes direct `sources[]` or completed correlated `search_web` outputs into local `Source` blocks. Source text renders separately as plain text. The live disposable-chat test used `nemotron-3-nano:30b`, observed multiple deltas, exact source-bearing readback, and sent DELETE for only the probe; its post-delete GET status remains ambiguous (401/404). Full formatting/tests/Clippy/release/native smoke and M2 targeted sync/race/policy tests passed.
+- M4 completion (2026-10-04): Native UI exposes Direct/Open WebUI inference mode and an Open WebUI model selector separate from Direct provider models and sync policy. Open WebUI ordinary turns use the same active-branch serialization, mapped placeholder, outbox/readback preflight, task/SSE stream, and final import as Search, but send `features.web_search=false`. Open WebUI inference is disabled for Local Only/Temporary conversations. A mock dual-turn test and the live disposable-chat test completed Search then an ordinary Open WebUI turn on the same canonical conversation; workspace tests, Clippy, release build, native QML smoke, and targeted sync/privacy tests passed.
 - Known limitation: reasoning blocks still return an explicit export error; conflict detection currently covers remote message disappearance, ambiguous message identity, malformed trees, and 409/412 status only.

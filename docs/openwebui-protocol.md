@@ -1,6 +1,6 @@
 # Open WebUI protocol research notes
 
-**Status:** Milestones 0–3 paths were live-tested against Open WebUI `0.11.4` on 2026-10-04. These observations are deployment-specific, not a cross-version compatibility promise. Sources include Open WebUI's [server-side tool-calling flow](https://docs.openwebui.com/reference/server-side-tool-calling/).
+**Status:** Milestones 0–4 paths were live-tested against Open WebUI `0.11.4` on 2026-10-04. These observations are deployment-specific, not a cross-version compatibility promise. Sources include Open WebUI's [server-side tool-calling flow](https://docs.openwebui.com/reference/server-side-tool-calling/).
 
 ## Milestone 1 boundary
 The direct-only native app uses the separate OpenAI-compatible provider crate and does not require or call Open WebUI. No Open WebUI protocol behavior changed in Milestone 1. After the final mixed-route writes, the user refreshed the same official chat and confirmed the latest direct reply rendered; source-card appearance was not separately reported.
@@ -60,5 +60,8 @@ The ignored integration test `crates/app-core/tests/openwebui_live_sync.rs` was 
 ## M3 live verification (2026-10-04)
 The ignored `openwebui_live_sync` integration test ran with the configured account and a disposable chat. It selected the verified `nemotron-3-nano:30b` model, uploaded/read back the mapped assistant placeholder, observed multiple incremental Search updates, imported at least one normalized source, and attempted DELETE only on that probe. The post-delete GET returned 401/404; DELETE was accepted, but that status alone is ambiguous, so absence is not claimed as independently confirmed. The existing target chat was imported read-only and not modified.
 
+## M4 ordinary Open WebUI inference
+The same live test continued on the same disposable chat with a second ordinary turn. The native/core path selected the Open WebUI model, updated/read back the mapped assistant placeholder, sent the common streaming request with `features.web_search=false`, consumed the response, and imported it into the same canonical conversation. Mock assertions verify the false feature flag; Direct provider selection remains independent.
+
 ## Remaining protocol work
-Milestones 0–3 are verified. Milestone 4 will route ordinary Open WebUI inference turns through the same mapped-chat/task-stream path without enabling Search. Socket events remain unused; auth/version compatibility and chat edits/deletes/folders/pins remain version-sensitive; REST readback remains the sync correctness mechanism.
+Milestones 0–4 are verified. Milestone 5 will harden production chat behavior. Socket events remain unused; auth/version compatibility and chat edits/deletes/folders/pins remain version-sensitive; REST readback remains the sync correctness mechanism.

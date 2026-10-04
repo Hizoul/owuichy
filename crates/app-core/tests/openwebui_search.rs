@@ -30,7 +30,7 @@ fn start_search_server() -> (String, JoinHandle<Vec<String>>) {
     let worker = thread::spawn(move || {
         let mut requests = Vec::new();
         let mut uploaded_chat = Value::Null;
-        for index in 0..7 {
+        for index in 0..12 {
             let (mut stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(3)))
@@ -91,6 +91,33 @@ fn start_search_server() -> (String, JoinHandle<Vec<String>>) {
                         "text/event-stream",
                         concat!(
                             "data: {\"choices\":[{\"delta\":{\"content\":\"Search result answer\"}}]}\n\n",
+                            "data: [DONE]\n\n"
+                        )
+                        .to_owned(),
+                    )
+                }
+                7 => {
+                    let sent: Value =
+                        serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+                    uploaded_chat = sent["chat"].clone();
+                    ("application/json", r#"{"updated":true}"#.to_owned())
+                }
+                8 | 9 => (
+                    "application/json",
+                    json!({"id":"remote-search-chat","chat":uploaded_chat}).to_string(),
+                ),
+                10 => {
+                    let completion: Value =
+                        serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+                    assert_eq!(completion["features"]["web_search"], false);
+                    let assistant_id = completion["id"].as_str().unwrap();
+                    uploaded_chat["history"]["messages"][assistant_id]["content"] =
+                        json!("Open WebUI ordinary answer");
+                    uploaded_chat["history"]["messages"][assistant_id]["done"] = json!(true);
+                    (
+                        "text/event-stream",
+                        concat!(
+                            "data: {\"choices\":[{\"delta\":{\"content\":\"Open WebUI ordinary answer\"}}]}\n\n",
                             "data: [DONE]\n\n"
                         )
                         .to_owned(),
@@ -185,7 +212,7 @@ async fn synced_turn_uploads_before_streaming_search_through_openwebui() {
 
     let remote_assistant_id = Uuid::new_v4();
     let assistant_id = app
-        .append_openwebui_search_placeholder(
+        .append_openwebui_assistant_placeholder(
             &mut conversation,
             Some(user_id),
             instance.id,
@@ -207,7 +234,7 @@ async fn synced_turn_uploads_before_streaming_search_through_openwebui() {
     let mut answer = String::new();
     while let Some(delta) = stream.next().await {
         answer.push_str(delta.unwrap().content.as_deref().unwrap_or_default());
-        app.update_openwebui_search_content(
+        app.update_openwebui_assistant_content(
             &mut conversation,
             assistant_id,
             instance.id,
@@ -217,7 +244,7 @@ async fn synced_turn_uploads_before_streaming_search_through_openwebui() {
     }
     assert_eq!(answer, "Search result answer");
     assert_eq!(conversation.active_message_id, Some(assistant_id));
-    app.complete_openwebui_search_placeholder(&mut conversation, assistant_id, instance.id)
+    app.complete_openwebui_assistant_placeholder(&mut conversation, assistant_id, instance.id)
         .unwrap();
 
     let saved = app.load_conversation(conversation.id).unwrap().unwrap();
@@ -263,6 +290,75 @@ async fn synced_turn_uploads_before_streaming_search_through_openwebui() {
         omarchy_owui_storage::SyncQueueState::Completed
     );
 
+    let mut ordinary_conversation = imported;
+    let ordinary_text = "Explain the search result without searching again";
+    let ordinary_parent = ordinary_conversation.active_message_id;
+    let ordinary_user_id = app
+        .append_message(
+            &mut ordinary_conversation,
+            ordinary_parent,
+            conversation_model::MessageRole::User,
+            vec![conversation_model::ContentBlock::Text(ordinary_text.into())],
+            None,
+            None,
+        )
+        .unwrap();
+    let ordinary_remote_id = Uuid::new_v4();
+    let ordinary_assistant_id = app
+        .append_openwebui_assistant_placeholder(
+            &mut ordinary_conversation,
+            Some(ordinary_user_id),
+            instance.id,
+            ordinary_remote_id,
+        )
+        .unwrap();
+    let mut ordinary_stream = app
+        .start_openwebui_chat(
+            instance.id,
+            ordinary_conversation.id,
+            "search-model",
+            ordinary_remote_id,
+            Uuid::new_v4(),
+            vec![json!({"role":"user","content":ordinary_text})],
+        )
+        .await
+        .unwrap();
+    ordinary_conversation = app
+        .load_conversation(ordinary_conversation.id)
+        .unwrap()
+        .unwrap();
+    let mut ordinary_answer = String::new();
+    while let Some(delta) = ordinary_stream.next().await {
+        ordinary_answer.push_str(delta.unwrap().content.as_deref().unwrap_or_default());
+        app.update_openwebui_assistant_content(
+            &mut ordinary_conversation,
+            ordinary_assistant_id,
+            instance.id,
+            ordinary_answer.clone(),
+        )
+        .unwrap();
+    }
+    app.complete_openwebui_assistant_placeholder(
+        &mut ordinary_conversation,
+        ordinary_assistant_id,
+        instance.id,
+    )
+    .unwrap();
+    let ordinary_imported = app
+        .import_openwebui_chat(instance.id, "remote-search-chat")
+        .await
+        .unwrap();
+    let ordinary_assistant = ordinary_imported
+        .messages
+        .iter()
+        .find(|message| message.id == ordinary_assistant_id)
+        .unwrap();
+    assert_eq!(ordinary_answer, "Open WebUI ordinary answer");
+    assert_eq!(
+        ordinary_assistant.content_blocks,
+        vec![conversation_model::ContentBlock::Text(ordinary_answer)]
+    );
+
     let requests = server.join().unwrap();
     assert!(requests[2].starts_with("POST /api/v1/chats/new "));
     assert!(requests[3].starts_with("GET /api/v1/chats/remote-search-chat "));
@@ -273,4 +369,11 @@ async fn synced_turn_uploads_before_streaming_search_through_openwebui() {
     assert_eq!(completion["chat_id"], "remote-search-chat");
     assert_eq!(completion["model"], "search-model");
     assert_eq!(completion["messages"][0]["content"], "find recent news");
+    assert!(requests[7].starts_with("POST /api/v1/chats/remote-search-chat "));
+    let ordinary_completion: Value =
+        serde_json::from_str(requests[10].split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert!(requests[10].starts_with("POST /api/chat/completions "));
+    assert_eq!(ordinary_completion["features"]["web_search"], false);
+    assert_eq!(ordinary_completion["chat_id"], "remote-search-chat");
+    assert_eq!(ordinary_completion["model"], "search-model");
 }

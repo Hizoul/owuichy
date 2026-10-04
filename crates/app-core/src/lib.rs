@@ -73,11 +73,11 @@ pub enum AppCoreError {
     #[error("the selected Open WebUI instance does not advertise Web Search")]
     WebSearchUnavailable,
     #[error("the conversation has no synchronized Open WebUI chat mapping")]
-    WebSearchChatNotSynchronized,
-    #[error("the conversation did not reach a synchronized state before the Search request")]
-    WebSearchSyncNotReady,
-    #[error("the local Search assistant message was not found or has no remote identity")]
-    WebSearchAssistantNotFound,
+    OpenWebUiChatNotSynchronized,
+    #[error("the conversation did not reach a synchronized state before the Open WebUI request")]
+    OpenWebUiSyncNotReady,
+    #[error("the local Open WebUI assistant message was not found or has no remote identity")]
+    OpenWebUiAssistantNotFound,
     #[error("sync queue entry {0} was not found")]
     SyncQueueItemNotFound(Uuid),
     #[error("sync queue conversation id is invalid: {0}")]
@@ -94,6 +94,16 @@ pub enum AppCoreError {
 pub struct AppCore {
     repository: SqliteRepository,
     secret_store: KeyringSecretStore,
+}
+
+struct OpenWebUiTurnRequest {
+    instance_id: Uuid,
+    conversation_id: ConversationId,
+    selected_model: String,
+    assistant_id: Uuid,
+    session_id: Uuid,
+    messages: Vec<Value>,
+    web_search_enabled: bool,
 }
 
 impl AppCore {
@@ -690,6 +700,52 @@ impl AppCore {
         session_id: Uuid,
         messages: Vec<Value>,
     ) -> Result<OpenWebUiCompletionStream, AppCoreError> {
+        self.start_openwebui_completion(OpenWebUiTurnRequest {
+            instance_id,
+            conversation_id,
+            selected_model: selected_model.to_owned(),
+            assistant_id,
+            session_id,
+            messages,
+            web_search_enabled: true,
+        })
+        .await
+    }
+
+    pub async fn start_openwebui_chat(
+        &mut self,
+        instance_id: Uuid,
+        conversation_id: ConversationId,
+        selected_model: &str,
+        assistant_id: Uuid,
+        session_id: Uuid,
+        messages: Vec<Value>,
+    ) -> Result<OpenWebUiCompletionStream, AppCoreError> {
+        self.start_openwebui_completion(OpenWebUiTurnRequest {
+            instance_id,
+            conversation_id,
+            selected_model: selected_model.to_owned(),
+            assistant_id,
+            session_id,
+            messages,
+            web_search_enabled: false,
+        })
+        .await
+    }
+
+    async fn start_openwebui_completion(
+        &mut self,
+        turn: OpenWebUiTurnRequest,
+    ) -> Result<OpenWebUiCompletionStream, AppCoreError> {
+        let OpenWebUiTurnRequest {
+            instance_id,
+            conversation_id,
+            selected_model,
+            assistant_id,
+            session_id,
+            messages,
+            web_search_enabled,
+        } = turn;
         let instance_key = instance_id.to_string();
         let conversation = self
             .load_conversation(conversation_id)?
@@ -704,13 +760,13 @@ impl AppCore {
             message.role == MessageRole::Assistant
                 && message.remote_mappings.get(&instance_key) == Some(&assistant_remote_id)
         }) {
-            return Err(AppCoreError::WebSearchAssistantNotFound);
+            return Err(AppCoreError::OpenWebUiAssistantNotFound);
         }
         let instance = self
             .repository
             .load_openwebui_instance(instance_id)?
             .ok_or(AppCoreError::OpenWebUiInstanceNotFound(instance_id))?;
-        if instance.web_search != Some(true) {
+        if web_search_enabled && instance.web_search != Some(true) {
             return Err(AppCoreError::WebSearchUnavailable);
         }
 
@@ -718,12 +774,12 @@ impl AppCore {
         loop {
             let state = self
                 .openwebui_sync_status(instance_id, conversation_id)?
-                .ok_or(AppCoreError::WebSearchSyncNotReady)?
+                .ok_or(AppCoreError::OpenWebUiSyncNotReady)?
                 .state;
             match state {
                 SyncQueueState::Completed => break,
                 SyncQueueState::Conflict | SyncQueueState::Error => {
-                    return Err(AppCoreError::WebSearchSyncNotReady);
+                    return Err(AppCoreError::OpenWebUiSyncNotReady);
                 }
                 SyncQueueState::Pending => {
                     if self
@@ -739,7 +795,7 @@ impl AppCore {
                 }
             }
             if Instant::now() >= deadline {
-                return Err(AppCoreError::WebSearchSyncNotReady);
+                return Err(AppCoreError::OpenWebUiSyncNotReady);
             }
         }
 
@@ -749,7 +805,7 @@ impl AppCore {
         let chat_id = conversation
             .remote_mappings
             .get(&instance_key)
-            .ok_or(AppCoreError::WebSearchChatNotSynchronized)?
+            .ok_or(AppCoreError::OpenWebUiChatNotSynchronized)?
             .clone();
         let assistant_id = assistant_id.to_string();
         let client = self.openwebui_client_for_instance(&instance)?;
@@ -772,12 +828,12 @@ impl AppCore {
                 .and_then(Value::as_bool)
                 != Some(false)
         {
-            return Err(AppCoreError::WebSearchAssistantNotFound);
+            return Err(AppCoreError::OpenWebUiAssistantNotFound);
         }
         let model = if instance
             .model_ids
             .iter()
-            .any(|model| model == selected_model)
+            .any(|model| model == &selected_model)
         {
             selected_model.to_owned()
         } else {
@@ -788,17 +844,27 @@ impl AppCore {
                 .ok_or(AppCoreError::WebSearchUnavailable)?
         };
         let session_id = session_id.to_string();
-        let request = OpenWebUiCompletionRequest::web_search(
-            &model,
-            &chat_id,
-            &assistant_id,
-            &session_id,
-            &messages,
-        );
-        Ok(client.stream_web_search_completion(request).await?)
+        let request = if web_search_enabled {
+            OpenWebUiCompletionRequest::web_search(
+                &model,
+                &chat_id,
+                &assistant_id,
+                &session_id,
+                &messages,
+            )
+        } else {
+            OpenWebUiCompletionRequest::chat(
+                &model,
+                &chat_id,
+                &assistant_id,
+                &session_id,
+                &messages,
+            )
+        };
+        Ok(client.stream_chat_completion(request).await?)
     }
 
-    pub fn append_openwebui_search_placeholder(
+    pub fn append_openwebui_assistant_placeholder(
         &mut self,
         conversation: &mut Conversation,
         parent_id: Option<MessageId>,
@@ -822,7 +888,7 @@ impl AppCore {
             .messages
             .iter_mut()
             .find(|message| message.id == message_id)
-            .ok_or(AppCoreError::WebSearchAssistantNotFound)?;
+            .ok_or(AppCoreError::OpenWebUiAssistantNotFound)?;
         message
             .remote_mappings
             .insert(instance_key, remote_message_id.to_string());
@@ -833,7 +899,7 @@ impl AppCore {
         Ok(message_id)
     }
 
-    pub fn update_openwebui_search_content(
+    pub fn update_openwebui_assistant_content(
         &mut self,
         conversation: &mut Conversation,
         message_id: MessageId,
@@ -850,9 +916,9 @@ impl AppCore {
             .messages
             .iter_mut()
             .find(|message| message.id == message_id)
-            .ok_or(AppCoreError::WebSearchAssistantNotFound)?;
+            .ok_or(AppCoreError::OpenWebUiAssistantNotFound)?;
         if !message.remote_mappings.contains_key(&instance_key) {
-            return Err(AppCoreError::WebSearchAssistantNotFound);
+            return Err(AppCoreError::OpenWebUiAssistantNotFound);
         }
         message.content_blocks = vec![ContentBlock::Text(content)];
         message.timestamp_ms = now_ms();
@@ -861,7 +927,7 @@ impl AppCore {
         Ok(())
     }
 
-    pub fn complete_openwebui_search_placeholder(
+    pub fn complete_openwebui_assistant_placeholder(
         &mut self,
         conversation: &mut Conversation,
         message_id: MessageId,
@@ -877,9 +943,9 @@ impl AppCore {
             .messages
             .iter_mut()
             .find(|message| message.id == message_id)
-            .ok_or(AppCoreError::WebSearchAssistantNotFound)?;
+            .ok_or(AppCoreError::OpenWebUiAssistantNotFound)?;
         if !message.remote_mappings.contains_key(&instance_key) {
-            return Err(AppCoreError::WebSearchAssistantNotFound);
+            return Err(AppCoreError::OpenWebUiAssistantNotFound);
         }
         message.metadata.remove("openwebui.incomplete");
         self.repository.save_conversation(conversation)?;

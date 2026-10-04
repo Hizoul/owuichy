@@ -148,6 +148,24 @@ pub struct OpenWebUiCompletionRequest<'a> {
 }
 
 impl<'a> OpenWebUiCompletionRequest<'a> {
+    pub fn chat(
+        model: &'a str,
+        chat_id: &'a str,
+        assistant_id: &'a str,
+        session_id: &'a str,
+        messages: &'a [Value],
+    ) -> Self {
+        Self {
+            model,
+            messages,
+            stream: true,
+            chat_id,
+            id: assistant_id,
+            session_id,
+            features: WebSearchFeature { web_search: false },
+        }
+    }
+
     pub fn web_search(
         model: &'a str,
         chat_id: &'a str,
@@ -242,6 +260,13 @@ impl OpenWebUiClient {
     }
 
     pub async fn stream_web_search_completion(
+        &self,
+        request: OpenWebUiCompletionRequest<'_>,
+    ) -> Result<OpenWebUiCompletionStream, OpenWebUiError> {
+        self.stream_chat_completion(request).await
+    }
+
+    pub async fn stream_chat_completion(
         &self,
         request: OpenWebUiCompletionRequest<'_>,
     ) -> Result<OpenWebUiCompletionStream, OpenWebUiError> {

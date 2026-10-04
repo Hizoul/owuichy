@@ -23,6 +23,25 @@ fn web_search_completion_request_carries_required_openwebui_fields() {
 }
 
 #[test]
+fn ordinary_completion_request_uses_the_same_stream_contract_without_search() {
+    let messages = vec![json!({"role":"user", "content":"Explain this code"})];
+    let request = OpenWebUiCompletionRequest::chat(
+        "model-a",
+        "chat-1",
+        "assistant-2",
+        "session-2",
+        &messages,
+    );
+    let wire = serde_json::to_value(request).unwrap();
+
+    assert_eq!(wire["stream"], true);
+    assert_eq!(wire["chat_id"], "chat-1");
+    assert_eq!(wire["id"], "assistant-2");
+    assert_eq!(wire["session_id"], "session-2");
+    assert_eq!(wire["features"]["web_search"], false);
+}
+
+#[test]
 fn parses_non_streaming_chat_completion_and_rejects_missing_assistant_content() {
     let response = json!({"choices":[{"message":{"role":"assistant", "content":"OK"}}]});
     assert_eq!(parse_chat_completion(&response).unwrap(), "OK");

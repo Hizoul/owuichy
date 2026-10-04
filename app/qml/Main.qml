@@ -75,7 +75,7 @@ ApplicationWindow {
         }
         if (!root.smokeMessageRequested) {
             root.smokeMessageRequested = true
-            root.backend.sendMessage("Reply with exactly Smoke response.", false)
+            root.backend.sendMessage("Reply with exactly Smoke response.", false, false)
             return
         }
         if (!root.backend.busy
@@ -389,6 +389,27 @@ ApplicationWindow {
 
                     RowLayout {
                         Layout.fillWidth: true
+                        ComboBox {
+                            id: inferenceRouteSelector
+                            Layout.preferredWidth: 150
+                            model: ["Direct", "Open WebUI"]
+                            currentIndex: root.backend.inference_route === "Open WebUI" ? 1 : 0
+                            enabled: !root.backend.busy
+                            onActivated: {
+                                root.backend.inference_route = currentText
+                                searchToggle.checked = false
+                            }
+                        }
+                        ComboBox {
+                            id: openWebUiModelSelector
+                            Layout.preferredWidth: 210
+                            visible: root.backend.inference_route === "Open WebUI"
+                            enabled: !root.backend.busy && root.backend.openwebui_model_names.length > 0
+                            model: root.backend.openwebui_model_names
+                            currentIndex: root.backend.openwebui_model_names.indexOf(
+                                root.backend.selected_openwebui_model)
+                            onActivated: root.backend.selected_openwebui_model = currentText
+                        }
                         CheckBox {
                             id: searchToggle
                             text: qsTr("Search")
@@ -401,10 +422,15 @@ ApplicationWindow {
                         }
                         Label {
                             Layout.fillWidth: true
-                            text: qsTr("Search requires Synced policy and Open WebUI Web Search support.")
+                            text: inferenceRouteSelector.currentText === "Open WebUI"
+                                ? qsTr("Open WebUI inference requires a Synced conversation and selected model.")
+                                : qsTr("Search requires Synced policy and Open WebUI Web Search support.")
                             color: "#8b93a3"
                             visible: root.backend.active_conversation_id.length > 0
-                                && !searchToggle.enabled
+                                && (inferenceRouteSelector.currentText === "Open WebUI"
+                                    ? root.backend.sync_policy !== "Synced"
+                                        || root.backend.selected_openwebui_model.length === 0
+                                    : !searchToggle.enabled)
                         }
                     }
                     RowLayout {
@@ -423,9 +449,17 @@ ApplicationWindow {
                                 && (searchToggle.checked
                                     ? root.backend.sync_policy === "Synced"
                                         && root.backend.web_search_available
-                                    : root.backend.active_profile_id.length > 0)
+                                        && root.backend.active_openwebui_instance_id.length > 0
+                                    : inferenceRouteSelector.currentText === "Open WebUI"
+                                        ? root.backend.sync_policy === "Synced"
+                                            && root.backend.active_openwebui_instance_id.length > 0
+                                            && root.backend.selected_openwebui_model.length > 0
+                                        : root.backend.active_profile_id.length > 0)
                             onClicked: {
-                                root.backend.sendMessage(composer.text, searchToggle.checked)
+                                root.backend.sendMessage(
+                                    composer.text,
+                                    searchToggle.checked,
+                                    inferenceRouteSelector.currentText === "Open WebUI")
                                 searchToggle.checked = false
                                 composer.clear()
                             }

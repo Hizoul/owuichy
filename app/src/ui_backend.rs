@@ -47,6 +47,9 @@ pub mod qobject {
         #[qproperty(QStringList, openwebui_instance_ids)]
         #[qproperty(QStringList, openwebui_instance_urls)]
         #[qproperty(QString, active_openwebui_instance_id)]
+        #[qproperty(QStringList, openwebui_model_names)]
+        #[qproperty(QString, selected_openwebui_model)]
+        #[qproperty(QString, inference_route)]
         #[qproperty(QString, sync_policy)]
         #[qproperty(QString, sync_status)]
         #[qproperty(bool, web_search_available)]
@@ -108,7 +111,12 @@ pub mod qobject {
 
         #[qinvokable]
         #[cxx_name = "sendMessage"]
-        fn send_message(self: Pin<&mut AppBackend>, text: QString, search_enabled: bool);
+        fn send_message(
+            self: Pin<&mut AppBackend>,
+            text: QString,
+            search_enabled: bool,
+            openwebui_mode: bool,
+        );
     }
 
     impl cxx_qt::Threading for AppBackend {}
@@ -133,6 +141,9 @@ pub struct AppBackendRust {
     openwebui_instance_ids: QStringList,
     openwebui_instance_urls: QStringList,
     active_openwebui_instance_id: QString,
+    openwebui_model_names: QStringList,
+    selected_openwebui_model: QString,
+    inference_route: QString,
     sync_policy: QString,
     sync_status: QString,
     web_search_available: bool,
@@ -160,6 +171,9 @@ impl Default for AppBackendRust {
             openwebui_instance_ids: QStringList::default(),
             openwebui_instance_urls: QStringList::default(),
             active_openwebui_instance_id: QString::default(),
+            openwebui_model_names: QStringList::default(),
+            selected_openwebui_model: QString::default(),
+            inference_route: QString::from("Direct"),
             sync_policy: QString::from("Local Only"),
             sync_status: QString::from("Local Only"),
             web_search_available: false,
@@ -338,19 +352,36 @@ impl qobject::AppBackend {
                         .iter()
                         .map(|instance| instance.id)
                         .collect::<Vec<_>>();
-                    let (selected_id, selected_name, selected_url, search_available) = instances
+                    let (
+                        selected_id,
+                        selected_name,
+                        selected_url,
+                        search_available,
+                        openwebui_model_names,
+                        selected_openwebui_model,
+                    ) = instances
                         .first()
                         .map(|instance| {
+                            let model_names = instance.model_ids.clone();
+                            let selected_model = model_names.first().cloned().unwrap_or_default();
                             (
                                 instance.id.to_string(),
                                 instance.name.clone(),
                                 instance.base_url.clone(),
                                 instance.web_search == Some(true),
+                                model_names,
+                                selected_model,
                             )
                         })
                         .unwrap_or_default();
                     let _ = qt_thread.queue(move |mut backend| {
                         backend.as_mut().set_web_search_available(search_available);
+                        backend
+                            .as_mut()
+                            .set_openwebui_model_names(to_qstring_list(openwebui_model_names));
+                        backend.as_mut().set_selected_openwebui_model(QString::from(
+                            selected_openwebui_model.as_str(),
+                        ));
                         backend
                             .as_mut()
                             .set_openwebui_instance_names(to_qstring_list(names));
@@ -400,9 +431,10 @@ impl qobject::AppBackend {
 
     pub fn refresh_openwebui_capabilities(self: Pin<&mut Self>, instance_id: QString) {
         let instance_id = instance_id.to_string();
+        let previous_model = self.selected_openwebui_model().to_string();
         let qt_thread = self.qt_thread();
         thread::spawn(move || {
-            let search_available = Uuid::parse_str(&instance_id)
+            let (search_available, model_names) = Uuid::parse_str(&instance_id)
                 .ok()
                 .and_then(|id| {
                     let app = AppCore::open(database_file().ok()?).ok()?;
@@ -410,11 +442,22 @@ impl qobject::AppBackend {
                         .ok()?
                         .into_iter()
                         .find(|instance| instance.id == id)
-                        .map(|instance| instance.web_search == Some(true))
+                        .map(|instance| (instance.web_search == Some(true), instance.model_ids))
                 })
-                .unwrap_or(false);
+                .unwrap_or_default();
+            let selected_model = if model_names.contains(&previous_model) {
+                previous_model
+            } else {
+                model_names.first().cloned().unwrap_or_default()
+            };
             let _ = qt_thread.queue(move |mut backend| {
                 backend.as_mut().set_web_search_available(search_available);
+                backend
+                    .as_mut()
+                    .set_openwebui_model_names(to_qstring_list(model_names));
+                backend
+                    .as_mut()
+                    .set_selected_openwebui_model(QString::from(selected_model.as_str()));
             });
         });
     }
@@ -806,7 +849,12 @@ impl qobject::AppBackend {
         });
     }
 
-    pub fn send_message(mut self: Pin<&mut Self>, text: QString, search_enabled: bool) {
+    pub fn send_message(
+        mut self: Pin<&mut Self>,
+        text: QString,
+        search_enabled: bool,
+        openwebui_mode: bool,
+    ) {
         let text = text.to_string();
         if *self.busy() || text.trim().is_empty() {
             return;
@@ -814,9 +862,11 @@ impl qobject::AppBackend {
         let conversation_id = self.active_conversation_id().to_string();
         let profile_id = self.active_profile_id().to_string();
         let openwebui_instance_id = self.active_openwebui_instance_id().to_string();
+        let selected_openwebui_model = self.selected_openwebui_model().to_string();
+        let use_openwebui = search_enabled || openwebui_mode;
         if conversation_id.is_empty()
-            || (search_enabled && openwebui_instance_id.is_empty())
-            || (!search_enabled && profile_id.is_empty())
+            || (use_openwebui && openwebui_instance_id.is_empty())
+            || (!use_openwebui && profile_id.is_empty())
         {
             self.as_mut().set_status(QString::from(
                 "Select a conversation and the required inference route",
@@ -833,7 +883,7 @@ impl qobject::AppBackend {
             let result = (|| {
                 let conversation_uuid =
                     Uuid::parse_str(&conversation_id).map_err(|error| error.to_string())?;
-                let profile_uuid = if search_enabled {
+                let profile_uuid = if use_openwebui {
                     None
                 } else {
                     Some(Uuid::parse_str(&profile_id).map_err(|error| error.to_string())?)
@@ -861,6 +911,8 @@ impl qobject::AppBackend {
                     .collect::<Vec<_>>();
                 let route_status = if search_enabled {
                     "Preparing Open WebUI Search…"
+                } else if openwebui_mode {
+                    "Requesting Open WebUI completion…"
                 } else {
                     "Requesting direct completion…"
                 };
@@ -871,7 +923,7 @@ impl qobject::AppBackend {
                     backend.as_mut().set_status(QString::from(route_status));
                 });
 
-                if search_enabled {
+                if use_openwebui {
                     let instance_uuid = Uuid::parse_str(&openwebui_instance_id)
                         .map_err(|error| error.to_string())?;
                     let remote_assistant_id = Uuid::new_v4();
@@ -881,7 +933,7 @@ impl qobject::AppBackend {
                         .build()
                         .map_err(|error| error.to_string())?;
                     let assistant_message_id = app
-                        .append_openwebui_search_placeholder(
+                        .append_openwebui_assistant_placeholder(
                             &mut conversation,
                             Some(user_message_id),
                             instance_uuid,
@@ -889,16 +941,26 @@ impl qobject::AppBackend {
                         )
                         .map_err(|error| error.to_string())?;
                     let request_messages = active_branch_openwebui_messages(&conversation);
-                    let mut stream = runtime
-                        .block_on(app.start_openwebui_search(
+                    let stream_result = if search_enabled {
+                        runtime.block_on(app.start_openwebui_search(
                             instance_uuid,
                             ConversationId(conversation_uuid),
-                            &selected_model,
+                            &selected_openwebui_model,
                             remote_assistant_id,
                             session_id,
                             request_messages,
                         ))
-                        .map_err(|error| error.to_string())?;
+                    } else {
+                        runtime.block_on(app.start_openwebui_chat(
+                            instance_uuid,
+                            ConversationId(conversation_uuid),
+                            &selected_openwebui_model,
+                            remote_assistant_id,
+                            session_id,
+                            request_messages,
+                        ))
+                    };
+                    let mut stream = stream_result.map_err(|error| error.to_string())?;
                     conversation = app
                         .load_conversation(ConversationId(conversation_uuid))
                         .map_err(|error| error.to_string())?
@@ -918,7 +980,7 @@ impl qobject::AppBackend {
                                 } else {
                                     content.push_str(&text);
                                 }
-                                app.update_openwebui_search_content(
+                                app.update_openwebui_assistant_content(
                                     &mut conversation,
                                     assistant_message_id,
                                     instance_uuid,
@@ -935,7 +997,7 @@ impl qobject::AppBackend {
                         }
                         Ok::<(), String>(())
                     })?;
-                    app.complete_openwebui_search_placeholder(
+                    app.complete_openwebui_assistant_placeholder(
                         &mut conversation,
                         assistant_message_id,
                         instance_uuid,
