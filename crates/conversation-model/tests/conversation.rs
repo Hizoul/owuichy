@@ -23,6 +23,24 @@ fn new_conversation_defaults_to_local_only_and_no_remote_instance() {
 }
 
 #[test]
+fn source_content_block_roundtrips_as_structured_data() {
+    let source = ContentBlock::Source(conversation_model::Source {
+        title: "Rust release notes".into(),
+        url: "https://example.test/releases".into(),
+        snippet: Some("Release details".into()),
+    });
+
+    let wire = serde_json::to_value(&source).unwrap();
+    assert_eq!(wire["type"], "source");
+    assert_eq!(wire["value"]["title"], "Rust release notes");
+    assert_eq!(wire["value"]["url"], "https://example.test/releases");
+    assert_eq!(
+        serde_json::from_value::<ContentBlock>(wire).unwrap(),
+        source
+    );
+}
+
+#[test]
 fn appending_messages_preserves_branches_and_active_leaf() {
     let mut conversation = Conversation::new("Branched");
     let user = conversation

@@ -75,7 +75,7 @@ ApplicationWindow {
         }
         if (!root.smokeMessageRequested) {
             root.smokeMessageRequested = true
-            root.backend.sendMessage("Reply with exactly Smoke response.")
+            root.backend.sendMessage("Reply with exactly Smoke response.", false)
             return
         }
         if (!root.backend.busy
@@ -277,6 +277,9 @@ ApplicationWindow {
                                     root.backend.openwebui_instance_name = currentText
                                     root.backend.openwebui_base_url =
                                         root.backend.openwebui_instance_urls[index]
+                                    root.backend.refreshOpenWebUiCapabilities(
+                                        root.backend.active_openwebui_instance_id)
+                                    searchToggle.checked = false
                                 }
                             }
                             TextField {
@@ -358,6 +361,7 @@ ApplicationWindow {
                             required property int index
                             width: messageList.width
                             text: modelData
+                            textFormat: Text.PlainText
                             color: "#e7eaf0"
                             wrapMode: Text.Wrap
                             padding: 12
@@ -385,6 +389,26 @@ ApplicationWindow {
 
                     RowLayout {
                         Layout.fillWidth: true
+                        CheckBox {
+                            id: searchToggle
+                            text: qsTr("Search")
+                            enabled: !root.backend.busy
+                                && root.backend.sync_policy === "Synced"
+                                && root.backend.web_search_available
+                                && root.backend.active_openwebui_instance_id.length > 0
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("Search uses the selected Open WebUI instance and requires this conversation to be Synced.")
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("Search requires Synced policy and Open WebUI Web Search support.")
+                            color: "#8b93a3"
+                            visible: root.backend.active_conversation_id.length > 0
+                                && !searchToggle.enabled
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
                         TextArea {
                             id: composer
                             Layout.fillWidth: true
@@ -396,9 +420,13 @@ ApplicationWindow {
                             text: qsTr("Send")
                             enabled: !root.backend.busy
                                 && root.backend.active_conversation_id.length > 0
-                                && root.backend.active_profile_id.length > 0
+                                && (searchToggle.checked
+                                    ? root.backend.sync_policy === "Synced"
+                                        && root.backend.web_search_available
+                                    : root.backend.active_profile_id.length > 0)
                             onClicked: {
-                                root.backend.sendMessage(composer.text)
+                                root.backend.sendMessage(composer.text, searchToggle.checked)
+                                searchToggle.checked = false
                                 composer.clear()
                             }
                         }
@@ -416,6 +444,8 @@ ApplicationWindow {
         function onModel_namesChanged() { root.completeSmokeWhenReady() }
         function onMessage_linesChanged() { root.completeSmokeWhenReady() }
         function onBusyChanged() { root.completeSmokeWhenReady() }
+        function onSync_policyChanged() { if (root.backend.sync_policy !== "Synced") searchToggle.checked = false }
+        function onWeb_search_availableChanged() { if (!root.backend.web_search_available) searchToggle.checked = false }
     }
 
     Component.onCompleted: {

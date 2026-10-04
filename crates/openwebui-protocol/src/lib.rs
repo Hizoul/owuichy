@@ -1,9 +1,11 @@
-use conversation_model::{ContentBlock, Conversation, MessageId, MessageRole, SyncPolicy};
+use conversation_model::{ContentBlock, Conversation, MessageId, MessageRole, Source, SyncPolicy};
+use futures_util::{Stream, StreamExt};
 use omarchy_owui_secret_storage::SecretValue;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
+use std::pin::Pin;
 use std::time::Duration;
 use thiserror::Error;
 use tokio::sync::Mutex;
@@ -22,10 +24,22 @@ pub enum OpenWebUiError {
     Json(#[from] serde_json::Error),
     #[error("Open WebUI {endpoint} returned HTTP {status}")]
     HttpStatus { endpoint: &'static str, status: u16 },
+    #[error("Open WebUI completion returned unexpected content type {0}")]
+    UnexpectedStreamContentType(String),
+    #[error("Open WebUI completion returned JSON (fields {fields:?}, choices={contains_choices}, error={contains_error})")]
+    UnexpectedCompletionJson {
+        fields: Vec<String>,
+        contains_choices: bool,
+        contains_error: bool,
+    },
     #[error("Open WebUI sign-in response did not contain a token")]
     MissingToken,
     #[error("Open WebUI completion response did not contain assistant content")]
     MissingAssistantContent,
+    #[error("Open WebUI Search task exceeded the response timeout")]
+    SearchTaskTimeout,
+    #[error("Open WebUI Search task response did not contain task_ids")]
+    MissingSearchTaskIds,
     #[error("Open WebUI model response did not contain a model list")]
     MissingModels,
     #[error("Open WebUI model response contained an entry without an id")]
@@ -95,10 +109,21 @@ pub struct OpenWebUiCapabilities {
 
 pub struct OpenWebUiClient {
     client: Client,
+    stream_client: Client,
     base_url: Url,
     auth: OpenWebUiAuth,
     session_token: Mutex<Option<SecretValue>>,
 }
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct OpenWebUiCompletionDelta {
+    pub content: Option<String>,
+    pub reasoning: Option<String>,
+    pub replace: bool,
+}
+
+pub type OpenWebUiCompletionStream =
+    Pin<Box<dyn Stream<Item = Result<OpenWebUiCompletionDelta, OpenWebUiError>> + Send>>;
 
 #[derive(Serialize)]
 struct SignInRequest<'a> {
@@ -166,6 +191,9 @@ impl OpenWebUiClient {
         }
         Ok(Self {
             client: Client::builder().timeout(Duration::from_secs(30)).build()?,
+            stream_client: Client::builder()
+                .timeout(Duration::from_secs(300))
+                .build()?,
             base_url,
             auth,
             session_token: Mutex::new(None),
@@ -211,6 +239,91 @@ impl OpenWebUiClient {
                 })
             })
             .collect()
+    }
+
+    pub async fn stream_web_search_completion(
+        &self,
+        request: OpenWebUiCompletionRequest<'_>,
+    ) -> Result<OpenWebUiCompletionStream, OpenWebUiError> {
+        let token = self.bearer_token().await?;
+        let response = self
+            .stream_client
+            .post(self.base_url.join("api/chat/completions")?)
+            .bearer_auth(token.expose_secret())
+            .json(&request)
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(OpenWebUiError::HttpStatus {
+                endpoint: "api/chat/completions",
+                status: response.status().as_u16(),
+            });
+        }
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        if content_type
+            .to_ascii_lowercase()
+            .starts_with("application/json")
+        {
+            let body: Value = response.json().await?;
+            let fields = body
+                .as_object()
+                .map(|object| object.keys().cloned().collect())
+                .unwrap_or_default();
+            let ack_chat_id = body.get("chat_id").and_then(Value::as_str);
+            let task_ids = body.get("task_ids").and_then(Value::as_array);
+            if ack_chat_id != Some(request.chat_id)
+                || task_ids.is_none()
+                || body.get("error").is_some()
+                || body.get("detail").is_some()
+            {
+                return Err(OpenWebUiError::UnexpectedCompletionJson {
+                    fields,
+                    contains_choices: body.get("choices").is_some(),
+                    contains_error: body.get("error").is_some() || body.get("detail").is_some(),
+                });
+            }
+            return Ok(task_completion_stream(
+                self.stream_client.clone(),
+                self.base_url.clone(),
+                token.expose_secret().to_owned(),
+                request.chat_id.to_owned(),
+                request.id.to_owned(),
+            ));
+        }
+        if !content_type
+            .to_ascii_lowercase()
+            .starts_with("text/event-stream")
+        {
+            return Err(OpenWebUiError::UnexpectedStreamContentType(content_type));
+        }
+        let mut bytes_stream = response.bytes_stream();
+        let stream = async_stream::try_stream! {
+            let mut pending = Vec::new();
+            'chunks: while let Some(chunk) = bytes_stream.next().await {
+                pending.extend_from_slice(&chunk?);
+                while let Some((event_end, delimiter_len)) = sse_event_end(&pending) {
+                    let event = pending.drain(..event_end + delimiter_len).collect::<Vec<_>>();
+                    let event = &event[..event_end];
+                    if sse_event_is_done(event) {
+                        break 'chunks;
+                    }
+                    if let Some(delta) = parse_completion_delta(event)? {
+                        yield delta;
+                    }
+                }
+            }
+            if !pending.is_empty() && !sse_event_is_done(&pending) {
+                if let Some(delta) = parse_completion_delta(&pending)? {
+                    yield delta;
+                }
+            }
+        };
+        Ok(Box::pin(stream))
     }
 
     pub async fn get_chat(&self, chat_id: &str) -> Result<Value, OpenWebUiError> {
@@ -434,10 +547,16 @@ pub fn to_openwebui_chat(
             .map(|candidate| wire_ids[&candidate.id].clone())
             .collect::<Vec<_>>();
         let mut text = String::new();
+        let mut sources = Vec::new();
         for block in &message.content_blocks {
             match block {
                 ContentBlock::Text(value) => text.push_str(value),
                 ContentBlock::Reasoning(_) => return Err(OpenWebUiError::UnsupportedReasoning),
+                ContentBlock::Source(source) => sources.push(json!({
+                    "title": source.title,
+                    "url": source.url,
+                    "snippet": source.snippet,
+                })),
             }
         }
         let role = match message.role {
@@ -453,11 +572,19 @@ pub fn to_openwebui_chat(
             "content": text,
             "timestamp": message.timestamp_ms / 1_000,
         });
+        if !sources.is_empty() {
+            wire["sources"] = json!(sources);
+        }
         if matches!(message.role, MessageRole::Assistant) {
             let assistant_model = message.model.as_deref().unwrap_or(model);
             wire["model"] = json!(assistant_model);
             wire["modelName"] = json!(assistant_model);
-            wire["done"] = json!(true);
+            wire["modelIdx"] = json!(0);
+            let incomplete = message
+                .metadata
+                .get("openwebui.incomplete")
+                .is_some_and(|value| value == "true");
+            wire["done"] = json!(!incomplete);
         }
         if let Some(extensions) = message.metadata.get("openwebui.wire_extensions") {
             let extensions: Value = serde_json::from_str(extensions)?;
@@ -493,6 +620,162 @@ pub fn to_openwebui_chat(
     }))
 }
 
+fn task_completion_stream(
+    client: Client,
+    base_url: Url,
+    token: String,
+    chat_id: String,
+    assistant_id: String,
+) -> OpenWebUiCompletionStream {
+    let stream = async_stream::try_stream! {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
+        let mut previous_content = String::new();
+        loop {
+            if tokio::time::Instant::now() >= deadline {
+                Err(OpenWebUiError::SearchTaskTimeout)?;
+            }
+            let mut tasks_url = base_url.join("api/tasks/chat")?;
+            tasks_url
+                .path_segments_mut()
+                .map_err(|_| OpenWebUiError::InvalidBaseUrl)?
+                .push(&chat_id);
+            let tasks_response = client
+                .get(tasks_url)
+                .bearer_auth(&token)
+                .send()
+                .await?;
+            if !tasks_response.status().is_success() {
+                Err(OpenWebUiError::HttpStatus {
+                    endpoint: "api/tasks/chat/{chat_id}",
+                    status: tasks_response.status().as_u16(),
+                })?;
+            }
+            let tasks: Value = tasks_response.json().await?;
+            let task_ids = tasks
+                .get("task_ids")
+                .or_else(|| tasks.get("data").and_then(|data| data.get("task_ids")))
+                .and_then(Value::as_array)
+                .ok_or(OpenWebUiError::MissingSearchTaskIds)?;
+            let running = !task_ids.is_empty();
+
+            let mut chat_url = base_url.join("api/v1/chats")?;
+            chat_url
+                .path_segments_mut()
+                .map_err(|_| OpenWebUiError::InvalidBaseUrl)?
+                .push(&chat_id);
+            let chat_response = client
+                .get(chat_url)
+                .bearer_auth(&token)
+                .send()
+                .await?;
+            if !chat_response.status().is_success() {
+                Err(OpenWebUiError::HttpStatus {
+                    endpoint: "api/v1/chats/{id}",
+                    status: chat_response.status().as_u16(),
+                })?;
+            }
+            let chat: Value = chat_response.json().await?;
+            let current_content = chat
+                .get("chat")
+                .and_then(|chat| chat.get("history"))
+                .and_then(|history| history.get("messages"))
+                .and_then(|messages| messages.get(&assistant_id))
+                .and_then(|message| message.get("content"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if current_content != previous_content {
+                let replace = !current_content.starts_with(&previous_content);
+                let content = if replace {
+                    current_content.to_owned()
+                } else {
+                    current_content[previous_content.len()..].to_owned()
+                };
+                previous_content = current_content.to_owned();
+                if !content.is_empty() {
+                    yield OpenWebUiCompletionDelta {
+                        content: Some(content),
+                        reasoning: None,
+                        replace,
+                    };
+                }
+            }
+            if !running {
+                if previous_content.is_empty() {
+                    Err(OpenWebUiError::MissingAssistantContent)?;
+                }
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    };
+    Box::pin(stream)
+}
+
+fn sse_event_end(buffer: &[u8]) -> Option<(usize, usize)> {
+    let lf = buffer
+        .windows(2)
+        .position(|window| window == b"\n\n")
+        .map(|start| (start, 2));
+    let crlf = buffer
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .map(|start| (start, 4));
+    match (lf, crlf) {
+        (Some(left), Some(right)) => Some(left.min(right)),
+        (Some(found), None) | (None, Some(found)) => Some(found),
+        (None, None) => None,
+    }
+}
+
+fn sse_event_is_done(event: &[u8]) -> bool {
+    event.split(|byte| *byte == b'\n').any(|line| {
+        line.strip_suffix(b"\r")
+            .unwrap_or(line)
+            .strip_prefix(b"data:")
+            .is_some_and(|data| data.trim_ascii() == b"[DONE]")
+    })
+}
+
+fn parse_completion_delta(
+    event: &[u8],
+) -> Result<Option<OpenWebUiCompletionDelta>, OpenWebUiError> {
+    let data = event
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| {
+            line.strip_suffix(b"\r")
+                .unwrap_or(line)
+                .strip_prefix(b"data:")
+                .map(|data| data.strip_prefix(b" ").unwrap_or(data))
+        })
+        .flatten()
+        .copied()
+        .collect::<Vec<_>>();
+    if data.is_empty() {
+        return Ok(None);
+    }
+    let value: Value = serde_json::from_slice(&data)?;
+    let Some(delta) = value.pointer("/choices/0/delta") else {
+        return Ok(None);
+    };
+    let content = delta
+        .get("content")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let reasoning = delta
+        .get("reasoning")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    if content.is_none() && reasoning.is_none() {
+        Ok(None)
+    } else {
+        Ok(Some(OpenWebUiCompletionDelta {
+            content,
+            reasoning,
+            replace: false,
+        }))
+    }
+}
+
 pub fn parse_chat_completion(response: &Value) -> Result<String, OpenWebUiError> {
     response
         .get("choices")
@@ -503,6 +786,93 @@ pub fn parse_chat_completion(response: &Value) -> Result<String, OpenWebUiError>
         .and_then(Value::as_str)
         .map(str::to_owned)
         .ok_or(OpenWebUiError::MissingAssistantContent)
+}
+
+fn normalize_source_entries(value: Option<&Value>) -> Vec<Source> {
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let nested = entry.get("source").unwrap_or(entry);
+            let url = nested
+                .get("url")
+                .or_else(|| nested.get("link"))
+                .or_else(|| entry.get("url"))
+                .or_else(|| entry.get("link"))
+                .and_then(Value::as_str)?;
+            if url.is_empty() {
+                return None;
+            }
+            let title = entry
+                .get("title")
+                .or_else(|| nested.get("title"))
+                .or_else(|| entry.get("name"))
+                .and_then(Value::as_str)
+                .filter(|title| !title.is_empty())
+                .unwrap_or(url);
+            let snippet = entry
+                .get("snippet")
+                .or_else(|| entry.get("description"))
+                .or_else(|| nested.get("snippet"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            Some(Source {
+                title: title.to_owned(),
+                url: url.to_owned(),
+                snippet,
+            })
+        })
+        .collect()
+}
+
+fn extract_search_sources(message: &Value) -> Vec<Source> {
+    let mut sources = normalize_source_entries(message.get("sources"));
+    let Some(output) = message.get("output").and_then(Value::as_array) else {
+        return sources;
+    };
+    let search_call_ids = output
+        .iter()
+        .filter(|entry| {
+            entry.get("type").and_then(Value::as_str) == Some("function_call")
+                && entry.get("name").and_then(Value::as_str) == Some("search_web")
+                && entry.get("status").and_then(Value::as_str) == Some("completed")
+        })
+        .filter_map(|entry| entry.get("call_id").and_then(Value::as_str))
+        .collect::<HashSet<_>>();
+    for entry in output.iter().filter(|entry| {
+        entry.get("type").and_then(Value::as_str) == Some("function_call_output")
+            && entry.get("status").and_then(Value::as_str) == Some("completed")
+            && entry
+                .get("call_id")
+                .and_then(Value::as_str)
+                .is_some_and(|call_id| search_call_ids.contains(call_id))
+    }) {
+        match entry.get("output") {
+            Some(Value::Array(blocks)) => {
+                for block in blocks {
+                    if let Some(text) = block.get("text").and_then(Value::as_str) {
+                        if let Ok(parsed) = serde_json::from_str::<Value>(text) {
+                            sources.extend(normalize_source_entries(Some(
+                                parsed.get("results").unwrap_or(&parsed),
+                            )));
+                        }
+                    }
+                }
+            }
+            Some(Value::String(text)) => {
+                if let Ok(parsed) = serde_json::from_str::<Value>(text) {
+                    sources.extend(normalize_source_entries(Some(
+                        parsed.get("results").unwrap_or(&parsed),
+                    )));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut seen_urls = HashSet::new();
+    sources.retain(|source| seen_urls.insert(source.url.clone()));
+    sources
 }
 
 pub fn from_openwebui_chat(
@@ -715,6 +1085,12 @@ pub fn from_openwebui_chat(
             .map(|message| message.remote_mappings.clone())
             .unwrap_or_default();
         remote_mappings.insert(instance_id.to_owned(), remote_id);
+        let mut content_blocks = vec![ContentBlock::Text(content.to_owned())];
+        content_blocks.extend(
+            extract_search_sources(wire)
+                .into_iter()
+                .map(ContentBlock::Source),
+        );
         imported_messages.push(conversation_model::Message {
             id: local_id,
             parent_id,
@@ -722,7 +1098,7 @@ pub fn from_openwebui_chat(
             timestamp_ms,
             provider: None,
             model: wire.get("model").and_then(Value::as_str).map(str::to_owned),
-            content_blocks: vec![ContentBlock::Text(content.to_owned())],
+            content_blocks,
             metadata,
             remote_mappings: remote_mappings.into_iter().collect(),
         });

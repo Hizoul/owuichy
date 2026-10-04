@@ -30,6 +30,28 @@ fn synced_policy_requires_a_configured_instance_and_leaves_local_policy_unchange
     assert_eq!(loaded.sync_instance_id, None);
 }
 
+#[tokio::test]
+async fn web_search_refuses_local_only_conversations_before_network_access() {
+    let (mut app, _cleanup) = open_app();
+    let conversation = app.create_conversation("Local stays local").unwrap();
+
+    let result = app
+        .start_openwebui_search(
+            Uuid::new_v4(),
+            conversation.id,
+            "model-a",
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            vec![],
+        )
+        .await;
+
+    assert!(matches!(
+        result,
+        Err(AppCoreError::SyncPolicyDoesNotAllowUpload)
+    ));
+}
+
 #[test]
 fn temporary_policy_keeps_chat_in_session_memory_and_out_of_sqlite() {
     let (mut app, _cleanup) = open_app();

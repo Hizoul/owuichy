@@ -1,0 +1,129 @@
+use futures_util::StreamExt;
+use omarchy_owui_openwebui_protocol::{OpenWebUiAuth, OpenWebUiClient, OpenWebUiCompletionRequest};
+use omarchy_owui_secret_storage::SecretValue;
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+async fn read_request(socket: &mut TcpStream) -> String {
+    let mut request = Vec::new();
+    loop {
+        let mut chunk = [0; 1024];
+        let count = socket.read(&mut chunk).await.unwrap();
+        assert!(count > 0, "peer closed before sending a complete request");
+        request.extend_from_slice(&chunk[..count]);
+        if let Some(header_end) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+            let headers = String::from_utf8_lossy(&request[..header_end]);
+            let content_length = headers
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().unwrap())
+                })
+                .unwrap_or(0);
+            if request.len() >= header_end + 4 + content_length {
+                return String::from_utf8(request).unwrap();
+            }
+        }
+    }
+}
+
+fn chat_response(content: &str) -> Value {
+    json!({
+        "id": "remote-chat",
+        "chat": {
+            "history": {
+                "messages": {
+                    "assistant-id": {
+                        "id": "assistant-id",
+                        "role": "assistant",
+                        "content": content
+                    }
+                }
+            }
+        }
+    })
+}
+
+#[tokio::test]
+async fn task_ack_streams_incremental_chat_record_updates_until_tasks_finish() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let steps = [
+            (
+                "POST /api/chat/completions",
+                json!({"status":true,"task_ids":["task-1"],"chat_id":"remote-chat"}).to_string(),
+            ),
+            (
+                "GET /api/tasks/chat/remote-chat",
+                json!({"task_ids":["task-1"]}).to_string(),
+            ),
+            (
+                "GET /api/v1/chats/remote-chat",
+                chat_response("Hello").to_string(),
+            ),
+            (
+                "GET /api/tasks/chat/remote-chat",
+                json!({"task_ids":["task-1"]}).to_string(),
+            ),
+            (
+                "GET /api/v1/chats/remote-chat",
+                chat_response("Search answer").to_string(),
+            ),
+            (
+                "GET /api/tasks/chat/remote-chat",
+                json!({"task_ids":[]}).to_string(),
+            ),
+            (
+                "GET /api/v1/chats/remote-chat",
+                chat_response("Search answer!").to_string(),
+            ),
+        ];
+        for (prefix, body) in steps {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_request(&mut socket).await;
+            assert!(request.starts_with(prefix), "unexpected request route");
+            assert!(request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer test-api-key"));
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(), body
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+
+    let client = OpenWebUiClient::new(
+        &base_url,
+        OpenWebUiAuth::ApiKey(SecretValue::new("test-api-key")),
+    )
+    .unwrap();
+    let messages = [json!({"role":"user","content":"Search the web"})];
+    let request = OpenWebUiCompletionRequest::web_search(
+        "search-model",
+        "remote-chat",
+        "assistant-id",
+        "session-id",
+        &messages,
+    );
+    let mut stream = client.stream_web_search_completion(request).await.unwrap();
+    let mut content = String::new();
+    let mut saw_replacement = false;
+    while let Some(delta) = stream.next().await {
+        let delta = delta.unwrap();
+        if let Some(text) = delta.content {
+            if delta.replace {
+                content = text;
+                saw_replacement = true;
+            } else {
+                content.push_str(&text);
+            }
+        }
+    }
+    assert_eq!(content, "Search answer!");
+    assert!(saw_replacement);
+    server.await.unwrap();
+}

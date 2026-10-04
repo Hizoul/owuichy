@@ -112,6 +112,46 @@ fn imports_complete_tree_with_stable_local_ids_and_active_tip() {
 }
 
 #[test]
+fn imports_only_results_from_completed_search_web_calls_as_source_blocks() {
+    let mut remote = remote_chat();
+    let answer = &mut remote["chat"]["history"]["messages"]["remote-assistant-b"];
+    answer["sources"] = json!([]);
+    answer["output"] = json!([
+        {"type":"function_call", "name":"search_web", "status":"completed", "call_id":"search-1"},
+        {"type":"function_call", "name":"search_web", "status":"in_progress", "call_id":"search-2"},
+        {"type":"function_call_output", "status":"completed", "call_id":"search-1", "output":[
+            {"type":"text", "text":"{\"results\":[{\"title\":\"Release notes\",\"link\":\"https://example.test/release\",\"snippet\":\"Published today\"}]}"}
+        ]},
+        {"type":"function_call_output", "status":"completed", "call_id":"search-2", "output":"{\"results\":[{\"title\":\"Partial\",\"link\":\"https://example.test/partial\"}]}"}
+    ]);
+
+    let imported = from_openwebui_chat(&remote, "instance-1", None).unwrap();
+    let answer = imported
+        .messages
+        .iter()
+        .find(|message| {
+            message
+                .remote_mappings
+                .get("instance-1")
+                .map(String::as_str)
+                == Some("remote-assistant-b")
+        })
+        .unwrap();
+
+    assert!(answer
+        .content_blocks
+        .contains(&ContentBlock::Source(conversation_model::Source {
+            title: "Release notes".into(),
+            url: "https://example.test/release".into(),
+            snippet: Some("Published today".into()),
+        })));
+    assert!(!answer.content_blocks.iter().any(|block| matches!(
+        block,
+        ContentBlock::Source(source) if source.url == "https://example.test/partial"
+    )));
+}
+
+#[test]
 fn reimport_reuses_existing_local_message_ids_for_the_same_instance() {
     let mut imported = from_openwebui_chat(&remote_chat(), "instance-1", None).unwrap();
     imported.messages[0]

@@ -1,4 +1,6 @@
-use conversation_model::{ContentBlock, ConversationId, Message, MessageRole, SyncPolicy};
+use conversation_model::{
+    ContentBlock, Conversation, ConversationId, Message, MessageRole, SyncPolicy,
+};
 use core::pin::Pin;
 use cxx_qt::Threading;
 use cxx_qt_lib::{QString, QStringList};
@@ -7,6 +9,7 @@ use omarchy_owui_app_core::{database_path, AppCore};
 use omarchy_owui_openwebui_protocol::OpenWebUiAuth;
 use omarchy_owui_secret_storage::SecretValue;
 use omarchy_owui_storage::{ConversationSummary, SyncQueueState};
+use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
@@ -46,6 +49,7 @@ pub mod qobject {
         #[qproperty(QString, active_openwebui_instance_id)]
         #[qproperty(QString, sync_policy)]
         #[qproperty(QString, sync_status)]
+        #[qproperty(bool, web_search_available)]
         #[qproperty(QStringList, conversation_sync_states)]
         type AppBackend = super::AppBackendRust;
 
@@ -56,6 +60,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "loadOpenWebUiSettings"]
         fn load_openwebui_settings(self: Pin<&mut AppBackend>);
+
+        #[qinvokable]
+        #[cxx_name = "refreshOpenWebUiCapabilities"]
+        fn refresh_openwebui_capabilities(self: Pin<&mut AppBackend>, instance_id: QString);
 
         #[qinvokable]
         #[cxx_name = "saveOpenWebUiInstance"]
@@ -100,7 +108,7 @@ pub mod qobject {
 
         #[qinvokable]
         #[cxx_name = "sendMessage"]
-        fn send_message(self: Pin<&mut AppBackend>, text: QString);
+        fn send_message(self: Pin<&mut AppBackend>, text: QString, search_enabled: bool);
     }
 
     impl cxx_qt::Threading for AppBackend {}
@@ -127,6 +135,7 @@ pub struct AppBackendRust {
     active_openwebui_instance_id: QString,
     sync_policy: QString,
     sync_status: QString,
+    web_search_available: bool,
     conversation_sync_states: QStringList,
 }
 
@@ -153,6 +162,7 @@ impl Default for AppBackendRust {
             active_openwebui_instance_id: QString::default(),
             sync_policy: QString::from("Local Only"),
             sync_status: QString::from("Local Only"),
+            web_search_available: false,
             conversation_sync_states: QStringList::default(),
         }
     }
@@ -328,17 +338,19 @@ impl qobject::AppBackend {
                         .iter()
                         .map(|instance| instance.id)
                         .collect::<Vec<_>>();
-                    let (selected_id, selected_name, selected_url) = instances
+                    let (selected_id, selected_name, selected_url, search_available) = instances
                         .first()
                         .map(|instance| {
                             (
                                 instance.id.to_string(),
                                 instance.name.clone(),
                                 instance.base_url.clone(),
+                                instance.web_search == Some(true),
                             )
                         })
                         .unwrap_or_default();
                     let _ = qt_thread.queue(move |mut backend| {
+                        backend.as_mut().set_web_search_available(search_available);
                         backend
                             .as_mut()
                             .set_openwebui_instance_names(to_qstring_list(names));
@@ -383,6 +395,27 @@ impl qobject::AppBackend {
                     }
                 }
             }
+        });
+    }
+
+    pub fn refresh_openwebui_capabilities(self: Pin<&mut Self>, instance_id: QString) {
+        let instance_id = instance_id.to_string();
+        let qt_thread = self.qt_thread();
+        thread::spawn(move || {
+            let search_available = Uuid::parse_str(&instance_id)
+                .ok()
+                .and_then(|id| {
+                    let app = AppCore::open(database_file().ok()?).ok()?;
+                    app.list_openwebui_instances()
+                        .ok()?
+                        .into_iter()
+                        .find(|instance| instance.id == id)
+                        .map(|instance| instance.web_search == Some(true))
+                })
+                .unwrap_or(false);
+            let _ = qt_thread.queue(move |mut backend| {
+                backend.as_mut().set_web_search_available(search_available);
+            });
         });
     }
 
@@ -773,16 +806,21 @@ impl qobject::AppBackend {
         });
     }
 
-    pub fn send_message(mut self: Pin<&mut Self>, text: QString) {
+    pub fn send_message(mut self: Pin<&mut Self>, text: QString, search_enabled: bool) {
         let text = text.to_string();
         if *self.busy() || text.trim().is_empty() {
             return;
         }
         let conversation_id = self.active_conversation_id().to_string();
         let profile_id = self.active_profile_id().to_string();
-        if conversation_id.is_empty() || profile_id.is_empty() {
-            self.as_mut()
-                .set_status(QString::from("Select a conversation and provider"));
+        let openwebui_instance_id = self.active_openwebui_instance_id().to_string();
+        if conversation_id.is_empty()
+            || (search_enabled && openwebui_instance_id.is_empty())
+            || (!search_enabled && profile_id.is_empty())
+        {
+            self.as_mut().set_status(QString::from(
+                "Select a conversation and the required inference route",
+            ));
             return;
         }
         let selected_model = self.selected_model().to_string();
@@ -795,8 +833,11 @@ impl qobject::AppBackend {
             let result = (|| {
                 let conversation_uuid =
                     Uuid::parse_str(&conversation_id).map_err(|error| error.to_string())?;
-                let profile_uuid =
-                    Uuid::parse_str(&profile_id).map_err(|error| error.to_string())?;
+                let profile_uuid = if search_enabled {
+                    None
+                } else {
+                    Some(Uuid::parse_str(&profile_id).map_err(|error| error.to_string())?)
+                };
                 let mut app = AppCore::open(database_file()?).map_err(|error| error.to_string())?;
                 let mut conversation = app
                     .load_conversation(ConversationId(conversation_uuid))
@@ -818,15 +859,102 @@ impl qobject::AppBackend {
                     .iter()
                     .map(render_message)
                     .collect::<Vec<_>>();
+                let route_status = if search_enabled {
+                    "Preparing Open WebUI Search…"
+                } else {
+                    "Requesting direct completion…"
+                };
                 let _ = qt_thread.queue(move |mut backend| {
                     backend
                         .as_mut()
                         .set_message_lines(to_qstring_list(user_lines));
-                    backend
-                        .as_mut()
-                        .set_status(QString::from("Requesting direct completion…"));
+                    backend.as_mut().set_status(QString::from(route_status));
                 });
 
+                if search_enabled {
+                    let instance_uuid = Uuid::parse_str(&openwebui_instance_id)
+                        .map_err(|error| error.to_string())?;
+                    let remote_assistant_id = Uuid::new_v4();
+                    let session_id = Uuid::new_v4();
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|error| error.to_string())?;
+                    let assistant_message_id = app
+                        .append_openwebui_search_placeholder(
+                            &mut conversation,
+                            Some(user_message_id),
+                            instance_uuid,
+                            remote_assistant_id,
+                        )
+                        .map_err(|error| error.to_string())?;
+                    let request_messages = active_branch_openwebui_messages(&conversation);
+                    let mut stream = runtime
+                        .block_on(app.start_openwebui_search(
+                            instance_uuid,
+                            ConversationId(conversation_uuid),
+                            &selected_model,
+                            remote_assistant_id,
+                            session_id,
+                            request_messages,
+                        ))
+                        .map_err(|error| error.to_string())?;
+                    conversation = app
+                        .load_conversation(ConversationId(conversation_uuid))
+                        .map_err(|error| error.to_string())?
+                        .ok_or_else(|| "conversation not found after sync".to_owned())?;
+                    let remote_chat_id = conversation
+                        .remote_mappings
+                        .get(&instance_uuid.to_string())
+                        .cloned()
+                        .ok_or_else(|| "Open WebUI chat mapping is missing".to_owned())?;
+                    let mut content = String::new();
+                    runtime.block_on(async {
+                        while let Some(next) = stream.next().await {
+                            let delta = next.map_err(|error| error.to_string())?;
+                            if let Some(text) = delta.content {
+                                if delta.replace {
+                                    content = text;
+                                } else {
+                                    content.push_str(&text);
+                                }
+                                app.update_openwebui_search_content(
+                                    &mut conversation,
+                                    assistant_message_id,
+                                    instance_uuid,
+                                    content.clone(),
+                                )
+                                .map_err(|error| error.to_string())?;
+                                let partial = content.clone();
+                                let _ = qt_thread.queue(move |mut backend| {
+                                    backend
+                                        .as_mut()
+                                        .set_streaming_text(QString::from(partial.as_str()));
+                                });
+                            }
+                        }
+                        Ok::<(), String>(())
+                    })?;
+                    app.complete_openwebui_search_placeholder(
+                        &mut conversation,
+                        assistant_message_id,
+                        instance_uuid,
+                    )
+                    .map_err(|error| error.to_string())?;
+                    conversation = runtime
+                        .block_on(app.import_openwebui_chat(instance_uuid, &remote_chat_id))
+                        .map_err(|error| error.to_string())?;
+                    return Ok::<_, String>(
+                        conversation
+                            .messages
+                            .iter()
+                            .map(render_message)
+                            .collect::<Vec<_>>(),
+                    );
+                }
+
+                let profile_uuid = profile_uuid
+                    .ok_or_else(|| "select a provider profile before sending".to_owned())?;
                 let profile = app
                     .load_provider_profile(profile_uuid)
                     .map_err(|error| error.to_string())?
@@ -1179,18 +1307,161 @@ fn to_qstring_list(values: Vec<String>) -> QStringList {
         .collect()
 }
 
+fn active_branch_openwebui_messages(conversation: &Conversation) -> Vec<Value> {
+    let mut branch = Vec::new();
+    let mut current = conversation.active_message_id;
+    while let Some(message_id) = current {
+        let Some(message) = conversation
+            .messages
+            .iter()
+            .find(|message| message.id == message_id)
+        else {
+            break;
+        };
+        current = message.parent_id;
+        branch.push(message);
+    }
+    branch
+        .into_iter()
+        .rev()
+        .filter_map(|message| {
+            let role = match message.role {
+                MessageRole::System => "system",
+                MessageRole::User => "user",
+                MessageRole::Assistant => "assistant",
+            };
+            let content = message
+                .content_blocks
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::Text(text) => Some(text.as_str()),
+                    ContentBlock::Reasoning(_) | ContentBlock::Source(_) => None,
+                })
+                .collect::<String>();
+            if role == "assistant" && content.trim().is_empty() {
+                None
+            } else {
+                Some(json!({"role": role, "content": content}))
+            }
+        })
+        .collect()
+}
+
 fn render_message(message: &Message) -> String {
     let role = match message.role {
         MessageRole::System => "System",
         MessageRole::User => "You",
         MessageRole::Assistant => "Assistant",
     };
-    let content = message
-        .content_blocks
-        .iter()
-        .map(|block| match block {
-            ContentBlock::Text(text) | ContentBlock::Reasoning(text) => text.as_str(),
-        })
-        .collect::<String>();
+    let mut content = String::new();
+    let mut sources = Vec::new();
+    for block in &message.content_blocks {
+        match block {
+            ContentBlock::Text(text) | ContentBlock::Reasoning(text) => content.push_str(text),
+            ContentBlock::Source(source) => sources.push(source),
+        }
+    }
+    if !sources.is_empty() {
+        content.push_str("\n\nSources:\n");
+        for source in sources {
+            content.push_str("- ");
+            content.push_str(&source.title);
+            content.push_str(" — ");
+            content.push_str(&source.url);
+            if let Some(snippet) = source
+                .snippet
+                .as_deref()
+                .filter(|snippet| !snippet.is_empty())
+            {
+                content.push_str("\n  ");
+                content.push_str(snippet);
+            }
+            content.push('\n');
+        }
+    }
     format!("{role}: {content}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::render_message;
+    use conversation_model::{ContentBlock, Message, MessageId, MessageRole, Source};
+    use std::collections::BTreeMap;
+    use uuid::Uuid;
+
+    #[test]
+    fn renders_search_sources_outside_assistant_text() {
+        let message = Message {
+            id: MessageId(Uuid::new_v4()),
+            parent_id: None,
+            role: MessageRole::Assistant,
+            timestamp_ms: 1,
+            provider: None,
+            model: None,
+            content_blocks: vec![
+                ContentBlock::Text("Answer".into()),
+                ContentBlock::Source(Source {
+                    title: "Release notes".into(),
+                    url: "https://example.test/release".into(),
+                    snippet: Some("Published today".into()),
+                }),
+            ],
+            metadata: BTreeMap::new(),
+            remote_mappings: BTreeMap::new(),
+        };
+
+        let rendered = render_message(&message);
+        assert!(rendered.starts_with("Assistant: Answer"));
+        assert!(rendered.contains("Sources:\n- Release notes — https://example.test/release"));
+        assert!(rendered.contains("  Published today"));
+    }
+
+    #[test]
+    fn search_request_contains_only_the_selected_message_branch() {
+        use super::active_branch_openwebui_messages;
+        use conversation_model::{ContentBlock, Conversation, MessageRole};
+        let mut conversation = Conversation::new("branch context");
+        let user = conversation
+            .append_message(
+                None,
+                MessageRole::User,
+                vec![ContentBlock::Text("question".into())],
+                None,
+                None,
+            )
+            .unwrap();
+        let selected = conversation
+            .append_message(
+                Some(user),
+                MessageRole::Assistant,
+                vec![ContentBlock::Text("selected answer".into())],
+                None,
+                None,
+            )
+            .unwrap();
+        conversation
+            .append_message(
+                Some(user),
+                MessageRole::Assistant,
+                vec![ContentBlock::Text("inactive answer".into())],
+                None,
+                None,
+            )
+            .unwrap();
+        let placeholder = conversation
+            .append_message(
+                Some(selected),
+                MessageRole::Assistant,
+                vec![ContentBlock::Text(String::new())],
+                None,
+                None,
+            )
+            .unwrap();
+        conversation.active_message_id = Some(placeholder);
+
+        let request_messages = active_branch_openwebui_messages(&conversation);
+        assert_eq!(request_messages.len(), 2);
+        assert_eq!(request_messages[0]["content"], "question");
+        assert_eq!(request_messages[1]["content"], "selected answer");
+    }
 }

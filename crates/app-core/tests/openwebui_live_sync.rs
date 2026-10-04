@@ -1,8 +1,10 @@
 use conversation_model::{ContentBlock, MessageRole, SyncPolicy};
+use futures_util::StreamExt;
 use omarchy_owui_app_core::AppCore;
 use omarchy_owui_openwebui_protocol::{OpenWebUiAuth, OpenWebUiClient, OpenWebUiError};
 use omarchy_owui_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
 use omarchy_owui_storage::SyncQueueState;
+use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::runtime::Builder;
@@ -68,6 +70,16 @@ async fn live_upload_reads_back_exact_chat_then_deletes_only_its_probe() {
     app.discover_openwebui_capabilities(instance.id)
         .await
         .unwrap();
+    let search_model = "nemotron-3-nano:30b";
+    assert!(app
+        .list_openwebui_instances()
+        .unwrap()
+        .iter()
+        .find(|configured| configured.id == instance.id)
+        .is_some_and(|configured| configured
+            .model_ids
+            .iter()
+            .any(|model| model == search_model)));
 
     if let Ok(remote_chat_id) = std::env::var("OWUI_LIVE_IMPORT_CHAT_ID") {
         let imported = app
@@ -155,6 +167,166 @@ async fn live_upload_reads_back_exact_chat_then_deletes_only_its_probe() {
             [stored.messages[1].remote_mappings[&instance.id.to_string()].as_str()]["content"],
         "Readback verification response."
     );
+
+    let mut live_conversation = app.load_conversation(local_id).unwrap().unwrap();
+    let search_prompt = "Search the web for the latest Rust release and cite a source.";
+    let search_parent = live_conversation.active_message_id;
+    let search_user_id = app
+        .append_message(
+            &mut live_conversation,
+            search_parent,
+            MessageRole::User,
+            vec![ContentBlock::Text(search_prompt.into())],
+            None,
+            None,
+        )
+        .unwrap();
+    let remote_assistant_id = Uuid::new_v4();
+    let session_id = Uuid::new_v4();
+    let assistant_message_id = app
+        .append_openwebui_search_placeholder(
+            &mut live_conversation,
+            Some(search_user_id),
+            instance.id,
+            remote_assistant_id,
+        )
+        .unwrap();
+    let request_messages = live_conversation
+        .messages
+        .iter()
+        .filter_map(|message| {
+            let role = match message.role {
+                MessageRole::System => "system",
+                MessageRole::User => "user",
+                MessageRole::Assistant => "assistant",
+            };
+            let content = message
+                .content_blocks
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::Text(text) => Some(text.as_str()),
+                    ContentBlock::Reasoning(_) | ContentBlock::Source(_) => None,
+                })
+                .collect::<String>();
+            if role == "assistant" && content.is_empty() {
+                None
+            } else {
+                Some(json!({"role": role, "content": content}))
+            }
+        })
+        .collect();
+    let mut stream = app
+        .start_openwebui_search(
+            instance.id,
+            local_id,
+            search_model,
+            remote_assistant_id,
+            session_id,
+            request_messages,
+        )
+        .await
+        .unwrap();
+    live_conversation = app.load_conversation(local_id).unwrap().unwrap();
+    let mut search_answer = String::new();
+    let mut parsed_delta_count = 0_usize;
+    while let Some(delta) = stream.next().await {
+        let delta = match delta {
+            Ok(delta) => delta,
+            Err(error) => {
+                let remote_shape = client
+                    .get_chat(&remote_chat_id)
+                    .await
+                    .ok()
+                    .map(|remote| {
+                        let messages = remote
+                            .pointer("/chat/history/messages")
+                            .and_then(serde_json::Value::as_object);
+                        let message_shapes = messages
+                            .map(|messages| {
+                                messages
+                                    .iter()
+                                    .map(|(id, message)| {
+                                        let content = message.get("content");
+                                        let content_shape = if content.is_some_and(serde_json::Value::is_string) {
+                                            "text"
+                                        } else if content.is_some_and(serde_json::Value::is_null) {
+                                            "null"
+                                        } else {
+                                            "other"
+                                        };
+                                        format!(
+                                            "{id}:role={},content={content_shape},done={},sources={},output={}",
+                                            message["role"].as_str().unwrap_or("?"),
+                                            message["done"].as_bool().map_or("?", |done| if done { "true" } else { "false" }),
+                                            message["sources"].as_array().map_or(0, Vec::len),
+                                            message["output"].as_array().map_or(0, Vec::len),
+                                        )
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        format!(
+                            "active={:?}; messages=[{}]",
+                            remote.pointer("/chat/history/currentId"),
+                            message_shapes.join(",")
+                        )
+                    })
+                    .unwrap_or_else(|| "remote metadata unavailable".to_owned());
+                panic!("Search stream failed: {error}; {remote_shape}");
+            }
+        };
+        parsed_delta_count += 1;
+        if let Some(text) = delta.content {
+            search_answer.push_str(&text);
+            app.update_openwebui_search_content(
+                &mut live_conversation,
+                assistant_message_id,
+                instance.id,
+                search_answer.clone(),
+            )
+            .unwrap();
+        }
+    }
+    app.complete_openwebui_search_placeholder(
+        &mut live_conversation,
+        assistant_message_id,
+        instance.id,
+    )
+    .unwrap();
+    let imported_search = app
+        .import_openwebui_chat(instance.id, &remote_chat_id)
+        .await
+        .unwrap();
+    let imported_assistant = imported_search
+        .messages
+        .iter()
+        .find(|message| message.id == assistant_message_id)
+        .unwrap();
+    let remote_answer_chars = imported_assistant
+        .content_blocks
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text(text) | ContentBlock::Reasoning(text) => Some(text.len()),
+            ContentBlock::Source(_) => None,
+        })
+        .sum::<usize>();
+    let source_count = imported_assistant
+        .content_blocks
+        .iter()
+        .filter(|block| matches!(block, ContentBlock::Source(_)))
+        .count();
+    assert!(
+        !search_answer.trim().is_empty(),
+        "live Search stream had {parsed_delta_count} deltas; remote readback has {remote_answer_chars} answer bytes and {source_count} normalized sources"
+    );
+    assert!(
+        parsed_delta_count > 1,
+        "expected incremental Search updates, got {parsed_delta_count} delta(s)"
+    );
+    assert!(imported_assistant
+        .content_blocks
+        .iter()
+        .any(|block| { matches!(block, ContentBlock::Source(source) if !source.url.is_empty()) }));
 
     client.delete_chat(&remote_chat_id).await.unwrap();
     let verify_deleted = OpenWebUiClient::new(

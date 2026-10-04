@@ -3,7 +3,7 @@ use conversation_model::{
 };
 use omarchy_owui_openwebui_protocol::{
     from_openwebui_chat, to_openwebui_chat, OpenWebUiAuth, OpenWebUiCapabilities, OpenWebUiClient,
-    OpenWebUiError,
+    OpenWebUiCompletionRequest, OpenWebUiCompletionStream, OpenWebUiError,
 };
 use omarchy_owui_provider_openai::{
     ChatStream, ModelInfo, OpenAICompatibleProvider, ProviderError,
@@ -15,10 +15,11 @@ use omarchy_owui_storage::{
     ConversationSummary, OpenWebUiAuthMode, OpenWebUiInstance, ProviderProfile, SqliteRepository,
     StorageError, SyncObjectType, SyncOperation, SyncQueueItem, SyncQueueState,
 };
+use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -69,6 +70,14 @@ pub enum AppCoreError {
     SyncPolicyDoesNotAllowUpload,
     #[error("this conversation has no Open WebUI sync conflict to resolve")]
     SyncConflictNotFound,
+    #[error("the selected Open WebUI instance does not advertise Web Search")]
+    WebSearchUnavailable,
+    #[error("the conversation has no synchronized Open WebUI chat mapping")]
+    WebSearchChatNotSynchronized,
+    #[error("the conversation did not reach a synchronized state before the Search request")]
+    WebSearchSyncNotReady,
+    #[error("the local Search assistant message was not found or has no remote identity")]
+    WebSearchAssistantNotFound,
     #[error("sync queue entry {0} was not found")]
     SyncQueueItemNotFound(Uuid),
     #[error("sync queue conversation id is invalid: {0}")]
@@ -670,6 +679,211 @@ impl AppCore {
             )?
             .into_iter()
             .last())
+    }
+
+    pub async fn start_openwebui_search(
+        &mut self,
+        instance_id: Uuid,
+        conversation_id: ConversationId,
+        selected_model: &str,
+        assistant_id: Uuid,
+        session_id: Uuid,
+        messages: Vec<Value>,
+    ) -> Result<OpenWebUiCompletionStream, AppCoreError> {
+        let instance_key = instance_id.to_string();
+        let conversation = self
+            .load_conversation(conversation_id)?
+            .ok_or(AppCoreError::ConversationNotFound(conversation_id))?;
+        if conversation.sync_policy != SyncPolicy::Synced
+            || conversation.sync_instance_id.as_deref() != Some(instance_key.as_str())
+        {
+            return Err(AppCoreError::SyncPolicyDoesNotAllowUpload);
+        }
+        let assistant_remote_id = assistant_id.to_string();
+        if !conversation.messages.iter().any(|message| {
+            message.role == MessageRole::Assistant
+                && message.remote_mappings.get(&instance_key) == Some(&assistant_remote_id)
+        }) {
+            return Err(AppCoreError::WebSearchAssistantNotFound);
+        }
+        let instance = self
+            .repository
+            .load_openwebui_instance(instance_id)?
+            .ok_or(AppCoreError::OpenWebUiInstanceNotFound(instance_id))?;
+        if instance.web_search != Some(true) {
+            return Err(AppCoreError::WebSearchUnavailable);
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            let state = self
+                .openwebui_sync_status(instance_id, conversation_id)?
+                .ok_or(AppCoreError::WebSearchSyncNotReady)?
+                .state;
+            match state {
+                SyncQueueState::Completed => break,
+                SyncQueueState::Conflict | SyncQueueState::Error => {
+                    return Err(AppCoreError::WebSearchSyncNotReady);
+                }
+                SyncQueueState::Pending => {
+                    if self
+                        .process_next_openwebui_sync(instance_id, 60_000)
+                        .await?
+                        .is_none()
+                    {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                }
+                SyncQueueState::Processing => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(AppCoreError::WebSearchSyncNotReady);
+            }
+        }
+
+        let conversation = self
+            .load_conversation(conversation_id)?
+            .ok_or(AppCoreError::ConversationNotFound(conversation_id))?;
+        let chat_id = conversation
+            .remote_mappings
+            .get(&instance_key)
+            .ok_or(AppCoreError::WebSearchChatNotSynchronized)?
+            .clone();
+        let assistant_id = assistant_id.to_string();
+        let client = self.openwebui_client_for_instance(&instance)?;
+        let remote = client.get_chat(&chat_id).await?;
+        let remote_assistant = remote
+            .get("chat")
+            .and_then(|chat| chat.get("history"))
+            .and_then(|history| history.get("messages"))
+            .and_then(|messages| messages.get(&assistant_id));
+        if remote
+            .pointer("/chat/history/currentId")
+            .and_then(Value::as_str)
+            != Some(assistant_id.as_str())
+            || remote_assistant
+                .and_then(|message| message.get("role"))
+                .and_then(Value::as_str)
+                != Some("assistant")
+            || remote_assistant
+                .and_then(|message| message.get("done"))
+                .and_then(Value::as_bool)
+                != Some(false)
+        {
+            return Err(AppCoreError::WebSearchAssistantNotFound);
+        }
+        let model = if instance
+            .model_ids
+            .iter()
+            .any(|model| model == selected_model)
+        {
+            selected_model.to_owned()
+        } else {
+            instance
+                .model_ids
+                .first()
+                .cloned()
+                .ok_or(AppCoreError::WebSearchUnavailable)?
+        };
+        let session_id = session_id.to_string();
+        let request = OpenWebUiCompletionRequest::web_search(
+            &model,
+            &chat_id,
+            &assistant_id,
+            &session_id,
+            &messages,
+        );
+        Ok(client.stream_web_search_completion(request).await?)
+    }
+
+    pub fn append_openwebui_search_placeholder(
+        &mut self,
+        conversation: &mut Conversation,
+        parent_id: Option<MessageId>,
+        instance_id: Uuid,
+        remote_message_id: Uuid,
+    ) -> Result<MessageId, AppCoreError> {
+        let instance_key = instance_id.to_string();
+        if conversation.sync_policy != SyncPolicy::Synced
+            || conversation.sync_instance_id.as_deref() != Some(instance_key.as_str())
+        {
+            return Err(AppCoreError::SyncPolicyDoesNotAllowUpload);
+        }
+        let message_id = conversation.append_message(
+            parent_id,
+            MessageRole::Assistant,
+            vec![ContentBlock::Text(String::new())],
+            Some("openwebui-search".to_owned()),
+            None,
+        )?;
+        let message = conversation
+            .messages
+            .iter_mut()
+            .find(|message| message.id == message_id)
+            .ok_or(AppCoreError::WebSearchAssistantNotFound)?;
+        message
+            .remote_mappings
+            .insert(instance_key, remote_message_id.to_string());
+        message
+            .metadata
+            .insert("openwebui.incomplete".to_owned(), "true".to_owned());
+        self.save_conversation_by_policy(conversation)?;
+        Ok(message_id)
+    }
+
+    pub fn update_openwebui_search_content(
+        &mut self,
+        conversation: &mut Conversation,
+        message_id: MessageId,
+        instance_id: Uuid,
+        content: String,
+    ) -> Result<(), AppCoreError> {
+        let instance_key = instance_id.to_string();
+        if conversation.sync_policy != SyncPolicy::Synced
+            || conversation.sync_instance_id.as_deref() != Some(instance_key.as_str())
+        {
+            return Err(AppCoreError::SyncPolicyDoesNotAllowUpload);
+        }
+        let message = conversation
+            .messages
+            .iter_mut()
+            .find(|message| message.id == message_id)
+            .ok_or(AppCoreError::WebSearchAssistantNotFound)?;
+        if !message.remote_mappings.contains_key(&instance_key) {
+            return Err(AppCoreError::WebSearchAssistantNotFound);
+        }
+        message.content_blocks = vec![ContentBlock::Text(content)];
+        message.timestamp_ms = now_ms();
+        conversation.updated_at_ms = now_ms();
+        self.repository.save_conversation(conversation)?;
+        Ok(())
+    }
+
+    pub fn complete_openwebui_search_placeholder(
+        &mut self,
+        conversation: &mut Conversation,
+        message_id: MessageId,
+        instance_id: Uuid,
+    ) -> Result<(), AppCoreError> {
+        let instance_key = instance_id.to_string();
+        if conversation.sync_policy != SyncPolicy::Synced
+            || conversation.sync_instance_id.as_deref() != Some(instance_key.as_str())
+        {
+            return Err(AppCoreError::SyncPolicyDoesNotAllowUpload);
+        }
+        let message = conversation
+            .messages
+            .iter_mut()
+            .find(|message| message.id == message_id)
+            .ok_or(AppCoreError::WebSearchAssistantNotFound)?;
+        if !message.remote_mappings.contains_key(&instance_key) {
+            return Err(AppCoreError::WebSearchAssistantNotFound);
+        }
+        message.metadata.remove("openwebui.incomplete");
+        self.repository.save_conversation(conversation)?;
+        Ok(())
     }
 
     pub fn upload_conflict_as_new_remote(
