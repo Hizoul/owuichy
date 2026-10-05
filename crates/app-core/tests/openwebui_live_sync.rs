@@ -168,6 +168,22 @@ async fn live_upload_reads_back_exact_chat_then_deletes_only_its_probe() {
         "Readback verification response."
     );
 
+    app.rename_conversation(local_id, "Live rename acceptance probe")
+        .unwrap();
+    let rename_queue = app
+        .process_next_openwebui_sync(instance.id, 30_000)
+        .await
+        .unwrap()
+        .expect("rename should enqueue a sync update");
+    let renamed_local = app.load_conversation(local_id).unwrap().unwrap();
+    let renamed_remote = client.get_chat(&remote_chat_id).await.unwrap();
+    assert_eq!(rename_queue.state, SyncQueueState::Completed);
+    assert_eq!(renamed_local.title, "Live rename acceptance probe");
+    assert_eq!(
+        renamed_remote["chat"]["title"],
+        "Live rename acceptance probe"
+    );
+
     let mut live_conversation = app.load_conversation(local_id).unwrap().unwrap();
     let search_prompt = "Search the web for the latest Rust release and cite a source.";
     let search_parent = live_conversation.active_message_id;

@@ -19,7 +19,7 @@ Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without a
 | 3 — Web Search Routing | Verified complete (2026-10-04) | Live Open WebUI Search with >1 incremental delta, normalized source readback, synced assistant ID, QML one-shot toggle and direct default restoration |
 | 4 — Open WebUI Mode | Verified complete (2026-10-04) | Native Direct/Open WebUI mode and Open WebUI model selector; ordinary Search-off streaming on the same canonical synced conversation; live dual-mode disposable-chat test |
 | 5 — Production Chat | Verified complete (2026-10-05) | Safe Markdown/code/reasoning/citations, branch navigation/edit/regenerate, Direct and chat-scoped Open WebUI cancellation, bounded UTF-8 text attachments, model selection, durable retry/reconnect, redacted actionable errors and failed-prompt recovery; image/multimodal path intentionally deferred pending reliable capability negotiation |
-| 6 — Conduit/Open WebUI Parity | In progress (2026-10-05) | Non-destructive rename persists/reloads in app-core and native QML smoke; synced policy reuses durable conversation-upsert queue; folders/pins/tags/deletion deferred for protocol/conflict evaluation |
+| 6 — Conduit/Open WebUI Parity | In progress (2026-10-05) | Rename persists/reloads locally, native QML smoke succeeds, and live Open WebUI sync queue/readback verified the exact renamed title on a disposable chat; folders/pins/tags/deletion deferred pending protocol/conflict evaluation |
 | 7 — Omarchy | Not started | Thin shell integration and IPC |
 | 8 — Hardening | Not started | Security, performance, offline, packaging, crash recovery |
 | 9 — Optional Hermes | Not started | Independent adapter, only after core configurations are strong |
