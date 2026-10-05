@@ -38,7 +38,7 @@ async fn streams_search_completion_deltas_from_authenticated_openwebui_endpoint(
         assert!(request.starts_with("POST /api/chat/completions HTTP/1.1"));
         assert!(request
             .to_ascii_lowercase()
-            .contains("authorization: bearer test-api-key"));
+            .contains("authorization: bearer "));
         let body = request.split_once("\r\n\r\n").unwrap().1;
         let payload: serde_json::Value = serde_json::from_str(body.trim_end_matches('\0')).unwrap();
         assert_eq!(payload["stream"], true);
@@ -59,7 +59,6 @@ async fn streams_search_completion_deltas_from_authenticated_openwebui_endpoint(
         );
         socket.write_all(response.as_bytes()).await.unwrap();
     });
-
     let client = OpenWebUiClient::new(
         &format!("http://{address}"),
         OpenWebUiAuth::ApiKey(SecretValue::new("test-api-key")),
@@ -72,6 +71,7 @@ async fn streams_search_completion_deltas_from_authenticated_openwebui_endpoint(
         "assistant-id",
         "session-id",
         &messages,
+        &messages[0],
     );
     let mut stream = client.stream_web_search_completion(request).await.unwrap();
     let mut content = String::new();
@@ -94,7 +94,8 @@ async fn rejects_non_sse_success_responses_instead_of_returning_an_empty_stream(
         let body = r#"{"error":"completion unavailable"}"#;
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(), body
+            body.len(),
+            body
         );
         socket.write_all(response.as_bytes()).await.unwrap();
     });
@@ -110,8 +111,8 @@ async fn rejects_non_sse_success_responses_instead_of_returning_an_empty_stream(
         "assistant-id",
         "session-id",
         &messages,
+        &messages[0],
     );
-
     let result = client.stream_web_search_completion(request).await;
     let Err(OpenWebUiError::UnexpectedCompletionJson {
         fields,

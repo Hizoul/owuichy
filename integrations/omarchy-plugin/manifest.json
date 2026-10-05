@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "omarchy-owui.chat",
+  "name": "Omarchy Chat",
+  "version": "0.1.0",
+  "author": "Omarchy Chat contributors",
+  "description": "Thin Omarchy bar and panel controls for the native Omarchy Chat app.",
+  "kinds": ["bar-widget", "panel"],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml",
+    "panel": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Omarchy Chat",
+    "description": "Open the Omarchy Chat controls and native window.",
+    "category": "Apps",
+    "allowMultiple": false,
+    "defaultSection": "left"
+  }
+}

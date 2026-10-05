@@ -108,6 +108,7 @@ async fn task_ack_streams_incremental_chat_record_updates_until_tasks_finish() {
         "assistant-id",
         "session-id",
         &messages,
+        &messages[0],
     );
     let mut stream = client.stream_web_search_completion(request).await.unwrap();
     let mut content = String::new();

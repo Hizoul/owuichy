@@ -2,6 +2,7 @@
 mod smoke_server;
 
 mod markdown;
+mod omarchy_ipc;
 pub mod ui_backend;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QUrl};

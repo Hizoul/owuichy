@@ -6,6 +6,16 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 fn start_mock_server(request_count: usize) -> (String, JoinHandle<Vec<String>>) {
+    start_mock_server_with_config(
+        request_count,
+        r#"{"version":"0.11.4","features":{"web_search":true,"websocket":true}}"#,
+    )
+}
+
+fn start_mock_server_with_config(
+    request_count: usize,
+    config: &'static str,
+) -> (String, JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let base_url = format!("http://{address}");
@@ -20,9 +30,11 @@ fn start_mock_server(request_count: usize) -> (String, JoinHandle<Vec<String>>) 
             let response_body = if request.starts_with("POST /api/v1/auths/signin ") {
                 r#"{"token":"synthetic-jwt"}"#
             } else if request.starts_with("GET /api/config ") {
-                r#"{"version":"0.11.4","features":{"web_search":true,"websocket":true}}"#
+                config
             } else if request.starts_with("GET /api/models ") {
                 r#"{"data":[{"id":"model-a","name":"Model A"},{"id":"model-b"}]}"#
+            } else if request.starts_with("GET /api/v1/auths/ ") {
+                r#"{"role":"user","permissions":{"features":{"api_keys":true,"web_search":true}}}"#
             } else {
                 r#"{"error":"unexpected request"}"#
             };
@@ -111,6 +123,26 @@ async fn password_auth_discovers_models_and_server_capabilities() {
     let login: serde_json::Value = serde_json::from_str(login_body).unwrap();
     assert_eq!(login["email"], "user@example.test");
     assert_eq!(login["password"], "synthetic-password");
+}
+
+#[tokio::test]
+async fn discovers_web_search_from_user_permissions_when_public_config_omits_it() {
+    let (base_url, server) = start_mock_server_with_config(
+        3,
+        r#"{"version":"0.11.4","features":{"enable_websocket":true}}"#,
+    );
+    let client = OpenWebUiClient::new(
+        &base_url,
+        OpenWebUiAuth::ApiKey(SecretValue::new("synthetic-api-key")),
+    )
+    .unwrap();
+
+    let capabilities = client.discover_capabilities().await.unwrap();
+    assert_eq!(capabilities.web_search, Some(true));
+    let requests = server.join().unwrap();
+    assert!(requests
+        .iter()
+        .any(|request| request.starts_with("GET /api/v1/auths/ ")));
 }
 
 #[tokio::test]

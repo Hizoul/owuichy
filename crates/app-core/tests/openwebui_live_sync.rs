@@ -46,25 +46,29 @@ impl Drop for RemoteChatCleanup {
 }
 
 #[tokio::test]
-#[ignore = "requires OWUI_USER/OWUI_PW, live network, and unlocked Secret Service"]
+#[ignore = "requires OWUI_API_KEY or OWUI_USER/OWUI_PW, live network, and unlocked Secret Service"]
 async fn live_upload_reads_back_exact_chat_then_deletes_only_its_probe() {
     let base_url =
         std::env::var("OWUI_BASE_URL").unwrap_or_else(|_| "https://chat.mmb2.click".to_owned());
-    let email = std::env::var("OWUI_USER").expect("OWUI_USER must be provided in the environment");
-    let password = std::env::var("OWUI_PW").expect("OWUI_PW must be provided in the environment");
+    let api_key = std::env::var("OWUI_API_KEY")
+        .ok()
+        .filter(|key| !key.trim().is_empty());
+    let auth = || match &api_key {
+        Some(key) => OpenWebUiAuth::ApiKey(SecretValue::new(key.clone())),
+        None => OpenWebUiAuth::Password {
+            email: std::env::var("OWUI_USER")
+                .expect("OWUI_USER must be provided without an API key"),
+            password: SecretValue::new(
+                std::env::var("OWUI_PW").expect("OWUI_PW must be provided without an API key"),
+            ),
+        },
+    };
     let database_path =
         std::env::temp_dir().join(format!("omarchy-live-sync-{}.sqlite3", Uuid::new_v4()));
     let _database_cleanup = TemporaryDatabase(database_path.clone());
     let mut app = AppCore::open(&database_path).unwrap();
     let instance = app
-        .save_openwebui_instance(
-            "Live sync acceptance probe",
-            base_url.clone(),
-            OpenWebUiAuth::Password {
-                email: email.clone(),
-                password: SecretValue::new(password.clone()),
-            },
-        )
+        .save_openwebui_instance("Live sync acceptance probe", base_url.clone(), auth())
         .unwrap();
     let _credential_cleanup = CredentialCleanup(instance.credential_id);
     app.discover_openwebui_capabilities(instance.id)
@@ -96,16 +100,7 @@ async fn live_upload_reads_back_exact_chat_then_deletes_only_its_probe() {
             .contains_key(&instance.id.to_string())));
     }
 
-    let client = Arc::new(
-        OpenWebUiClient::new(
-            &base_url,
-            OpenWebUiAuth::Password {
-                email: email.clone(),
-                password: SecretValue::new(password.clone()),
-            },
-        )
-        .unwrap(),
-    );
+    let client = Arc::new(OpenWebUiClient::new(&base_url, auth()).unwrap());
     let mut cleanup = RemoteChatCleanup {
         client: client.clone(),
         chat_id: None,
@@ -320,6 +315,11 @@ async fn live_upload_reads_back_exact_chat_then_deletes_only_its_probe() {
         .iter()
         .find(|message| message.id == assistant_message_id)
         .unwrap();
+    assert_eq!(
+        imported_search.active_message_id,
+        Some(assistant_message_id)
+    );
+    assert_eq!(imported_assistant.parent_id, Some(search_user_id));
     let remote_answer_chars = imported_assistant
         .content_blocks
         .iter()
@@ -426,6 +426,20 @@ async fn live_upload_reads_back_exact_chat_then_deletes_only_its_probe() {
         }
     }
     assert!(!ordinary_answer.trim().is_empty());
+    let remote_after_completion = client.get_chat(&remote_chat_id).await.unwrap();
+    let ordinary_parent_remote_id = ordinary_conversation
+        .messages
+        .iter()
+        .find(|message| message.id == ordinary_user_id)
+        .unwrap()
+        .remote_mappings[&instance.id.to_string()]
+        .clone();
+    assert_eq!(
+        remote_after_completion["chat"]["history"]["messages"]
+            [ordinary_remote_assistant_id.to_string()]["parentId"],
+        ordinary_parent_remote_id,
+        "the remote active assistant must remain linked to its user prompt"
+    );
     app.complete_openwebui_assistant_placeholder(
         &mut ordinary_conversation,
         ordinary_assistant_id,
@@ -436,6 +450,100 @@ async fn live_upload_reads_back_exact_chat_then_deletes_only_its_probe() {
         .import_openwebui_chat(instance.id, &remote_chat_id)
         .await
         .unwrap();
+    assert_eq!(
+        ordinary_imported.active_message_id,
+        Some(ordinary_assistant_id)
+    );
+    assert_eq!(
+        ordinary_imported
+            .messages
+            .iter()
+            .find(|message| message.id == ordinary_assistant_id)
+            .unwrap()
+            .parent_id,
+        Some(ordinary_user_id)
+    );
+    assert_eq!(
+        ordinary_imported
+            .messages
+            .iter()
+            .find(|message| message.id == ordinary_user_id)
+            .unwrap()
+            .parent_id,
+        Some(assistant_message_id)
+    );
+    let retained_local_turns = ordinary_imported
+        .messages
+        .iter()
+        .filter_map(|message| {
+            message.content_blocks.iter().find_map(|block| match block {
+                ContentBlock::Text(text) if !text.trim().is_empty() => Some(text.as_str()),
+                _ => None,
+            })
+        })
+        .collect::<Vec<_>>();
+    assert!(retained_local_turns
+        .iter()
+        .any(|text| text == &search_prompt));
+    assert!(retained_local_turns
+        .iter()
+        .any(|text| text == &ordinary_prompt));
+    for retained_assistant_id in [assistant_message_id, ordinary_assistant_id] {
+        let assistant = ordinary_imported
+            .messages
+            .iter()
+            .find(|message| message.id == retained_assistant_id)
+            .expect("both assistant turns should remain in local history");
+        assert!(assistant
+            .content_blocks
+            .iter()
+            .any(|block| { matches!(block, ContentBlock::Text(text) if !text.trim().is_empty()) }));
+    }
+    let remote_after_ordinary = client.get_chat(&remote_chat_id).await.unwrap();
+    let retained_remote_turns = remote_after_ordinary
+        .pointer("/chat/history/messages")
+        .and_then(serde_json::Value::as_object)
+        .expect("remote chat should retain its message tree")
+        .values()
+        .filter_map(|message| message.get("content").and_then(serde_json::Value::as_str))
+        .collect::<Vec<_>>();
+    assert!(retained_remote_turns
+        .iter()
+        .any(|text| text.contains(search_prompt)));
+    assert!(retained_remote_turns
+        .iter()
+        .any(|text| text.contains(ordinary_prompt)));
+    let remote_messages = remote_after_ordinary
+        .pointer("/chat/history/messages")
+        .and_then(serde_json::Value::as_object)
+        .expect("remote chat should retain its message tree");
+    let search_user_remote_id = &ordinary_imported
+        .messages
+        .iter()
+        .find(|message| message.id == search_user_id)
+        .unwrap()
+        .remote_mappings[&instance.id.to_string()];
+    assert_eq!(
+        remote_messages[&remote_assistant_id.to_string()]["parentId"],
+        *search_user_remote_id
+    );
+    assert_eq!(
+        remote_messages[&ordinary_parent_remote_id]["parentId"],
+        remote_assistant_id.to_string()
+    );
+    for retained_assistant_id in [assistant_message_id, ordinary_assistant_id] {
+        let assistant = ordinary_imported
+            .messages
+            .iter()
+            .find(|message| message.id == retained_assistant_id)
+            .unwrap();
+        let remote_id = &assistant.remote_mappings[&instance.id.to_string()];
+        let remote_assistant = &remote_messages[remote_id];
+        assert_eq!(remote_assistant["role"], "assistant");
+        assert!(remote_assistant["content"]
+            .as_str()
+            .is_some_and(|text| !text.trim().is_empty()));
+    }
     let ordinary_assistant = ordinary_imported
         .messages
         .iter()

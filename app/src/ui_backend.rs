@@ -106,6 +106,7 @@ pub mod qobject {
         #[qobject]
         #[qml_element]
         #[qproperty(QString, status)]
+        #[qproperty(bool, presentation_visible)]
         #[qproperty(bool, busy)]
         #[qproperty(bool, can_cancel)]
         #[qproperty(i32, completion_serial)]
@@ -155,6 +156,14 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "searchConversations"]
         fn search_conversations(self: Pin<&mut AppBackend>, query: QString);
+
+        #[qinvokable]
+        #[cxx_name = "startOmarchyIpc"]
+        fn start_omarchy_ipc(self: Pin<&mut AppBackend>);
+
+        #[qinvokable]
+        #[cxx_name = "toggleWindowPresentation"]
+        fn toggle_window_presentation(self: Pin<&mut AppBackend>);
 
         #[qinvokable]
         #[cxx_name = "loadOpenWebUiSettings"]
@@ -258,6 +267,7 @@ pub mod qobject {
 
 pub struct AppBackendRust {
     status: QString,
+    presentation_visible: bool,
     busy: bool,
     can_cancel: bool,
     completion_serial: i32,
@@ -304,6 +314,7 @@ impl Default for AppBackendRust {
     fn default() -> Self {
         Self {
             status: QString::from("Loading local history…"),
+            presentation_visible: true,
             busy: false,
             can_cancel: false,
             completion_serial: 0,
@@ -349,6 +360,42 @@ impl Default for AppBackendRust {
 }
 
 impl qobject::AppBackend {
+    pub fn toggle_window_presentation(mut self: Pin<&mut Self>) {
+        let visible = !*self.presentation_visible();
+        self.as_mut().set_presentation_visible(visible);
+    }
+
+    pub fn start_omarchy_ipc(self: Pin<&mut Self>) {
+        static IPC_STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        if IPC_STARTED.set(()).is_err() {
+            return;
+        }
+        let qt_thread = self.qt_thread();
+        thread::spawn(move || {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let receiver_thread = qt_thread.clone();
+            thread::spawn(move || {
+                while let Ok(request) = receiver.recv() {
+                    let _ = receiver_thread.queue(move |mut backend| match request {
+                        crate::omarchy_ipc::PresentationRequest::Present => {
+                            backend.as_mut().set_presentation_visible(true);
+                        }
+                        crate::omarchy_ipc::PresentationRequest::Hide => {
+                            backend.as_mut().set_presentation_visible(false);
+                        }
+                        crate::omarchy_ipc::PresentationRequest::Toggle => {
+                            let visible = !*backend.presentation_visible();
+                            backend.as_mut().set_presentation_visible(visible);
+                        }
+                    });
+                }
+            });
+            if let Err(error) = crate::omarchy_ipc::start(sender) {
+                eprintln!("Omarchy D-Bus IPC unavailable: {error}");
+            }
+        });
+    }
+
     pub fn search_conversations(mut self: Pin<&mut Self>, query: QString) {
         let query = query.to_string();
         let qt_thread = self.qt_thread();

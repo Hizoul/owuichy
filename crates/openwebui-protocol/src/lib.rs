@@ -142,6 +142,7 @@ struct WebSearchFeature {
 pub struct OpenWebUiCompletionRequest<'a> {
     pub model: &'a str,
     pub messages: &'a [Value],
+    pub user_message: &'a Value,
     pub stream: bool,
     pub chat_id: &'a str,
     pub id: &'a str,
@@ -156,10 +157,12 @@ impl<'a> OpenWebUiCompletionRequest<'a> {
         assistant_id: &'a str,
         session_id: &'a str,
         messages: &'a [Value],
+        user_message: &'a Value,
     ) -> Self {
         Self {
             model,
             messages,
+            user_message,
             stream: true,
             chat_id,
             id: assistant_id,
@@ -174,10 +177,12 @@ impl<'a> OpenWebUiCompletionRequest<'a> {
         assistant_id: &'a str,
         session_id: &'a str,
         messages: &'a [Value],
+        user_message: &'a Value,
     ) -> Self {
         Self {
             model,
             messages,
+            user_message,
             stream: true,
             chat_id,
             id: assistant_id,
@@ -492,19 +497,28 @@ impl OpenWebUiClient {
     pub async fn discover_capabilities(&self) -> Result<OpenWebUiCapabilities, OpenWebUiError> {
         let config = self.get_config().await?;
         let models = self.list_models().await?;
+        let configured_web_search = bool_at_paths(
+            &config,
+            &[
+                &["features", "web_search"],
+                &["features", "enable_web_search"],
+                &["web_search"],
+            ],
+        );
+        let web_search = if configured_web_search.is_some() {
+            configured_web_search
+        } else {
+            self.get_json("api/v1/auths/")
+                .await?
+                .pointer("/permissions/features/web_search")
+                .and_then(Value::as_bool)
+        };
         Ok(OpenWebUiCapabilities {
             version: config
                 .get("version")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
-            web_search: bool_at_paths(
-                &config,
-                &[
-                    &["features", "web_search"],
-                    &["features", "enable_web_search"],
-                    &["web_search"],
-                ],
-            ),
+            web_search,
             websocket: bool_at_paths(
                 &config,
                 &[

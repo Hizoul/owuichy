@@ -10,11 +10,20 @@ ApplicationWindow {
     height: 760
     minimumWidth: 760
     minimumHeight: 520
-    visible: true
+    visible: root.backend.presentation_visible
     title: qsTr("Omarchy Chat")
     color: "#17191f"
+    onVisibleChanged: {
+        if (visible)
+            root.requestActivate()
+    }
 
     readonly property AppBackend backend: AppBackend {}
+
+    Shortcut {
+        sequence: "Ctrl+Shift+Space"
+        onActivated: root.backend.toggleWindowPresentation()
+    }
     property bool smokeProviderRequested: false
     property bool smokeMessageRequested: false
     property bool smokeRenameRequested: false
@@ -718,6 +727,7 @@ ApplicationWindow {
     }
 
     Component.onCompleted: {
+        root.backend.startOmarchyIpc()
         root.backend.loadOpenWebUiSettings()
         if (Qt.application.arguments.includes("--smoke-test")) {
             root.backend.createConversation("Smoke conversation")

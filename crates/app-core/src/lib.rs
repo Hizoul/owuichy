@@ -986,12 +986,15 @@ impl AppCore {
             return Err(AppCoreError::SyncPolicyDoesNotAllowUpload);
         }
         let assistant_remote_id = assistant_id.to_string();
-        if !conversation.messages.iter().any(|message| {
-            message.role == MessageRole::Assistant
-                && message.remote_mappings.get(&instance_key) == Some(&assistant_remote_id)
-        }) {
-            return Err(AppCoreError::OpenWebUiAssistantNotFound);
-        }
+        let local_assistant = conversation
+            .messages
+            .iter()
+            .find(|message| {
+                message.role == MessageRole::Assistant
+                    && message.remote_mappings.get(&instance_key) == Some(&assistant_remote_id)
+            })
+            .ok_or(AppCoreError::OpenWebUiAssistantNotFound)?;
+        let user_id = local_assistant.parent_id;
         let instance = self
             .repository
             .load_openwebui_instance(instance_id)?
@@ -1032,6 +1035,13 @@ impl AppCore {
         let conversation = self
             .load_conversation(conversation_id)?
             .ok_or(AppCoreError::ConversationNotFound(conversation_id))?;
+        let user_remote_id = conversation
+            .messages
+            .iter()
+            .find(|message| Some(message.id) == user_id && message.role == MessageRole::User)
+            .and_then(|message| message.remote_mappings.get(&instance_key))
+            .ok_or(AppCoreError::OpenWebUiAssistantNotFound)?
+            .clone();
         let chat_id = conversation
             .remote_mappings
             .get(&instance_key)
@@ -1045,6 +1055,9 @@ impl AppCore {
             .and_then(|chat| chat.get("history"))
             .and_then(|history| history.get("messages"))
             .and_then(|messages| messages.get(&assistant_id));
+        let remote_user = remote
+            .pointer("/chat/history/messages")
+            .and_then(|messages| messages.get(&user_remote_id));
         if remote
             .pointer("/chat/history/currentId")
             .and_then(Value::as_str)
@@ -1057,6 +1070,14 @@ impl AppCore {
                 .and_then(|message| message.get("done"))
                 .and_then(Value::as_bool)
                 != Some(false)
+            || remote_assistant
+                .and_then(|message| message.get("parentId"))
+                .and_then(Value::as_str)
+                != Some(user_remote_id.as_str())
+            || remote_user
+                .and_then(|message| message.get("role"))
+                .and_then(Value::as_str)
+                != Some("user")
         {
             return Err(AppCoreError::OpenWebUiAssistantNotFound);
         }
@@ -1081,6 +1102,7 @@ impl AppCore {
                 &assistant_id,
                 &session_id,
                 &messages,
+                remote_user.unwrap(),
             )
         } else {
             OpenWebUiCompletionRequest::chat(
@@ -1089,6 +1111,7 @@ impl AppCore {
                 &assistant_id,
                 &session_id,
                 &messages,
+                remote_user.unwrap(),
             )
         };
         Ok(client.stream_chat_completion(request).await?)
