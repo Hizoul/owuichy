@@ -70,6 +70,15 @@ pub struct ConversationSummary {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConversationSearchResult {
+    pub conversation_id: ConversationId,
+    pub title: String,
+    pub updated_at_ms: i64,
+    pub message_id: Option<MessageId>,
+    pub excerpt: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProviderProfile {
     pub id: Uuid,
     pub name: String,
@@ -171,6 +180,77 @@ impl SqliteRepository {
                 ON messages(conversation_id, sequence);
             CREATE INDEX IF NOT EXISTS conversations_by_updated
                 ON conversations(updated_at_ms DESC);
+            CREATE VIRTUAL TABLE IF NOT EXISTS conversation_title_search
+                USING fts5(conversation_id UNINDEXED, title);
+            CREATE VIRTUAL TABLE IF NOT EXISTS message_search
+                USING fts5(conversation_id UNINDEXED, message_id UNINDEXED, body);
+            CREATE TABLE IF NOT EXISTS local_schema_metadata (
+                key TEXT PRIMARY KEY NOT NULL,
+                value TEXT NOT NULL
+            );
+            CREATE TRIGGER IF NOT EXISTS conversations_search_ai AFTER INSERT ON conversations BEGIN
+                INSERT INTO conversation_title_search(conversation_id, title)
+                VALUES (new.id, new.title);
+            END;
+            CREATE TRIGGER IF NOT EXISTS conversations_search_au AFTER UPDATE OF title ON conversations BEGIN
+                DELETE FROM conversation_title_search WHERE conversation_id = old.id;
+                INSERT INTO conversation_title_search(conversation_id, title)
+                VALUES (new.id, new.title);
+            END;
+            CREATE TRIGGER IF NOT EXISTS conversations_search_ad AFTER DELETE ON conversations BEGIN
+                DELETE FROM conversation_title_search WHERE conversation_id = old.id;
+            END;
+            DROP TRIGGER IF EXISTS messages_search_ai;
+            DROP TRIGGER IF EXISTS messages_search_au;
+            DROP TRIGGER IF EXISTS messages_search_ad;
+            CREATE TRIGGER IF NOT EXISTS messages_search_v2_ai AFTER INSERT ON messages BEGIN
+                INSERT INTO message_search(conversation_id, message_id, body)
+                VALUES (
+                    new.conversation_id,
+                    new.message_id,
+                    COALESCE((
+                        SELECT group_concat(CASE json_extract(block.value, '$.type')
+                            WHEN 'text' THEN json_extract(block.value, '$.value')
+                            WHEN 'reasoning' THEN json_extract(block.value, '$.value')
+                            WHEN 'source' THEN printf('%s %s %s',
+                                json_extract(block.value, '$.value.title'),
+                                json_extract(block.value, '$.value.url'),
+                                json_extract(block.value, '$.value.snippet'))
+                            WHEN 'attachment' THEN printf('%s %s',
+                                json_extract(block.value, '$.value.name'),
+                                json_extract(block.value, '$.value.contents'))
+                            ELSE '' END, ' ')
+                        FROM json_each(new.content_blocks_json) AS block
+                    ), '')
+                );
+            END;
+            CREATE TRIGGER IF NOT EXISTS messages_search_v2_au AFTER UPDATE OF content_blocks_json ON messages BEGIN
+                DELETE FROM message_search
+                WHERE conversation_id = old.conversation_id AND message_id = old.message_id;
+                INSERT INTO message_search(conversation_id, message_id, body)
+                VALUES (
+                    new.conversation_id,
+                    new.message_id,
+                    COALESCE((
+                        SELECT group_concat(CASE json_extract(block.value, '$.type')
+                            WHEN 'text' THEN json_extract(block.value, '$.value')
+                            WHEN 'reasoning' THEN json_extract(block.value, '$.value')
+                            WHEN 'source' THEN printf('%s %s %s',
+                                json_extract(block.value, '$.value.title'),
+                                json_extract(block.value, '$.value.url'),
+                                json_extract(block.value, '$.value.snippet'))
+                            WHEN 'attachment' THEN printf('%s %s',
+                                json_extract(block.value, '$.value.name'),
+                                json_extract(block.value, '$.value.contents'))
+                            ELSE '' END, ' ')
+                        FROM json_each(new.content_blocks_json) AS block
+                    ), '')
+                );
+            END;
+            CREATE TRIGGER IF NOT EXISTS messages_search_v2_ad AFTER DELETE ON messages BEGIN
+                DELETE FROM message_search
+                WHERE conversation_id = old.conversation_id AND message_id = old.message_id;
+            END;
             CREATE TABLE IF NOT EXISTS provider_profiles (
                 id TEXT PRIMARY KEY NOT NULL,
                 name TEXT NOT NULL,
@@ -254,6 +334,42 @@ impl SqliteRepository {
             connection.execute(
                 "ALTER TABLE conversations ADD COLUMN sync_instance_id TEXT",
                 [],
+            )?;
+        }
+        let search_index_version: Option<String> = connection
+            .query_row(
+                "SELECT value FROM local_schema_metadata WHERE key = 'search_index_version'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if search_index_version.as_deref() != Some("2") {
+            connection.execute_batch(
+                "BEGIN IMMEDIATE;
+                DELETE FROM conversation_title_search;
+                DELETE FROM message_search;
+                INSERT INTO conversation_title_search(conversation_id, title)
+                    SELECT id, title FROM conversations;
+                INSERT INTO message_search(conversation_id, message_id, body)
+                    SELECT m.conversation_id, m.message_id,
+                        COALESCE((
+                            SELECT group_concat(CASE json_extract(block.value, '$.type')
+                                WHEN 'text' THEN json_extract(block.value, '$.value')
+                                WHEN 'reasoning' THEN json_extract(block.value, '$.value')
+                                WHEN 'source' THEN printf('%s %s %s',
+                                    json_extract(block.value, '$.value.title'),
+                                    json_extract(block.value, '$.value.url'),
+                                    json_extract(block.value, '$.value.snippet'))
+                                WHEN 'attachment' THEN printf('%s %s',
+                                    json_extract(block.value, '$.value.name'),
+                                    json_extract(block.value, '$.value.contents'))
+                                ELSE '' END, ' ')
+                            FROM json_each(m.content_blocks_json) AS block
+                        ), '')
+                    FROM messages m;
+                INSERT OR REPLACE INTO local_schema_metadata(key, value)
+                    VALUES ('search_index_version', '2');
+                COMMIT;",
             )?;
         }
         Ok(Self { connection })
@@ -478,6 +594,64 @@ impl SqliteRepository {
                 },
             )
             .collect()
+    }
+
+    pub fn search_conversations(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<ConversationSearchResult>, StorageError> {
+        let terms = query
+            .split_whitespace()
+            .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        if terms.is_empty() {
+            return Ok(Vec::new());
+        }
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let mut statement = self.connection.prepare(
+            "SELECT conversation_id, title, updated_at_ms, message_id, excerpt
+             FROM (
+                 SELECT c.id AS conversation_id, c.title, c.updated_at_ms,
+                        NULL AS message_id,
+                        snippet(conversation_title_search, 1, '', '', '…', 12) AS excerpt
+                 FROM conversation_title_search
+                 JOIN conversations c ON c.id = conversation_title_search.conversation_id
+                 WHERE conversation_title_search MATCH ?1
+                 UNION ALL
+                 SELECT c.id AS conversation_id, c.title, c.updated_at_ms,
+                        message_search.message_id,
+                        snippet(message_search, 2, '', '', '…', 12) AS excerpt
+                 FROM message_search
+                 JOIN conversations c ON c.id = message_search.conversation_id
+                 WHERE message_search MATCH ?1
+             )
+             ORDER BY updated_at_ms DESC, conversation_id
+             LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![terms, limit], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (conversation_id, title, updated_at_ms, message_id, excerpt) = row?;
+            Ok(ConversationSearchResult {
+                conversation_id: ConversationId(Uuid::parse_str(&conversation_id)?),
+                title,
+                updated_at_ms,
+                message_id: message_id
+                    .map(|message_id| Uuid::parse_str(&message_id).map(MessageId))
+                    .transpose()?,
+                excerpt,
+            })
+        })
+        .collect()
     }
 
     pub fn save_provider_profile(&mut self, profile: &ProviderProfile) -> Result<(), StorageError> {

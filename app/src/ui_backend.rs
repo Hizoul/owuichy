@@ -142,11 +142,19 @@ pub mod qobject {
         #[qproperty(QString, sync_status)]
         #[qproperty(bool, web_search_available)]
         #[qproperty(QStringList, conversation_sync_states)]
+        #[qproperty(QStringList, local_search_ids)]
+        #[qproperty(QStringList, local_search_titles)]
+        #[qproperty(QStringList, local_search_excerpts)]
+        #[qproperty(QString, local_search_query)]
         type AppBackend = super::AppBackendRust;
 
         #[qinvokable]
         #[cxx_name = "loadConversations"]
         fn load_conversations(self: Pin<&mut AppBackend>);
+
+        #[qinvokable]
+        #[cxx_name = "searchConversations"]
+        fn search_conversations(self: Pin<&mut AppBackend>, query: QString);
 
         #[qinvokable]
         #[cxx_name = "loadOpenWebUiSettings"]
@@ -286,6 +294,10 @@ pub struct AppBackendRust {
     sync_status: QString,
     web_search_available: bool,
     conversation_sync_states: QStringList,
+    local_search_ids: QStringList,
+    local_search_titles: QStringList,
+    local_search_excerpts: QStringList,
+    local_search_query: QString,
 }
 
 impl Default for AppBackendRust {
@@ -328,11 +340,75 @@ impl Default for AppBackendRust {
             sync_status: QString::from("Local Only"),
             web_search_available: false,
             conversation_sync_states: QStringList::default(),
+            local_search_ids: QStringList::default(),
+            local_search_titles: QStringList::default(),
+            local_search_excerpts: QStringList::default(),
+            local_search_query: QString::default(),
         }
     }
 }
 
 impl qobject::AppBackend {
+    pub fn search_conversations(mut self: Pin<&mut Self>, query: QString) {
+        let query = query.to_string();
+        let qt_thread = self.qt_thread();
+        if query.trim().is_empty() {
+            self.as_mut().set_local_search_query(QString::default());
+            self.as_mut().set_local_search_ids(QStringList::default());
+            self.as_mut()
+                .set_local_search_titles(QStringList::default());
+            self.as_mut()
+                .set_local_search_excerpts(QStringList::default());
+            return;
+        }
+
+        thread::spawn(move || {
+            let result = (|| {
+                let path = database_file()?;
+                let app = AppCore::open(path).map_err(|error| error.to_string())?;
+                let results = app
+                    .search_conversations(&query, 50)
+                    .map_err(|error| error.to_string())?;
+                Ok::<_, String>((
+                    query,
+                    results
+                        .iter()
+                        .map(|result| result.conversation_id.to_string())
+                        .collect::<Vec<_>>(),
+                    results
+                        .iter()
+                        .map(|result| result.title.clone())
+                        .collect::<Vec<_>>(),
+                    results
+                        .iter()
+                        .map(|result| result.excerpt.clone())
+                        .collect::<Vec<_>>(),
+                ))
+            })();
+
+            let _ = qt_thread.queue(move |mut backend| match result {
+                Ok((query, ids, titles, excerpts)) => {
+                    if std::env::var_os("OMARCHY_OWUI_SMOKE_TEST").is_some()
+                        && ids.contains(&backend.active_conversation_id().to_string())
+                    {
+                        println!("LOCAL_SEARCH_READY");
+                    }
+                    backend.as_mut().set_local_search_ids(to_qstring_list(ids));
+                    backend
+                        .as_mut()
+                        .set_local_search_titles(to_qstring_list(titles));
+                    backend
+                        .as_mut()
+                        .set_local_search_excerpts(to_qstring_list(excerpts));
+                    backend
+                        .as_mut()
+                        .set_local_search_query(QString::from(query.as_str()));
+                }
+                Err(error) => backend.as_mut().set_status(QString::from(error.as_str())),
+            });
+        });
+    }
+
     pub fn load_conversations(mut self: Pin<&mut Self>) {
         if *self.busy() {
             return;

@@ -13,8 +13,9 @@ use omarchy_owui_secret_storage::{
     CredentialId, KeyringSecretStore, SecretStorageError, SecretValue,
 };
 use omarchy_owui_storage::{
-    ConversationSummary, OpenWebUiAuthMode, OpenWebUiInstance, ProviderProfile, SqliteRepository,
-    StorageError, SyncObjectType, SyncOperation, SyncQueueItem, SyncQueueState,
+    ConversationSearchResult, ConversationSummary, OpenWebUiAuthMode, OpenWebUiInstance,
+    ProviderProfile, SqliteRepository, StorageError, SyncObjectType, SyncOperation, SyncQueueItem,
+    SyncQueueState,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -32,6 +33,25 @@ static TEMPORARY_CONVERSATIONS: OnceLock<Mutex<HashMap<ConversationId, Conversat
 
 fn temporary_conversations() -> &'static Mutex<HashMap<ConversationId, Conversation>> {
     TEMPORARY_CONVERSATIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn searchable_blocks(blocks: &[ContentBlock]) -> String {
+    blocks
+        .iter()
+        .map(|block| match block {
+            ContentBlock::Text(text) | ContentBlock::Reasoning(text) => text.clone(),
+            ContentBlock::Source(source) => format!(
+                "{} {} {}",
+                source.title,
+                source.url,
+                source.snippet.as_deref().unwrap_or_default()
+            ),
+            ContentBlock::Attachment(attachment) => {
+                format!("{} {}", attachment.name, attachment.contents)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[derive(Debug, Error)]
@@ -406,6 +426,56 @@ impl AppCore {
         summaries.sort_by_key(|summary| std::cmp::Reverse(summary.updated_at_ms));
         summaries.truncate(limit);
         Ok(summaries)
+    }
+
+    pub fn search_conversations(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<ConversationSearchResult>, AppCoreError> {
+        let mut results = self
+            .repository
+            .search_conversations(query, limit.saturating_add(100))?;
+        let terms = query
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect::<Vec<_>>();
+        if terms.is_empty() {
+            return Ok(Vec::new());
+        }
+        let temporary = temporary_conversations()
+            .lock()
+            .expect("temporary conversation mutex poisoned");
+        for conversation in temporary.values() {
+            let title_matches = terms
+                .iter()
+                .all(|term| conversation.title.to_lowercase().contains(term));
+            if title_matches {
+                results.push(ConversationSearchResult {
+                    conversation_id: conversation.id,
+                    title: conversation.title.clone(),
+                    updated_at_ms: conversation.updated_at_ms,
+                    message_id: None,
+                    excerpt: conversation.title.clone(),
+                });
+            }
+            for message in &conversation.messages {
+                let excerpt = searchable_blocks(&message.content_blocks);
+                let content = excerpt.to_lowercase();
+                if terms.iter().all(|term| content.contains(term)) {
+                    results.push(ConversationSearchResult {
+                        conversation_id: conversation.id,
+                        title: conversation.title.clone(),
+                        updated_at_ms: conversation.updated_at_ms,
+                        message_id: Some(message.id),
+                        excerpt: excerpt.chars().take(160).collect(),
+                    });
+                }
+            }
+        }
+        results.sort_by_key(|result| std::cmp::Reverse(result.updated_at_ms));
+        results.truncate(limit);
+        Ok(results)
     }
 
     pub fn save_provider_profile(

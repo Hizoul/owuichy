@@ -1,6 +1,6 @@
 # Architecture
 
-**Status:** Milestones 0–2 are verified complete. M2 includes live Open WebUI import and exact upload/readback verification; M3 Web Search Routing is in progress. Search source-card rendering remains an M3 acceptance item. Scope is governed by `../PROJECT_GOAL.md`.
+**Status:** Milestones 0–6 are verified complete; M7 Omarchy shell integration is in progress. Scope is governed by `../PROJECT_GOAL.md`.
 
 ## Product boundary
 Native Linux Rust core and Qt Quick/QML presentation. Direct inference is the normal path. SQLite is primary local persistence. Open WebUI is an optional sync target and the delegated capability execution path when explicitly requested. It is not a mandatory intermediary for ordinary hybrid inference. No browser UI, local tool runtime, or locally implemented Open WebUI capabilities.
@@ -59,7 +59,7 @@ The live disposable-chat acceptance observed multiple incremental deltas with `n
 ## Milestone 4 — Open WebUI inference mode
 The composer can choose Direct or Open WebUI inference independently of the conversation’s sync policy. Open WebUI mode uses the selected instance model and the same canonical active branch, synced chat mapping, incomplete assistant placeholder, queue/readback preflight, task/SSE stream, and final import as Search; its request explicitly sets `features.web_search=false`. Search remains a one-turn capability override. Both Open WebUI routes are gated on Synced policy and a selected instance so Local Only/Temporary turns cannot be uploaded implicitly. The live disposable test completed Search followed by a normal Open WebUI turn on the same conversation. Direct remains the default.
 
-Milestones 0–5 are verified; M6 Conduit/Open WebUI parity evaluation is current.
+Milestones 0–6 are verified; M7 Omarchy shell integration is current.
 
 ## Milestone 5 — production chat (verified complete, 2026-10-05)
 The first production-chat slices render assistant Markdown, fenced code, reasoning, and normalized sources. Rust `pulldown-cmark` converts CommonMark/GFM to HTML; the parser drops raw HTML, strips image destinations while retaining alt text, and preserves only HTTP(S) links. Source titles/snippets/URLs are HTML-escaped before RichText insertion; the QML link handler opens HTTP(S) only. The transcript projects only the active ancestry while SQLite retains all branches. Previous/Next controls select sibling responses and move the active tip to that branch’s deepest descendant; Synced conversations enqueue the updated active tip. Edit & Resubmit appends a revised User message under the original parent, preserving the original branch rather than mutating it. Regenerate creates a sibling assistant under the same User node without duplicating the prompt. Direct-mode Stop interrupts a pending stream read and retains partial persisted output. For Synced Open WebUI turns, Stop uses the owner-scoped `POST /api/tasks/chat/{chat_id}/stop`, then reads the chat task list until empty; it never calls the global task-ID stop endpoint. The v0.11.4 tagged handler and a live disposable-chat test verified this path. Open WebUI task Stop is exposed only after the task starts; if the stop request/readback fails, the local partial row remains and the error is shown.
@@ -70,8 +70,15 @@ Turn failures now map to redacted, actionable status guidance rather than echoin
 
 Tests cover code/security, source/attachment rendering, file validation/staging limits, attachment prompt/export/import round-trips, edit/regenerate branch identity, cancellation interruption, safe actionable errors, and QML smoke. Image/multimodal attachments remain deferred pending reliable capability negotiation and a versioned Open WebUI upload probe.
 
-## Milestone 6 — Conduit/Open WebUI parity evaluation (in progress)
-Parity work is evaluated individually for usefulness, complexity, native UX, maintenance cost, and whether Open WebUI can handle it. Conversation rename is the first selected feature: it is non-destructive, persists locally first, and reuses the existing conversation upsert queue for Synced policy. The title change increments the conversation update time; Local Only stays local and Temporary remains session-only. App-core close/reopen and QML smoke tests passed; a live test through `OWUI_HOST` verified queue completion and exact title readback from a disposable Open WebUI chat. Folders, pins, tags, and delete are deferred until server protocol support and conflict/tombstone behavior are defined.
+## Milestone 6 — Conduit/Open WebUI parity evaluation (verified complete)
+Parity work is evaluated individually for usefulness, complexity, native UX, maintenance cost, and whether Open WebUI can handle it. Conversation rename is non-destructive, persists locally first, and reuses the existing conversation upsert queue for Synced policy. App-core persistence, native QML smoke, and live queue completion/exact title readback on a disposable Open WebUI chat passed.
+
+Local history search is a native-only, backend-independent feature. SQLite FTS5 indexes conversation titles and human-readable message-block text; triggers keep the indexes in step with inserts, streaming content edits, renames, and deletes. A versioned transaction rebuilds/backfills the index once for existing databases. Search runs off the UI thread, returns title/snippet hits, and does not issue network requests. Temporary conversations are searched from their process-memory map and never added to the SQLite index. The QML smoke searches the streamed mock response and verifies the active local conversation appears in results. Tests cover title/message matches, readable excerpts, index update/delete behavior, persistent search, and Temporary-session privacy.
+
+Folders, pins, tags, and delete are deferred: they need versioned server metadata mapping or explicit tombstone/conflict semantics. Notes, channels, workspace tools, and local agent runtime remain outside the intentionally focused product boundary.
+
+## Milestone 7 — Omarchy integration (in progress)
+The desktop application remains a normal native application. The Omarchy layer must be a small, disposable shell plugin and use IPC (prefer D-Bus if suitable); it must not contain storage, credentials, authentication, network, synchronization, inference, or search logic. Initial implementation will verify installed Omarchy conventions and expose only thin show/hide or presentation requests through the application-owned IPC service.
 
 ## Sources (consulted 2026-10-04)
 - Open WebUI API endpoints: https://docs.openwebui.com/reference/api-endpoints

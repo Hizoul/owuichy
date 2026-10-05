@@ -23,6 +23,10 @@ if [[ "$smoke_output" != *DIRECT_STREAM_READY* ]]; then
     printf 'smoke app did not complete a streamed assistant turn\n' >&2
     exit 1
 fi
+if [[ "$smoke_output" != *LOCAL_SEARCH_READY* ]]; then
+    printf 'smoke app did not find the streamed response in local history\n' >&2
+    exit 1
+fi
 database="$test_data/omarchy-owui/client.sqlite3"
 if [[ ! -s "$database" ]]; then
     printf 'smoke app did not create its local database\n' >&2

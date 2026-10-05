@@ -20,7 +20,7 @@ This is an evaluation matrix, not a promise to port Conduit. Flutter/Dart archit
 | Folders, pins, tags, delete | Useful, but higher protocol/conflict cost | Evaluate individually | Bidirectional eventually | Server-side | Open WebUI chat metadata APIs | Deferred | Deletion needs explicit tombstone/conflict behavior; folders/pins/tags require versioned server mapping | Not yet |
 | Attachments/multimodal | Useful, later milestone | Text files | Text files | Server/provider dependent | Text blocks locally; Open WebUI chat text marker | M5 bounded UTF-8 text slice verified (2026-10-05) | UTF-8 only, 512 KiB/file, 1 MiB/turn; images/binary/files API pending | File limit/staging tests; Direct + Open WebUI serialization/import |
 | Notes/channels/workspace/tools/Hermes agent | Not initial parity target | No | No | Open WebUI owns these; no dedicated UI initially | Open WebUI APIs | Out of initial scope | Do not copy Conduit's expanded feature surface or build local tool runtime | Not applicable |
-| Local search / command palette / keyboard-first Qt UX | Relevant native UX | Yes | Yes | Yes | Local index/UI | Later UI work | Linux desktop-specific interaction | Not yet |
+| Local conversation/message search | Relevant native UX | Yes | Yes | Yes | SQLite FTS5 + native QML | M6 verified (2026-10-05) | Searches title and human-readable content locally; Temporary sessions remain in-memory; command palette/keyboard shortcuts remain later work | Storage index lifecycle tests, Temporary privacy test, and native QML smoke |
 
 ## Known reference edge cases
 - Conduit is a fast-moving project and currently supports multiple backend modes and a broader scope than this product. Pin observations to upstream revision before detailed parity decisions.

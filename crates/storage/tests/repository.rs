@@ -126,6 +126,79 @@ fn lists_conversations_by_recent_activity() {
     assert_eq!(listed[0].title, "Newer");
 }
 
+#[test]
+fn searches_conversation_titles_and_message_text() {
+    let mut matching = Conversation::new("Project notes");
+    matching
+        .append_message(
+            None,
+            MessageRole::User,
+            vec![ContentBlock::Text("needle in the transcript".into())],
+            None,
+            None,
+        )
+        .unwrap();
+    let title_match = Conversation::new("needle in title");
+    let unrelated = Conversation::new("Another chat");
+
+    let mut repository = SqliteRepository::open_in_memory().unwrap();
+    repository.save_conversation(&matching).unwrap();
+    repository.save_conversation(&title_match).unwrap();
+    repository.save_conversation(&unrelated).unwrap();
+
+    let results = repository.search_conversations("needle", 10).unwrap();
+
+    assert_eq!(results.len(), 2);
+    assert!(results
+        .iter()
+        .any(|result| result.conversation_id == matching.id));
+    assert!(results
+        .iter()
+        .any(|result| result.conversation_id == title_match.id));
+    let message_result = results
+        .iter()
+        .find(|result| result.message_id.is_some())
+        .unwrap();
+    assert!(message_result.excerpt.contains("needle in the transcript"));
+    assert!(!message_result.excerpt.contains("\"type\""));
+}
+
+#[test]
+fn search_index_tracks_renames_message_edits_and_deletions() {
+    let mut conversation = Conversation::new("old topic");
+    conversation
+        .append_message(
+            None,
+            MessageRole::User,
+            vec![ContentBlock::Text("old body".into())],
+            None,
+            None,
+        )
+        .unwrap();
+    let mut repository = SqliteRepository::open_in_memory().unwrap();
+    repository.save_conversation(&conversation).unwrap();
+
+    conversation.title = "new topic".into();
+    conversation.messages[0].content_blocks = vec![ContentBlock::Text("new body".into())];
+    repository.save_conversation(&conversation).unwrap();
+
+    assert!(repository
+        .search_conversations("old", 10)
+        .unwrap()
+        .is_empty());
+    let title_hit = repository.search_conversations("topic", 10).unwrap();
+    assert_eq!(title_hit.len(), 1);
+    assert!(title_hit[0].message_id.is_none());
+    let message_hit = repository.search_conversations("body", 10).unwrap();
+    assert_eq!(message_hit.len(), 1);
+    assert!(message_hit[0].message_id.is_some());
+    repository.delete_conversation(conversation.id).unwrap();
+    assert!(repository
+        .search_conversations("topic", 10)
+        .unwrap()
+        .is_empty());
+}
+
 struct TemporaryDatabase(PathBuf);
 
 impl Drop for TemporaryDatabase {

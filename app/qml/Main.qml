@@ -18,8 +18,17 @@ ApplicationWindow {
     property bool smokeProviderRequested: false
     property bool smokeMessageRequested: false
     property bool smokeRenameRequested: false
+    property bool smokeSearchRequested: false
+
     property string pendingTemporaryConversationId: ""
     property string pendingConflictConversationId: ""
+
+    Timer {
+        interval: 100
+        repeat: true
+        running: Qt.application.arguments.includes("--smoke-test")
+        onTriggered: root.completeSmokeWhenReady()
+    }
 
     FileDialog {
         id: textAttachmentDialog
@@ -117,7 +126,14 @@ ApplicationWindow {
         if (!root.backend.busy
                 && root.backend.message_lines.join(" ").includes("Smoke response")) {
             if (root.backend.conversation_titles.indexOf("Smoke renamed") >= 0) {
-                Qt.quit()
+                if (!root.smokeSearchRequested) {
+                    root.smokeSearchRequested = true
+                    root.backend.searchConversations("Smoke response")
+                } else if (root.backend.local_search_query === "Smoke response"
+                           && root.backend.local_search_ids.indexOf(
+                               root.backend.active_conversation_id) >= 0) {
+                    Qt.quit()
+                }
             } else if (!root.smokeRenameRequested) {
                 root.smokeRenameRequested = true
                 root.backend.renameConversation(
@@ -185,11 +201,24 @@ ApplicationWindow {
                             && root.backend.active_conversation_id.length > 0
                         onClicked: renameConversationDialog.open()
                     }
+                    TextField {
+                        id: localSearchField
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("Search local history")
+                        onTextEdited: localSearchDebounce.restart()
+                    }
+                    Timer {
+                        id: localSearchDebounce
+                        interval: 250
+                        repeat: false
+                        onTriggered: root.backend.searchConversations(localSearchField.text)
+                    }
                     ListView {
                         id: conversationList
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         clip: true
+                        visible: localSearchField.text.trim().length === 0
                         model: root.backend.conversation_titles
                         delegate: ItemDelegate {
                             required property int index
@@ -210,6 +239,49 @@ ApplicationWindow {
                             highlighted: root.backend.active_conversation_id === root.backend.conversation_ids[index]
                             onClicked: root.backend.selectConversation(root.backend.conversation_ids[index])
                         }
+                    }
+                    ListView {
+                        id: localSearchList
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        visible: localSearchField.text.trim().length > 0
+                            && root.backend.local_search_query === localSearchField.text
+                        model: root.backend.local_search_titles
+                        delegate: ItemDelegate {
+                            required property int index
+                            width: localSearchList.width
+                            contentItem: ColumnLayout {
+                                spacing: 3
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: modelData
+                                    elide: Text.ElideRight
+                                    font.weight: Font.DemiBold
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: root.backend.local_search_excerpts[index]
+                                    elide: Text.ElideRight
+                                    maximumLineCount: 2
+                                    wrapMode: Text.Wrap
+                                    color: "#aeb6c4"
+                                    font.pixelSize: 11
+                                }
+                            }
+                            onClicked: {
+                                root.backend.selectConversation(root.backend.local_search_ids[index])
+                                localSearchField.clear()
+                            }
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: localSearchField.text.trim().length > 0
+                            && root.backend.local_search_query === localSearchField.text
+                            && root.backend.local_search_titles.length === 0
+                        text: qsTr("No matching local history")
+                        color: "#aeb6c4"
                     }
                     GroupBox {
                         Layout.fillWidth: true
