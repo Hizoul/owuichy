@@ -18,7 +18,7 @@ Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without a
 | 2 — Hybrid Synchronization | Verified complete (2026-10-04) | Live import/upload exact readback; durable queue/retry; Temporary session semantics; conflict UI/recovery; full native and Rust verification |
 | 3 — Web Search Routing | Verified complete (2026-10-04) | Live Open WebUI Search with >1 incremental delta, normalized source readback, synced assistant ID, QML one-shot toggle and direct default restoration |
 | 4 — Open WebUI Mode | Verified complete (2026-10-04) | Native Direct/Open WebUI mode and Open WebUI model selector; ordinary Search-off streaming on the same canonical synced conversation; live dual-mode disposable-chat test |
-| 5 — Production Chat | In progress (2026-10-04) | Safe Markdown/code/reasoning/citations, branch navigation/edit/regenerate, Direct cancellation, bounded UTF-8 text attachments; images, remote cancellation, enhanced errors/reconnect remain |
+| 5 — Production Chat | In progress (2026-10-04) | Safe Markdown/code/reasoning/citations, branch navigation/edit/regenerate, Direct and chat-scoped Open WebUI cancellation, bounded UTF-8 text attachments; images/binary, enhanced errors/reconnect remain |
 | 6 — Conduit/Open WebUI Parity | Not started | Evaluated parity work, no blind feature copying |
 | 7 — Omarchy | Not started | Thin shell integration and IPC |
 | 8 — Hardening | Not started | Security, performance, offline, packaging, crash recovery |
