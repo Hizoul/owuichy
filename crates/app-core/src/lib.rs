@@ -1,6 +1,6 @@
 use conversation_model::{
     BranchNavigationState, ContentBlock, Conversation, ConversationId, MessageId, MessageRole,
-    ModelError, SyncPolicy,
+    ModelError, SyncPolicy, TextAttachment,
 };
 use omarchy_owui_openwebui_protocol::{
     from_openwebui_chat, to_openwebui_chat, OpenWebUiAuth, OpenWebUiCapabilities, OpenWebUiClient,
@@ -81,6 +81,8 @@ pub enum AppCoreError {
     OpenWebUiChatNotSynchronized,
     #[error("the conversation did not reach a synchronized state before the Open WebUI request")]
     OpenWebUiSyncNotReady,
+    #[error("Open WebUI still reports an active task for this chat")]
+    OpenWebUiTaskStillActive,
     #[error("the local Open WebUI assistant message was not found or has no remote identity")]
     OpenWebUiAssistantNotFound,
     #[error("sync queue entry {0} was not found")]
@@ -148,19 +150,37 @@ impl AppCore {
         conversation: &mut Conversation,
         original_user_id: MessageId,
         revised_text: String,
+        additional_attachments: Vec<TextAttachment>,
     ) -> Result<MessageId, AppCoreError> {
-        let parent_id = conversation
+        let original_user = conversation
             .messages
             .iter()
             .find(|message| message.id == original_user_id)
             .filter(|message| message.role == MessageRole::User)
-            .map(|message| message.parent_id)
             .ok_or(AppCoreError::InvalidEditSourceMessage(original_user_id))?;
+        let parent_id = original_user.parent_id;
+        let original_attachments = original_user
+            .content_blocks
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Attachment(attachment) => {
+                    Some(ContentBlock::Attachment(attachment.clone()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let mut revised_blocks = vec![ContentBlock::Text(revised_text)];
+        revised_blocks.extend(original_attachments);
+        revised_blocks.extend(
+            additional_attachments
+                .into_iter()
+                .map(ContentBlock::Attachment),
+        );
         self.append_message(
             conversation,
             parent_id,
             MessageRole::User,
-            vec![ContentBlock::Text(revised_text)],
+            revised_blocks,
             None,
             None,
         )
@@ -755,6 +775,62 @@ impl AppCore {
             )?
             .into_iter()
             .last())
+    }
+
+    pub async fn stop_openwebui_chat_task(
+        &self,
+        instance_id: Uuid,
+        conversation_id: ConversationId,
+    ) -> Result<bool, AppCoreError> {
+        let conversation = self
+            .load_conversation(conversation_id)?
+            .ok_or(AppCoreError::ConversationNotFound(conversation_id))?;
+        let instance_key = instance_id.to_string();
+        if conversation.sync_policy != SyncPolicy::Synced
+            || conversation.sync_instance_id.as_deref() != Some(instance_key.as_str())
+        {
+            return Err(AppCoreError::SyncPolicyDoesNotAllowUpload);
+        }
+        let instance = self
+            .repository
+            .load_openwebui_instance(instance_id)?
+            .ok_or(AppCoreError::OpenWebUiInstanceNotFound(instance_id))?;
+        let remote_chat_id = conversation
+            .remote_mappings
+            .get(&instance_key)
+            .ok_or(AppCoreError::OpenWebUiChatNotSynchronized)?;
+        let client = self.openwebui_client_for_instance(&instance)?;
+        let stopped = client.stop_chat_tasks(remote_chat_id).await?;
+        if !client.list_chat_task_ids(remote_chat_id).await?.is_empty() {
+            return Err(AppCoreError::OpenWebUiTaskStillActive);
+        }
+        Ok(stopped)
+    }
+
+    pub async fn openwebui_chat_task_ids(
+        &self,
+        instance_id: Uuid,
+        conversation_id: ConversationId,
+    ) -> Result<Vec<String>, AppCoreError> {
+        let conversation = self
+            .load_conversation(conversation_id)?
+            .ok_or(AppCoreError::ConversationNotFound(conversation_id))?;
+        let instance_key = instance_id.to_string();
+        if conversation.sync_policy != SyncPolicy::Synced
+            || conversation.sync_instance_id.as_deref() != Some(instance_key.as_str())
+        {
+            return Err(AppCoreError::SyncPolicyDoesNotAllowUpload);
+        }
+        let instance = self
+            .repository
+            .load_openwebui_instance(instance_id)?
+            .ok_or(AppCoreError::OpenWebUiInstanceNotFound(instance_id))?;
+        let remote_chat_id = conversation
+            .remote_mappings
+            .get(&instance_key)
+            .ok_or(AppCoreError::OpenWebUiChatNotSynchronized)?;
+        let client = self.openwebui_client_for_instance(&instance)?;
+        Ok(client.list_chat_task_ids(remote_chat_id).await?)
     }
 
     pub async fn start_openwebui_search(

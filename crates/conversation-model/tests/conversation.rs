@@ -1,5 +1,5 @@
 use conversation_model::{
-    ContentBlock, Conversation, MessageId, MessageRole, ModelError, SyncPolicy,
+    ContentBlock, Conversation, MessageId, MessageRole, ModelError, SyncPolicy, TextAttachment,
 };
 use uuid::Uuid;
 
@@ -80,6 +80,23 @@ fn selecting_an_alternative_response_switches_to_its_deepest_descendant() {
     assert_eq!(next.current, 2);
     assert_eq!(conversation.active_message_id, Some(second_response));
     assert_eq!(conversation.messages.len(), 5);
+}
+
+#[test]
+fn text_attachment_content_block_roundtrips_with_filename_and_media_type() {
+    let block = ContentBlock::Attachment(TextAttachment {
+        name: "notes.md".into(),
+        media_type: "text/markdown".into(),
+        contents: "# draft".into(),
+    });
+    let value = serde_json::to_value(&block).unwrap();
+    assert_eq!(value["type"], "attachment");
+    assert_eq!(value["value"]["name"], "notes.md");
+    assert_eq!(value["value"]["media_type"], "text/markdown");
+    assert_eq!(
+        serde_json::from_value::<ContentBlock>(value).unwrap(),
+        block
+    );
 }
 
 #[test]

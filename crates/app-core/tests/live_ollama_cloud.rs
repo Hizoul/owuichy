@@ -123,5 +123,6 @@ async fn streams_directly_to_ollama_cloud_and_persists_locally() {
             ContentBlock::Text(text) => !text.trim().is_empty(),
             ContentBlock::Reasoning(text) => !text.trim().is_empty(),
             ContentBlock::Source(_) => false,
+            ContentBlock::Attachment(_) => false,
         }));
 }

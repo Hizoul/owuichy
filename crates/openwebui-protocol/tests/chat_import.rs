@@ -1,4 +1,4 @@
-use conversation_model::{ContentBlock, MessageRole, SyncPolicy};
+use conversation_model::{ContentBlock, MessageRole, SyncPolicy, TextAttachment};
 use omarchy_owui_openwebui_protocol::{from_openwebui_chat, to_openwebui_chat, OpenWebUiError};
 use serde_json::json;
 use std::collections::HashMap;
@@ -149,6 +149,49 @@ fn imports_only_results_from_completed_search_web_calls_as_source_blocks() {
         block,
         ContentBlock::Source(source) if source.url == "https://example.test/partial"
     )));
+}
+
+#[test]
+fn reimport_preserves_local_text_attachments_without_duplicating_flattened_content() {
+    let mut imported = from_openwebui_chat(&remote_chat(), "instance-1", None).unwrap();
+    let user = imported
+        .messages
+        .iter_mut()
+        .find(|message| message.role == MessageRole::User)
+        .unwrap();
+    user.content_blocks
+        .push(ContentBlock::Attachment(TextAttachment {
+            name: "notes.md".into(),
+            media_type: "text/markdown".into(),
+            contents: "# notes".into(),
+        }));
+    let user_id = user.id;
+    let remote_ids = imported
+        .messages
+        .iter()
+        .map(|message| (message.id, message.remote_mappings["instance-1"].clone()))
+        .collect::<HashMap<_, _>>();
+    let mut exported = to_openwebui_chat(&imported, "model", &remote_ids).unwrap();
+    exported["id"] = json!("remote-chat-7");
+
+    let reimported = from_openwebui_chat(&exported, "instance-1", Some(imported)).unwrap();
+    let user = reimported
+        .messages
+        .iter()
+        .find(|message| message.id == user_id)
+        .unwrap();
+
+    assert_eq!(
+        user.content_blocks,
+        vec![
+            ContentBlock::Text("Question".into()),
+            ContentBlock::Attachment(TextAttachment {
+                name: "notes.md".into(),
+                media_type: "text/markdown".into(),
+                contents: "# notes".into(),
+            }),
+        ]
+    );
 }
 
 #[test]

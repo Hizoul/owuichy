@@ -67,9 +67,16 @@ async fn openwebui_mode_refuses_local_only_conversations_before_network_access()
             vec![],
         )
         .await;
-
     assert!(matches!(
         result,
+        Err(AppCoreError::SyncPolicyDoesNotAllowUpload)
+    ));
+
+    let stop_result = app
+        .stop_openwebui_chat_task(Uuid::new_v4(), conversation.id)
+        .await;
+    assert!(matches!(
+        stop_result,
         Err(AppCoreError::SyncPolicyDoesNotAllowUpload)
     ));
 }

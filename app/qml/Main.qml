@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import org.omarchy.owui
 
@@ -18,6 +19,14 @@ ApplicationWindow {
     property bool smokeMessageRequested: false
     property string pendingTemporaryConversationId: ""
     property string pendingConflictConversationId: ""
+
+    FileDialog {
+        id: textAttachmentDialog
+        title: qsTr("Attach UTF-8 text file")
+        fileMode: FileDialog.OpenFile
+        nameFilters: ["Text files (*.txt *.md *.markdown *.csv *.json *.yaml *.yml *.toml)"]
+        onAccepted: root.backend.addTextAttachment(selectedFile.toLocalFile())
+    }
 
     Dialog {
         id: temporaryPolicyConfirmation
@@ -484,6 +493,31 @@ ApplicationWindow {
                     }
                     RowLayout {
                         Layout.fillWidth: true
+                        visible: root.backend.attachment_names.length > 0
+                            || root.backend.attachment_status.length > 0
+                        Label {
+                            Layout.fillWidth: true
+                            text: root.backend.attachment_names.length > 0
+                                ? qsTr("Attachments: ") + root.backend.attachment_names.join(", ")
+                                : root.backend.attachment_status
+                            color: "#aeb6c4"
+                            elide: Text.ElideMiddle
+                        }
+                        Button {
+                            text: qsTr("Clear")
+                            visible: root.backend.attachment_names.length > 0
+                            enabled: !root.backend.busy
+                            onClicked: root.backend.clearTextAttachments()
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Button {
+                            text: qsTr("Attach text")
+                            enabled: !root.backend.busy
+                                && root.backend.active_conversation_id.length > 0
+                            onClicked: textAttachmentDialog.open()
+                        }
                         TextArea {
                             id: composer
                             Layout.fillWidth: true

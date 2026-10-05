@@ -198,8 +198,15 @@ fn active_branch(conversation: &Conversation) -> Result<Vec<ChatRequestMessage>,
         };
         let mut content = String::new();
         for block in &message.content_blocks {
-            if let ContentBlock::Text(text) = block {
-                content.push_str(text);
+            match block {
+                ContentBlock::Text(text) => content.push_str(text),
+                ContentBlock::Attachment(attachment) => {
+                    content.push_str("\n\n[Attachment: ");
+                    content.push_str(&attachment.name);
+                    content.push_str("]\n");
+                    content.push_str(&attachment.contents);
+                }
+                ContentBlock::Reasoning(_) | ContentBlock::Source(_) => {}
             }
         }
         messages.push(ChatRequestMessage {
@@ -302,7 +309,8 @@ impl SseDecoder {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChatDelta, SseDecoder};
+    use super::{active_branch, ChatDelta, SseDecoder};
+    use conversation_model::{ContentBlock, Conversation, MessageRole, TextAttachment};
 
     #[test]
     fn sse_decoder_handles_split_chunks_and_done_marker() {
@@ -325,5 +333,32 @@ mod tests {
             }]
         );
         assert!(decoder.is_done());
+    }
+
+    #[test]
+    fn direct_prompt_includes_text_attachment_name_and_contents() {
+        let mut conversation = Conversation::new("Attachment");
+        conversation
+            .append_message(
+                None,
+                MessageRole::User,
+                vec![
+                    ContentBlock::Text("Summarize".into()),
+                    ContentBlock::Attachment(TextAttachment {
+                        name: "notes.md".into(),
+                        media_type: "text/markdown".into(),
+                        contents: "# details".into(),
+                    }),
+                ],
+                None,
+                None,
+            )
+            .unwrap();
+
+        let messages = active_branch(&conversation).unwrap();
+        assert_eq!(
+            messages[0].content,
+            "Summarize\n\n[Attachment: notes.md]\n# details"
+        );
     }
 }

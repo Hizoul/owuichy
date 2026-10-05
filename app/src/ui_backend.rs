@@ -1,7 +1,7 @@
 use crate::markdown::{escape_html_text, is_safe_external_link, render_markdown};
 use conversation_model::{
     BranchNavigationState, ContentBlock, Conversation, ConversationId, Message, MessageId,
-    MessageRole, SyncPolicy,
+    MessageRole, SyncPolicy, TextAttachment,
 };
 use core::pin::Pin;
 use cxx_qt::Threading;
@@ -12,15 +12,86 @@ use omarchy_owui_openwebui_protocol::OpenWebUiAuth;
 use omarchy_owui_secret_storage::SecretValue;
 use omarchy_owui_storage::{ConversationSummary, SyncQueueState};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 static ACTIVE_CANCEL: OnceLock<Mutex<Option<tokio::sync::watch::Sender<bool>>>> = OnceLock::new();
+static PENDING_TEXT_ATTACHMENTS: OnceLock<Mutex<HashMap<ConversationId, Vec<TextAttachment>>>> =
+    OnceLock::new();
+
+const MAX_PENDING_TEXT_ATTACHMENTS: usize = 8;
+const MAX_PENDING_TEXT_ATTACHMENT_BYTES: usize = 1024 * 1024;
+
+fn pending_text_attachment_names(conversation_id: ConversationId) -> Vec<String> {
+    PENDING_TEXT_ATTACHMENTS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .expect("pending attachment mutex poisoned")
+        .get(&conversation_id)
+        .map(|attachments| {
+            attachments
+                .iter()
+                .map(|attachment| attachment.name.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn pending_text_attachments(conversation_id: ConversationId) -> Vec<TextAttachment> {
+    PENDING_TEXT_ATTACHMENTS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .expect("pending attachment mutex poisoned")
+        .get(&conversation_id)
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn has_pending_text_attachments(conversation_id: ConversationId) -> bool {
+    PENDING_TEXT_ATTACHMENTS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .expect("pending attachment mutex poisoned")
+        .get(&conversation_id)
+        .is_some_and(|attachments| !attachments.is_empty())
+}
+
+fn stage_text_attachment(
+    conversation_id: ConversationId,
+    attachment: TextAttachment,
+) -> Result<Vec<String>, String> {
+    let mut pending = PENDING_TEXT_ATTACHMENTS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .map_err(|_| "Attachment staging is unavailable".to_owned())?;
+    let attachments = pending.entry(conversation_id).or_default();
+    let total_size = attachments
+        .iter()
+        .map(|item| item.contents.len())
+        .sum::<usize>();
+    if attachments.len() >= MAX_PENDING_TEXT_ATTACHMENTS {
+        return Err("A message can contain at most eight text attachments".to_owned());
+    }
+    if total_size.saturating_add(attachment.contents.len()) > MAX_PENDING_TEXT_ATTACHMENT_BYTES {
+        return Err("Staged text attachments exceed 1 MiB total".to_owned());
+    }
+    attachments.push(attachment);
+    Ok(attachments.iter().map(|item| item.name.clone()).collect())
+}
+
+fn clear_pending_text_attachments(conversation_id: ConversationId) {
+    if let Ok(mut attachments) = PENDING_TEXT_ATTACHMENTS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
+        attachments.remove(&conversation_id);
+    }
+}
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -44,6 +115,8 @@ pub mod qobject {
         #[qproperty(QStringList, conversation_ids)]
         #[qproperty(QStringList, message_lines)]
         #[qproperty(QStringList, message_roles)]
+        #[qproperty(QStringList, attachment_names)]
+        #[qproperty(QString, attachment_status)]
         #[qproperty(QString, streaming_text)]
         #[qproperty(QStringList, model_names)]
         #[qproperty(QString, selected_model)]
@@ -126,6 +199,14 @@ pub mod qobject {
         );
 
         #[qinvokable]
+        #[cxx_name = "addTextAttachment"]
+        fn add_text_attachment(self: Pin<&mut AppBackend>, path: QString);
+
+        #[qinvokable]
+        #[cxx_name = "clearTextAttachments"]
+        fn clear_text_attachments(self: Pin<&mut AppBackend>);
+
+        #[qinvokable]
         #[cxx_name = "navigateActiveBranch"]
         fn navigate_active_branch(self: Pin<&mut AppBackend>, direction: i32);
 
@@ -168,6 +249,8 @@ pub struct AppBackendRust {
     conversation_ids: QStringList,
     message_lines: QStringList,
     message_roles: QStringList,
+    attachment_names: QStringList,
+    attachment_status: QString,
     streaming_text: QString,
     model_names: QStringList,
     selected_model: QString,
@@ -206,6 +289,8 @@ impl Default for AppBackendRust {
             conversation_ids: QStringList::default(),
             message_lines: QStringList::default(),
             message_roles: QStringList::default(),
+            attachment_names: QStringList::default(),
+            attachment_status: QString::default(),
             streaming_text: QString::default(),
             model_names: QStringList::default(),
             selected_model: QString::from("nemotron-3-nano:30b-cloud"),
@@ -820,6 +905,10 @@ impl qobject::AppBackend {
                             .set_active_conversation_id(QString::from(conversation_id.as_str()));
                         backend.as_mut().set_message_lines(QStringList::default());
                         backend.as_mut().set_message_roles(QStringList::default());
+                        backend
+                            .as_mut()
+                            .set_attachment_names(QStringList::default());
+                        backend.as_mut().set_attachment_status(QString::default());
                         backend.as_mut().set_can_navigate_previous_branch(false);
                         backend.as_mut().set_can_navigate_next_branch(false);
                         backend
@@ -865,6 +954,7 @@ impl qobject::AppBackend {
                     .ok_or_else(|| "conversation not found".to_owned())?;
                 let lines = render_active_branch(&conversation);
                 let roles = active_branch_roles(&conversation);
+                let attachment_names = pending_text_attachment_names(conversation.id);
                 let summary = ConversationSummary {
                     id: conversation.id,
                     title: conversation.title.clone(),
@@ -884,6 +974,7 @@ impl qobject::AppBackend {
                     conversation_id,
                     lines,
                     roles,
+                    attachment_names,
                     policy.to_owned(),
                     sync_status,
                     branch_navigation,
@@ -893,12 +984,24 @@ impl qobject::AppBackend {
             let _ = qt_thread.queue(move |mut backend| {
                 backend.as_mut().set_busy(false);
                 match result {
-                    Ok((conversation_id, lines, roles, policy, sync_status, branch_navigation)) => {
+                    Ok((
+                        conversation_id,
+                        lines,
+                        roles,
+                        attachment_names,
+                        policy,
+                        sync_status,
+                        branch_navigation,
+                    )) => {
                         backend
                             .as_mut()
                             .set_active_conversation_id(QString::from(conversation_id.as_str()));
                         backend.as_mut().set_message_lines(to_qstring_list(lines));
                         backend.as_mut().set_message_roles(to_qstring_list(roles));
+                        backend
+                            .as_mut()
+                            .set_attachment_names(to_qstring_list(attachment_names));
+                        backend.as_mut().set_attachment_status(QString::default());
                         backend
                             .as_mut()
                             .set_can_navigate_previous_branch(branch_navigation.0);
@@ -920,6 +1023,55 @@ impl qobject::AppBackend {
                 }
             });
         });
+    }
+
+    pub fn add_text_attachment(mut self: Pin<&mut Self>, path: QString) {
+        if *self.busy() {
+            return;
+        }
+        let conversation_id_text = self.active_conversation_id().to_string();
+        let Ok(conversation_uuid) = Uuid::parse_str(&conversation_id_text) else {
+            self.as_mut()
+                .set_attachment_status(QString::from("Select a conversation first"));
+            return;
+        };
+        let path = PathBuf::from(path.to_string());
+        let qt_thread = self.qt_thread();
+        self.as_mut()
+            .set_attachment_status(QString::from("Reading text attachment…"));
+        thread::spawn(move || {
+            let result = read_text_attachment(&path).and_then(|attachment| {
+                stage_text_attachment(ConversationId(conversation_uuid), attachment)
+            });
+            let _ = qt_thread.queue(move |mut backend| {
+                if backend.active_conversation_id().to_string() != conversation_id_text {
+                    return;
+                }
+                match result {
+                    Ok(names) => {
+                        backend
+                            .as_mut()
+                            .set_attachment_names(to_qstring_list(names));
+                        backend
+                            .as_mut()
+                            .set_attachment_status(QString::from("Text attachment staged"));
+                    }
+                    Err(error) => backend
+                        .as_mut()
+                        .set_attachment_status(QString::from(error.as_str())),
+                }
+            });
+        });
+    }
+
+    pub fn clear_text_attachments(mut self: Pin<&mut Self>) {
+        let conversation_id = self.active_conversation_id().to_string();
+        if let Ok(id) = Uuid::parse_str(&conversation_id) {
+            clear_pending_text_attachments(ConversationId(id));
+        }
+        self.as_mut().set_attachment_names(QStringList::default());
+        self.as_mut()
+            .set_attachment_status(QString::from("Staged attachments cleared"));
     }
 
     pub fn prepare_user_edit(mut self: Pin<&mut Self>, message_index: i32) {
@@ -958,7 +1110,9 @@ impl qobject::AppBackend {
                     .iter()
                     .filter_map(|block| match block {
                         ContentBlock::Text(text) => Some(text.as_str()),
-                        ContentBlock::Reasoning(_) | ContentBlock::Source(_) => None,
+                        ContentBlock::Attachment(_)
+                        | ContentBlock::Reasoning(_)
+                        | ContentBlock::Source(_) => None,
                     })
                     .collect::<String>();
                 Ok::<_, String>((message.id.to_string(), draft))
@@ -1121,7 +1275,7 @@ impl qobject::AppBackend {
         }
         self.as_mut().set_can_cancel(false);
         self.as_mut()
-            .set_status(QString::from("Stopping direct generation…"));
+            .set_status(QString::from("Stopping generation…"));
     }
 
     pub fn send_message(
@@ -1132,7 +1286,7 @@ impl qobject::AppBackend {
         regenerate_enabled: bool,
     ) {
         let text = text.to_string();
-        if *self.busy() || (text.trim().is_empty() && !regenerate_enabled) {
+        if *self.busy() {
             return;
         }
         let conversation_id = self.active_conversation_id().to_string();
@@ -1141,6 +1295,16 @@ impl qobject::AppBackend {
         let selected_openwebui_model = self.selected_openwebui_model().to_string();
         let edit_source_message_id = self.edit_source_message_id().to_string();
         let regeneration_source_message_id = self.regeneration_source_message_id().to_string();
+        let has_attachments = Uuid::parse_str(&conversation_id)
+            .ok()
+            .is_some_and(|id| has_pending_text_attachments(ConversationId(id)));
+        if text.trim().is_empty()
+            && !has_attachments
+            && edit_source_message_id.is_empty()
+            && !regenerate_enabled
+        {
+            return;
+        }
         if regenerate_enabled && regeneration_source_message_id.is_empty() {
             self.as_mut()
                 .set_status(QString::from("Select an assistant response to regenerate"));
@@ -1188,6 +1352,12 @@ impl qobject::AppBackend {
                     .map_err(|error| error.to_string())?
                     .ok_or_else(|| "conversation not found".to_owned())?;
                 let active_parent = conversation.active_message_id;
+                let staged_attachments = if regenerate_enabled {
+                    Vec::new()
+                } else {
+                    pending_text_attachments(conversation.id)
+                };
+                let has_staged_attachments = !staged_attachments.is_empty();
                 let user_message_id = if regenerate_enabled {
                     let source_id = MessageId(
                         Uuid::parse_str(&regeneration_source_message_id)
@@ -1199,11 +1369,13 @@ impl qobject::AppBackend {
                     conversation.active_message_id = Some(parent);
                     Ok(parent)
                 } else if edit_source_message_id.is_empty() {
+                    let mut blocks = vec![ContentBlock::Text(text.clone())];
+                    blocks.extend(staged_attachments.into_iter().map(ContentBlock::Attachment));
                     app.append_message(
                         &mut conversation,
                         active_parent,
                         MessageRole::User,
-                        vec![ContentBlock::Text(text.clone())],
+                        blocks,
                         None,
                         None,
                     )
@@ -1212,11 +1384,20 @@ impl qobject::AppBackend {
                         Uuid::parse_str(&edit_source_message_id)
                             .map_err(|error| error.to_string())?,
                     );
-                    app.append_edited_user_message(&mut conversation, source_id, text)
+                    app.append_edited_user_message(
+                        &mut conversation,
+                        source_id,
+                        text,
+                        staged_attachments,
+                    )
                 }
                 .map_err(|error| error.to_string())?;
+                if has_staged_attachments {
+                    clear_pending_text_attachments(conversation.id);
+                }
                 let user_lines = render_active_branch(&conversation);
                 let user_roles = active_branch_roles(&conversation);
+                let attachment_names = pending_text_attachment_names(conversation.id);
                 let route_status = if regenerate_enabled {
                     "Regenerating response…"
                 } else if search_enabled {
@@ -1233,6 +1414,10 @@ impl qobject::AppBackend {
                     backend
                         .as_mut()
                         .set_message_roles(to_qstring_list(user_roles));
+                    backend
+                        .as_mut()
+                        .set_attachment_names(to_qstring_list(attachment_names));
+                    backend.as_mut().set_attachment_status(QString::default());
                     backend.as_mut().set_status(QString::from(route_status));
                 });
 
@@ -1274,6 +1459,7 @@ impl qobject::AppBackend {
                         ))
                     };
                     let mut stream = stream_result.map_err(|error| error.to_string())?;
+                    let _ = qt_thread.queue(|mut backend| backend.as_mut().set_can_cancel(true));
                     conversation = app
                         .load_conversation(ConversationId(conversation_uuid))
                         .map_err(|error| error.to_string())?
@@ -1284,8 +1470,15 @@ impl qobject::AppBackend {
                         .cloned()
                         .ok_or_else(|| "Open WebUI chat mapping is missing".to_owned())?;
                     let mut content = String::new();
+                    let mut cancelled = false;
                     runtime.block_on(async {
-                        while let Some(next) = stream.next().await {
+                        loop {
+                            let Some(next) =
+                                next_or_cancel(&mut stream, &mut cancel_receiver).await
+                            else {
+                                cancelled = *cancel_receiver.borrow();
+                                break;
+                            };
                             let delta = next.map_err(|error| error.to_string())?;
                             if let Some(text) = delta.content {
                                 if delta.replace {
@@ -1310,19 +1503,27 @@ impl qobject::AppBackend {
                         }
                         Ok::<(), String>(())
                     })?;
+                    if cancelled {
+                        cancelled = runtime
+                            .block_on(app.stop_openwebui_chat_task(
+                                instance_uuid,
+                                ConversationId(conversation_uuid),
+                            ))
+                            .map_err(|error| error.to_string())?;
+                    }
+                    conversation = runtime
+                        .block_on(app.import_openwebui_chat(instance_uuid, &remote_chat_id))
+                        .map_err(|error| error.to_string())?;
                     app.complete_openwebui_assistant_placeholder(
                         &mut conversation,
                         assistant_message_id,
                         instance_uuid,
                     )
                     .map_err(|error| error.to_string())?;
-                    conversation = runtime
-                        .block_on(app.import_openwebui_chat(instance_uuid, &remote_chat_id))
-                        .map_err(|error| error.to_string())?;
                     return Ok::<_, String>((
                         render_active_branch(&conversation),
                         active_branch_roles(&conversation),
-                        false,
+                        cancelled,
                     ));
                 }
 
@@ -1716,6 +1917,50 @@ where
     }
 }
 
+const MAX_TEXT_ATTACHMENT_BYTES: u64 = 512 * 1024;
+
+fn read_text_attachment(path: &Path) -> Result<TextAttachment, String> {
+    let extension = path
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .map(str::to_ascii_lowercase)
+        .ok_or_else(|| "Only supported text files can be attached".to_owned())?;
+    let media_type = match extension.as_str() {
+        "txt" => "text/plain",
+        "md" | "markdown" => "text/markdown",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "yaml" | "yml" => "application/yaml",
+        "toml" => "application/toml",
+        _ => return Err("Only supported text files can be attached".to_owned()),
+    };
+    let metadata = fs::metadata(path).map_err(|_| "Could not access the attachment".to_owned())?;
+    if !metadata.is_file() {
+        return Err("The selected attachment is not a file".to_owned());
+    }
+    if metadata.len() > MAX_TEXT_ATTACHMENT_BYTES {
+        return Err("Text attachments must be 512 KiB or smaller".to_owned());
+    }
+    let contents = fs::read_to_string(path)
+        .map_err(|_| "Only UTF-8 text attachments are supported".to_owned())?;
+    if contents
+        .chars()
+        .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+    {
+        return Err("The attachment contains unsupported control characters".to_owned());
+    }
+    let name = path
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .filter(|name| !name.is_empty() && !name.chars().any(char::is_control))
+        .ok_or_else(|| "The attachment has an invalid file name".to_owned())?;
+    Ok(TextAttachment {
+        name: name.to_owned(),
+        media_type: media_type.to_owned(),
+        contents,
+    })
+}
+
 fn active_branch_messages(conversation: &Conversation) -> Vec<&Message> {
     let mut branch = Vec::new();
     let mut visited = HashSet::new();
@@ -1779,14 +2024,22 @@ fn active_branch_openwebui_messages(conversation: &Conversation) -> Vec<Value> {
                 MessageRole::User => "user",
                 MessageRole::Assistant => "assistant",
             };
-            let content = message
-                .content_blocks
-                .iter()
-                .filter_map(|block| match block {
-                    ContentBlock::Text(text) => Some(text.as_str()),
-                    ContentBlock::Reasoning(_) | ContentBlock::Source(_) => None,
-                })
-                .collect::<String>();
+            let mut content = String::new();
+            for block in &message.content_blocks {
+                match block {
+                    ContentBlock::Text(text) => content.push_str(text),
+                    ContentBlock::Attachment(attachment) => {
+                        if !content.is_empty() {
+                            content.push_str("\n\n");
+                        }
+                        content.push_str("[Attachment: ");
+                        content.push_str(&attachment.name);
+                        content.push_str("]\n");
+                        content.push_str(&attachment.contents);
+                    }
+                    ContentBlock::Reasoning(_) | ContentBlock::Source(_) => {}
+                }
+            }
             if role == "assistant" && content.trim().is_empty() {
                 None
             } else {
@@ -1805,11 +2058,13 @@ fn render_message(message: &Message) -> String {
     let mut content = String::new();
     let mut reasoning = String::new();
     let mut sources = Vec::new();
+    let mut attachments = Vec::new();
     for block in &message.content_blocks {
         match block {
             ContentBlock::Text(text) => content.push_str(text),
             ContentBlock::Reasoning(text) => reasoning.push_str(text),
             ContentBlock::Source(source) => sources.push(source),
+            ContentBlock::Attachment(attachment) => attachments.push(attachment),
         }
     }
     let mut rendered = format!(
@@ -1852,13 +2107,30 @@ fn render_message(message: &Message) -> String {
         }
         rendered.push_str("</ul>");
     }
+    if !attachments.is_empty() {
+        rendered.push_str("<hr /><p><strong>Attachments:</strong></p><ul>");
+        for attachment in attachments {
+            rendered.push_str("<li>");
+            rendered.push_str(&escape_html_text(&attachment.name));
+            rendered.push_str(" <small>");
+            rendered.push_str(&escape_html_text(&attachment.media_type));
+            rendered.push_str("</small></li>");
+        }
+        rendered.push_str("</ul>");
+    }
     rendered
 }
 
 #[cfg(test)]
 mod tests {
-    use super::render_message;
-    use conversation_model::{ContentBlock, Message, MessageId, MessageRole, Source};
+    use super::{
+        clear_pending_text_attachments, pending_text_attachments, read_text_attachment,
+        render_message, stage_text_attachment, MAX_PENDING_TEXT_ATTACHMENTS,
+        MAX_TEXT_ATTACHMENT_BYTES,
+    };
+    use conversation_model::{
+        ContentBlock, ConversationId, Message, MessageId, MessageRole, Source, TextAttachment,
+    };
     use std::collections::BTreeMap;
     use uuid::Uuid;
 
@@ -1893,6 +2165,108 @@ mod tests {
         assert!(rendered.contains("&lt;img src=x onerror=alert(1)&gt;Release notes"));
         assert!(!rendered.contains("<img src=x"));
         assert!(rendered.contains("Published today"));
+    }
+
+    #[test]
+    fn renders_text_attachment_as_a_separate_file_reference() {
+        let message = Message {
+            id: MessageId(Uuid::new_v4()),
+            parent_id: None,
+            role: MessageRole::User,
+            timestamp_ms: 0,
+            provider: None,
+            model: None,
+            content_blocks: vec![
+                ContentBlock::Text("Please summarize".into()),
+                ContentBlock::Attachment(TextAttachment {
+                    name: "notes.md".into(),
+                    media_type: "text/markdown".into(),
+                    contents: "# private details".into(),
+                }),
+            ],
+            metadata: BTreeMap::new(),
+            remote_mappings: BTreeMap::new(),
+        };
+
+        let rendered = render_message(&message);
+
+        assert!(rendered.contains("notes.md"));
+        assert!(rendered.contains("text/markdown"));
+        assert!(!rendered.contains("private details"));
+    }
+
+    #[test]
+    fn reads_bounded_utf8_text_attachments_and_rejects_binary_files() {
+        let stem = format!("omarchy-attachment-{}", Uuid::new_v4());
+        let text_path = std::env::temp_dir().join(format!("{stem}.md"));
+        let binary_path = std::env::temp_dir().join(format!("{stem}.png"));
+        let invalid_utf8_path = std::env::temp_dir().join(format!("{stem}.txt"));
+        let oversized_path = std::env::temp_dir().join(format!("{stem}.large.txt"));
+        std::fs::write(&text_path, "# safe notes").unwrap();
+        std::fs::write(&binary_path, [0u8, 1, 2, 3]).unwrap();
+        std::fs::write(&invalid_utf8_path, [0xff, 0xfe]).unwrap();
+        std::fs::write(
+            &oversized_path,
+            vec![b'a'; MAX_TEXT_ATTACHMENT_BYTES as usize + 1],
+        )
+        .unwrap();
+
+        let attachment = read_text_attachment(&text_path).unwrap();
+        assert_eq!(attachment.name, format!("{stem}.md"));
+        assert_eq!(attachment.media_type, "text/markdown");
+        assert_eq!(attachment.contents, "# safe notes");
+        assert!(read_text_attachment(&binary_path).is_err());
+        assert!(read_text_attachment(&invalid_utf8_path).is_err());
+        assert!(read_text_attachment(&oversized_path).is_err());
+
+        let _ = std::fs::remove_file(text_path);
+        let _ = std::fs::remove_file(binary_path);
+        let _ = std::fs::remove_file(invalid_utf8_path);
+        let _ = std::fs::remove_file(oversized_path);
+    }
+
+    #[test]
+    fn staged_text_attachments_are_conversation_scoped_and_bounded() {
+        let conversation_id = ConversationId(Uuid::new_v4());
+        let other_conversation_id = ConversationId(Uuid::new_v4());
+        clear_pending_text_attachments(conversation_id);
+        clear_pending_text_attachments(other_conversation_id);
+
+        let attachment = TextAttachment {
+            name: "notes.md".into(),
+            media_type: "text/markdown".into(),
+            contents: "# notes".into(),
+        };
+        assert_eq!(
+            stage_text_attachment(conversation_id, attachment.clone()).unwrap(),
+            vec!["notes.md"]
+        );
+        assert_eq!(pending_text_attachments(conversation_id), vec![attachment]);
+        assert!(pending_text_attachments(other_conversation_id).is_empty());
+
+        for index in 1..MAX_PENDING_TEXT_ATTACHMENTS {
+            stage_text_attachment(
+                conversation_id,
+                TextAttachment {
+                    name: format!("{index}.txt"),
+                    media_type: "text/plain".into(),
+                    contents: String::new(),
+                },
+            )
+            .unwrap();
+        }
+        assert!(stage_text_attachment(
+            conversation_id,
+            TextAttachment {
+                name: "ninth.txt".into(),
+                media_type: "text/plain".into(),
+                contents: String::new(),
+            }
+        )
+        .is_err());
+
+        clear_pending_text_attachments(conversation_id);
+        clear_pending_text_attachments(other_conversation_id);
     }
 
     #[test]

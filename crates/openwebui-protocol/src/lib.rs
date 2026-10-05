@@ -1,4 +1,6 @@
-use conversation_model::{ContentBlock, Conversation, MessageId, MessageRole, Source, SyncPolicy};
+use conversation_model::{
+    ContentBlock, Conversation, MessageId, MessageRole, Source, SyncPolicy, TextAttachment,
+};
 use futures_util::{Stream, StreamExt};
 use omarchy_owui_secret_storage::SecretValue;
 use reqwest::Client;
@@ -421,6 +423,64 @@ impl OpenWebUiClient {
         Ok(())
     }
 
+    pub async fn stop_chat_tasks(&self, chat_id: &str) -> Result<bool, OpenWebUiError> {
+        let token = self.bearer_token().await?;
+        let response = self
+            .client
+            .post(self.chat_tasks_url(chat_id, true)?)
+            .bearer_auth(token.expose_secret())
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(OpenWebUiError::HttpStatus {
+                endpoint: "api/tasks/chat/{chat_id}/stop",
+                status: response.status().as_u16(),
+            });
+        }
+        let body: Value = response.json().await?;
+        Ok(body.get("status").and_then(Value::as_bool).unwrap_or(false))
+    }
+
+    pub async fn list_chat_task_ids(&self, chat_id: &str) -> Result<Vec<String>, OpenWebUiError> {
+        let token = self.bearer_token().await?;
+        let response = self
+            .client
+            .get(self.chat_tasks_url(chat_id, false)?)
+            .bearer_auth(token.expose_secret())
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(OpenWebUiError::HttpStatus {
+                endpoint: "api/tasks/chat/{chat_id}",
+                status: response.status().as_u16(),
+            });
+        }
+        let body: Value = response.json().await?;
+        let task_ids = body
+            .get("task_ids")
+            .and_then(Value::as_array)
+            .ok_or(OpenWebUiError::MissingSearchTaskIds)?;
+        Ok(task_ids
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect())
+    }
+
+    fn chat_tasks_url(&self, chat_id: &str, stop: bool) -> Result<Url, OpenWebUiError> {
+        let mut url = self.base_url.join("api/tasks/chat")?;
+        {
+            let mut segments = url
+                .path_segments_mut()
+                .map_err(|_| OpenWebUiError::InvalidBaseUrl)?;
+            segments.push(chat_id);
+            if stop {
+                segments.push("stop");
+            }
+        }
+        Ok(url)
+    }
+
     fn chat_url(&self, chat_id: &str) -> Result<Url, OpenWebUiError> {
         let mut url = self.base_url.join("api/v1/chats")?;
         url.path_segments_mut()
@@ -582,6 +642,15 @@ pub fn to_openwebui_chat(
                     "url": source.url,
                     "snippet": source.snippet,
                 })),
+                ContentBlock::Attachment(attachment) => {
+                    if !text.is_empty() {
+                        text.push_str("\n\n");
+                    }
+                    text.push_str("[Attachment: ");
+                    text.push_str(&attachment.name);
+                    text.push_str("]\n");
+                    text.push_str(&attachment.contents);
+                }
             }
         }
         let role = match message.role {
@@ -1110,7 +1179,33 @@ pub fn from_openwebui_chat(
             .map(|message| message.remote_mappings.clone())
             .unwrap_or_default();
         remote_mappings.insert(instance_id.to_owned(), remote_id);
-        let mut content_blocks = vec![ContentBlock::Text(content.to_owned())];
+        let existing_attachments = conversation
+            .messages
+            .iter()
+            .find(|message| message.id == local_id && message.role == MessageRole::User)
+            .into_iter()
+            .flat_map(|message| message.content_blocks.iter())
+            .filter_map(|block| match block {
+                ContentBlock::Attachment(attachment) => Some(attachment.clone()),
+                _ => None,
+            })
+            .collect::<Vec<TextAttachment>>();
+        let mut imported_text = content.to_owned();
+        for attachment in existing_attachments.iter().rev() {
+            let marker = format!("[Attachment: {}]\n{}", attachment.name, attachment.contents);
+            let separated_marker = format!("\n\n{marker}");
+            if let Some(prefix) = imported_text.strip_suffix(&separated_marker) {
+                imported_text = prefix.to_owned();
+            } else if let Some(prefix) = imported_text.strip_suffix(&marker) {
+                imported_text = prefix.to_owned();
+            }
+        }
+        let mut content_blocks = vec![ContentBlock::Text(imported_text)];
+        content_blocks.extend(
+            existing_attachments
+                .into_iter()
+                .map(ContentBlock::Attachment),
+        );
         content_blocks.extend(
             extract_search_sources(wire)
                 .into_iter()

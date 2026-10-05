@@ -1,4 +1,4 @@
-use conversation_model::{ContentBlock, ConversationId, MessageRole};
+use conversation_model::{ContentBlock, ConversationId, MessageRole, TextAttachment};
 use omarchy_owui_app_core::AppCore;
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -78,7 +78,14 @@ fn edited_user_turn_creates_a_sibling_and_preserves_the_original_branch() {
             &mut conversation,
             None,
             MessageRole::User,
-            vec![ContentBlock::Text("Original question".into())],
+            vec![
+                ContentBlock::Text("Original question".into()),
+                ContentBlock::Attachment(TextAttachment {
+                    name: "notes.md".into(),
+                    media_type: "text/markdown".into(),
+                    contents: "# notes".into(),
+                }),
+            ],
             None,
             None,
         )
@@ -94,8 +101,18 @@ fn edited_user_turn_creates_a_sibling_and_preserves_the_original_branch() {
         )
         .unwrap();
 
+    let extra_attachment = TextAttachment {
+        name: "table.csv".into(),
+        media_type: "text/csv".into(),
+        contents: "a,b\n1,2".into(),
+    };
     let edited_user = app
-        .append_edited_user_message(&mut conversation, original_user, "Revised question".into())
+        .append_edited_user_message(
+            &mut conversation,
+            original_user,
+            "Revised question".into(),
+            vec![extra_attachment.clone()],
+        )
         .unwrap();
     let branch_state = conversation.branch_navigation_state().unwrap();
     assert_eq!(branch_state.current, 2);
@@ -111,7 +128,38 @@ fn edited_user_turn_creates_a_sibling_and_preserves_the_original_branch() {
             .find(|message| message.id == original_user)
             .unwrap()
             .content_blocks,
-        vec![ContentBlock::Text("Original question".into())]
+        vec![
+            ContentBlock::Text("Original question".into()),
+            ContentBlock::Attachment(TextAttachment {
+                name: "notes.md".into(),
+                media_type: "text/markdown".into(),
+                contents: "# notes".into(),
+            }),
+        ]
+    );
+    assert_eq!(
+        loaded
+            .messages
+            .iter()
+            .find(|message| message.id == edited_user)
+            .unwrap()
+            .content_blocks
+            .get(1),
+        Some(&ContentBlock::Attachment(TextAttachment {
+            name: "notes.md".into(),
+            media_type: "text/markdown".into(),
+            contents: "# notes".into(),
+        }))
+    );
+    assert_eq!(
+        loaded
+            .messages
+            .iter()
+            .find(|message| message.id == edited_user)
+            .unwrap()
+            .content_blocks
+            .get(2),
+        Some(&ContentBlock::Attachment(extra_attachment))
     );
     assert_eq!(
         loaded

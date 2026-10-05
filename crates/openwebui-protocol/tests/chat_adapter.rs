@@ -1,6 +1,39 @@
-use conversation_model::{ContentBlock, Conversation, MessageId, MessageRole};
+use conversation_model::{ContentBlock, Conversation, MessageId, MessageRole, TextAttachment};
 use omarchy_owui_openwebui_protocol::to_openwebui_chat;
 use std::collections::HashMap;
+
+#[test]
+fn exports_text_attachments_as_named_content_for_openwebui() {
+    let mut conversation = Conversation::new("Attachment fixture");
+    let user = conversation
+        .append_message(
+            None,
+            MessageRole::User,
+            vec![
+                ContentBlock::Text("Summarize".into()),
+                ContentBlock::Attachment(TextAttachment {
+                    name: "notes.md".into(),
+                    media_type: "text/markdown".into(),
+                    contents: "# details".into(),
+                }),
+            ],
+            None,
+            None,
+        )
+        .unwrap();
+
+    let chat = to_openwebui_chat(
+        &conversation,
+        "test-model",
+        &HashMap::from([(user, "remote-user".to_owned())]),
+    )
+    .unwrap();
+
+    assert_eq!(
+        chat["chat"]["history"]["messages"]["remote-user"]["content"],
+        "Summarize\n\n[Attachment: notes.md]\n# details"
+    );
+}
 
 #[test]
 fn exports_full_message_tree_with_active_branch_and_remote_ids() {

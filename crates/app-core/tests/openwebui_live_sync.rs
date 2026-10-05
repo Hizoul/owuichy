@@ -205,7 +205,9 @@ async fn live_upload_reads_back_exact_chat_then_deletes_only_its_probe() {
                 .iter()
                 .filter_map(|block| match block {
                     ContentBlock::Text(text) => Some(text.as_str()),
-                    ContentBlock::Reasoning(_) | ContentBlock::Source(_) => None,
+                    ContentBlock::Reasoning(_)
+                    | ContentBlock::Source(_)
+                    | ContentBlock::Attachment(_) => None,
                 })
                 .collect::<String>();
             if role == "assistant" && content.is_empty() {
@@ -307,7 +309,7 @@ async fn live_upload_reads_back_exact_chat_then_deletes_only_its_probe() {
         .iter()
         .filter_map(|block| match block {
             ContentBlock::Text(text) | ContentBlock::Reasoning(text) => Some(text.len()),
-            ContentBlock::Source(_) => None,
+            ContentBlock::Source(_) | ContentBlock::Attachment(_) => None,
         })
         .sum::<usize>();
     let source_count = imported_assistant
@@ -365,7 +367,9 @@ async fn live_upload_reads_back_exact_chat_then_deletes_only_its_probe() {
                 .iter()
                 .filter_map(|block| match block {
                     ContentBlock::Text(text) => Some(text.as_str()),
-                    ContentBlock::Reasoning(_) | ContentBlock::Source(_) => None,
+                    ContentBlock::Reasoning(_)
+                    | ContentBlock::Source(_)
+                    | ContentBlock::Attachment(_) => None,
                 })
                 .collect::<String>();
             if role == "assistant" && content.is_empty() {
@@ -426,16 +430,68 @@ async fn live_upload_reads_back_exact_chat_then_deletes_only_its_probe() {
         .iter()
         .any(|block| { matches!(block, ContentBlock::Text(text) if !text.trim().is_empty()) }));
 
-    client.delete_chat(&remote_chat_id).await.unwrap();
-    let verify_deleted = OpenWebUiClient::new(
-        &base_url,
-        OpenWebUiAuth::Password {
-            email,
-            password: SecretValue::new(password),
-        },
+    let mut cancellation_conversation = ordinary_imported.clone();
+    let cancellation_prompt = "Search the web for recent Rust async runtime developments, compare several sources, and write a detailed 1200-word analysis.";
+    let cancellation_parent = cancellation_conversation.active_message_id;
+    let cancellation_user_id = app
+        .append_message(
+            &mut cancellation_conversation,
+            cancellation_parent,
+            MessageRole::User,
+            vec![ContentBlock::Text(cancellation_prompt.into())],
+            None,
+            None,
+        )
+        .unwrap();
+    let cancellation_remote_assistant_id = Uuid::new_v4();
+    let cancellation_assistant_id = app
+        .append_openwebui_assistant_placeholder(
+            &mut cancellation_conversation,
+            Some(cancellation_user_id),
+            instance.id,
+            cancellation_remote_assistant_id,
+        )
+        .unwrap();
+    let cancellation_session_id = Uuid::new_v4();
+    let cancellation_stream = app
+        .start_openwebui_search(
+            instance.id,
+            local_id,
+            search_model,
+            cancellation_remote_assistant_id,
+            cancellation_session_id,
+            vec![json!({"role":"user","content":cancellation_prompt})],
+        )
+        .await
+        .unwrap();
+    let active_before_stop = client.list_chat_task_ids(&remote_chat_id).await.unwrap();
+    assert!(
+        !active_before_stop.is_empty(),
+        "the long disposable Search turn should still be active before Stop"
+    );
+    assert!(app
+        .stop_openwebui_chat_task(instance.id, local_id)
+        .await
+        .unwrap());
+    assert!(client
+        .list_chat_task_ids(&remote_chat_id)
+        .await
+        .unwrap()
+        .is_empty());
+    drop(cancellation_stream);
+    let mut cancellation_imported = app
+        .import_openwebui_chat(instance.id, &remote_chat_id)
+        .await
+        .unwrap();
+    app.complete_openwebui_assistant_placeholder(
+        &mut cancellation_imported,
+        cancellation_assistant_id,
+        instance.id,
     )
     .unwrap();
-    match verify_deleted.get_chat(&remote_chat_id).await {
+
+    client.delete_chat(&remote_chat_id).await.unwrap();
+    match client.get_chat(&remote_chat_id).await {
         Err(OpenWebUiError::HttpStatus {
             status: 401 | 404, ..
         }) => cleanup.chat_id = None,

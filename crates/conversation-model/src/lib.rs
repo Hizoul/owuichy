@@ -39,11 +39,19 @@ pub struct Source {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct TextAttachment {
+    pub name: String,
+    pub media_type: String,
+    pub contents: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum ContentBlock {
     Text(String),
     Reasoning(String),
     Source(Source),
+    Attachment(TextAttachment),
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
