@@ -114,8 +114,10 @@ ApplicationWindow {
                 }
                 Item { Layout.fillWidth: true }
                 Label {
+                    Layout.maximumWidth: 460
                     text: root.backend.status
-                    color: "#aeb6c4"
+                    color: root.backend.status.startsWith("Error:") ? "#ff8b8b" : "#aeb6c4"
+                    elide: Text.ElideRight
                 }
             }
         }
@@ -405,7 +407,6 @@ ApplicationWindow {
                                         index,
                                         searchToggle.checked,
                                         inferenceRouteSelector.currentText === "Open WebUI")
-                                    searchToggle.checked = false
                                 }
                             }
                         }
@@ -522,6 +523,7 @@ ApplicationWindow {
                             id: composer
                             Layout.fillWidth: true
                             Layout.preferredHeight: 74
+                            enabled: !root.backend.busy
                             placeholderText: qsTr("Ask anything…")
                             wrapMode: TextEdit.Wrap
                         }
@@ -560,8 +562,6 @@ ApplicationWindow {
                                     searchToggle.checked,
                                     inferenceRouteSelector.currentText === "Open WebUI",
                                     false)
-                                searchToggle.checked = false
-                                composer.clear()
                             }
                         }
                     }
@@ -576,6 +576,7 @@ ApplicationWindow {
         function onActive_conversation_idChanged() {
             root.backend.edit_source_message_id = ""
             root.backend.edit_draft = ""
+            root.backend.failed_draft = ""
             root.backend.regeneration_source_message_id = ""
             composer.clear()
             root.completeSmokeWhenReady()
@@ -591,6 +592,16 @@ ApplicationWindow {
                 composer.text = root.backend.edit_draft
                 composer.forceActiveFocus()
             }
+        }
+        function onFailed_draftChanged() {
+            if (root.backend.failed_draft.length > 0) {
+                composer.text = root.backend.failed_draft
+                composer.forceActiveFocus()
+            }
+        }
+        function onCompletion_serialChanged() {
+            composer.clear()
+            searchToggle.checked = false
         }
     }
 

@@ -8,7 +8,7 @@ Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without a
 - **Milestone 2 — Hybrid Synchronization: VERIFIED COMPLETE (2026-10-04).** Production auth/capability discovery, live import/upload/readback, scoped ID mappings, durable retry/reconnect worker, explicit privacy policy (including session-only Temporary), bidirectional foundations, and conflict detection/recovery are implemented and verified.
 - **Milestone 3 — Web Search Routing: VERIFIED COMPLETE (2026-10-04).** Native per-turn Search toggle, capability/privacy gates, task-ack streaming via chat-record polling, source normalization/rendering and ordinary-turn direct routing are implemented and live-tested.
 - **Milestone 4 — Open WebUI Mode: VERIFIED COMPLETE (2026-10-04).** The native route selector and instance model selector route ordinary turns through the shared task stream with Search disabled; Direct remains independently selectable.
-- **Milestone 5 — Production Chat: IN PROGRESS (2026-10-04).** Safe Markdown/code, separate reasoning/sources, active-branch navigation, Direct-stream Stop, Edit & Resubmit, and assistant regeneration as sibling branches are implemented; text attachments (UTF-8 only, bounded) are available; images/binary, enhanced error presentation, and reconnect remain.
+- **Milestone 5 — Production Chat: IN PROGRESS (2026-10-05).** Safe Markdown/code, separate reasoning/sources, active-branch navigation, Direct/Open WebUI Stop, Edit & Resubmit, assistant regeneration, bounded UTF-8 text attachments, and redacted actionable error guidance with failed-prompt recovery are implemented. Image/multimodal attachments, model-switching UX review, and reconnect behavior remain.
 
 ## Milestones
 | Milestone | Status | Exit evidence |
@@ -18,7 +18,7 @@ Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without a
 | 2 — Hybrid Synchronization | Verified complete (2026-10-04) | Live import/upload exact readback; durable queue/retry; Temporary session semantics; conflict UI/recovery; full native and Rust verification |
 | 3 — Web Search Routing | Verified complete (2026-10-04) | Live Open WebUI Search with >1 incremental delta, normalized source readback, synced assistant ID, QML one-shot toggle and direct default restoration |
 | 4 — Open WebUI Mode | Verified complete (2026-10-04) | Native Direct/Open WebUI mode and Open WebUI model selector; ordinary Search-off streaming on the same canonical synced conversation; live dual-mode disposable-chat test |
-| 5 — Production Chat | In progress (2026-10-04) | Safe Markdown/code/reasoning/citations, branch navigation/edit/regenerate, Direct and chat-scoped Open WebUI cancellation, bounded UTF-8 text attachments; images/binary, enhanced errors/reconnect remain |
+| 5 — Production Chat | In progress (2026-10-05) | Safe Markdown/code/reasoning/citations, branch navigation/edit/regenerate, Direct and chat-scoped Open WebUI cancellation, bounded UTF-8 text attachments, redacted actionable errors and failed-prompt recovery; image/binary, model-switch UX review, reconnect remain |
 | 6 — Conduit/Open WebUI Parity | Not started | Evaluated parity work, no blind feature copying |
 | 7 — Omarchy | Not started | Thin shell integration and IPC |
 | 8 — Hardening | Not started | Security, performance, offline, packaging, crash recovery |
@@ -34,8 +34,8 @@ Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without a
 
 ## Immediate next work
 1. Evaluate a safe image/multimodal attachment path only where the selected Direct provider explicitly supports it; Open WebUI file-upload support needs a versioned protocol probe.
-2. Add richer error presentation and improve Direct/Open WebUI reconnect behavior without weakening local-first persistence.
-3. Rerun the full M5 acceptance gate after the remaining attachment/error work.
+2. Improve Direct/Open WebUI reconnect behavior and review model switching without weakening local-first persistence.
+3. Rerun the full M5 acceptance gate after those remaining items.
 
 ## Checkpoint/verification log
 - Research baseline commits: `edcdc9c`, `5ede787`, `709e797`, `c131f36`, `9c043bb`.
@@ -54,4 +54,5 @@ Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without a
 
 - M5 text-attachment slice (2026-10-04): QML FileDialog accepts only UTF-8 text (`txt`, `md`, `markdown`, `csv`, `json`, `yaml`, `yml`, `toml`), capped at 512 KiB/file and 1 MiB/turn. Files stay staged in memory until Send, then persist as `TextAttachment` blocks; Direct/Open WebUI requests receive a named text marker, remote readback restores the local block, and the UI shows filename/type without dumping contents. Tests cover extension/UTF-8/size checks, per-conversation staging limits, Direct and Open WebUI serialization, reimport preservation, edited-turn inheritance, and native QML FileDialog smoke.
 - M5 remote cancellation slice (2026-10-04): Open WebUI v0.11.4 source confirms `POST /api/tasks/chat/{chat_id:path}/stop` performs a chat-ownership check and awaits task stop; global task-ID stop is admin-only and unused. AppCore requires a Synced conversation bound to that instance, then verifies the chat task list is empty with the same client. The live disposable-chat test stopped an active long Search task, observed an empty task list, imported the partial/final response, and cleaned up only that probe. Mock protocol, Local Only guard, workspace tests, Clippy, release build and native smoke passed.
+- M5 error-recovery slice (2026-10-05): Turn failures are mapped to safe actionable status text without echoing remote/provider error bodies. The composer stays disabled but retains its text while a request is pending, clears only on completion, and restores a failed draft; when the User node was already persisted, the retry affordance becomes Edit & Resubmit against that node. Search is cleared only after a successful completion. Workspace tests, Clippy, release build, formatter, native QML smoke, and local-history/edit tests passed. Qt/GCC header and Gold linker warnings remain toolchain warnings.
 - Known limitation: only text attachments are supported; images/binary and server-side file IDs remain pending. Reasoning blocks still return an explicit export error; conflict detection currently covers remote message disappearance, ambiguous message identity, malformed trees, and 409/412 status only.

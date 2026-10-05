@@ -108,6 +108,7 @@ pub mod qobject {
         #[qproperty(QString, status)]
         #[qproperty(bool, busy)]
         #[qproperty(bool, can_cancel)]
+        #[qproperty(i32, completion_serial)]
         #[qproperty(bool, can_navigate_previous_branch)]
         #[qproperty(bool, can_navigate_next_branch)]
         #[qproperty(QString, branch_navigation_label)]
@@ -135,6 +136,7 @@ pub mod qobject {
         #[qproperty(QString, inference_route)]
         #[qproperty(QString, edit_source_message_id)]
         #[qproperty(QString, edit_draft)]
+        #[qproperty(QString, failed_draft)]
         #[qproperty(QString, regeneration_source_message_id)]
         #[qproperty(QString, sync_policy)]
         #[qproperty(QString, sync_status)]
@@ -242,6 +244,7 @@ pub struct AppBackendRust {
     status: QString,
     busy: bool,
     can_cancel: bool,
+    completion_serial: i32,
     can_navigate_previous_branch: bool,
     can_navigate_next_branch: bool,
     branch_navigation_label: QString,
@@ -269,6 +272,7 @@ pub struct AppBackendRust {
     inference_route: QString,
     edit_source_message_id: QString,
     edit_draft: QString,
+    failed_draft: QString,
     regeneration_source_message_id: QString,
     sync_policy: QString,
     sync_status: QString,
@@ -282,6 +286,7 @@ impl Default for AppBackendRust {
             status: QString::from("Loading local history…"),
             busy: false,
             can_cancel: false,
+            completion_serial: 0,
             can_navigate_previous_branch: false,
             can_navigate_next_branch: false,
             branch_navigation_label: QString::default(),
@@ -309,6 +314,7 @@ impl Default for AppBackendRust {
             inference_route: QString::from("Direct"),
             edit_source_message_id: QString::default(),
             edit_draft: QString::default(),
+            failed_draft: QString::default(),
             regeneration_source_message_id: QString::default(),
             sync_policy: QString::from("Local Only"),
             sync_status: QString::from("Local Only"),
@@ -1286,6 +1292,7 @@ impl qobject::AppBackend {
         regenerate_enabled: bool,
     ) {
         let text = text.to_string();
+        let retry_draft = text.clone();
         if *self.busy() {
             return;
         }
@@ -1323,6 +1330,7 @@ impl qobject::AppBackend {
         let selected_model = self.selected_model().to_string();
         self.as_mut().set_edit_source_message_id(QString::default());
         self.as_mut().set_edit_draft(QString::default());
+        self.as_mut().set_failed_draft(QString::default());
         self.as_mut()
             .set_regeneration_source_message_id(QString::default());
         let (cancel_sender, cancel_receiver) = tokio::sync::watch::channel(false);
@@ -1338,6 +1346,7 @@ impl qobject::AppBackend {
 
         thread::spawn(move || {
             let mut cancel_receiver = cancel_receiver;
+            let mut persisted_user_message_id = None;
             let result = (|| {
                 let conversation_uuid =
                     Uuid::parse_str(&conversation_id).map_err(|error| error.to_string())?;
@@ -1392,6 +1401,7 @@ impl qobject::AppBackend {
                     )
                 }
                 .map_err(|error| error.to_string())?;
+                persisted_user_message_id = Some(user_message_id);
                 if has_staged_attachments {
                     clear_pending_text_attachments(conversation.id);
                 }
@@ -1627,11 +1637,34 @@ impl qobject::AppBackend {
                             "Ready"
                         };
                         backend.as_mut().set_status(QString::from(status));
+                        backend.as_mut().set_failed_draft(QString::default());
+                        let next_completion_serial = backend.completion_serial().saturating_add(1);
+                        backend
+                            .as_mut()
+                            .set_completion_serial(next_completion_serial);
                         if smoke_test && !cancelled {
                             println!("DIRECT_STREAM_READY");
                         }
                     }
-                    Err(error) => backend.as_mut().set_status(QString::from(error.as_str())),
+                    Err(error) => {
+                        backend
+                            .as_mut()
+                            .set_status(QString::from(format_turn_error(&error)));
+                        if !regenerate_enabled {
+                            if let Some(user_message_id) = persisted_user_message_id {
+                                backend.as_mut().set_edit_source_message_id(QString::from(
+                                    user_message_id.to_string().as_str(),
+                                ));
+                                backend
+                                    .as_mut()
+                                    .set_edit_draft(QString::from(retry_draft.as_str()));
+                            } else {
+                                backend
+                                    .as_mut()
+                                    .set_failed_draft(QString::from(retry_draft.as_str()));
+                            }
+                        }
+                    }
                 }
             });
         });
@@ -1959,6 +1992,35 @@ fn read_text_attachment(path: &Path) -> Result<TextAttachment, String> {
         media_type: media_type.to_owned(),
         contents,
     })
+}
+
+fn format_turn_error(error: &str) -> String {
+    let error = error.to_ascii_lowercase();
+    let guidance = if error.contains("http 401")
+        || error.contains("http 403")
+        || error.contains("credential")
+    {
+        "the selected service rejected authentication. Check the saved credentials; use Edit & Resubmit after correcting them"
+    } else if error.contains("http 404") {
+        "the selected model or endpoint was not found. Check the model and URL, then use Edit & Resubmit"
+    } else if error.contains("http 429") || error.contains("rate limit") {
+        "the service rate-limited this request. Wait briefly, then use Edit & Resubmit"
+    } else if error.contains("http 409") || error.contains("http 412") || error.contains("conflict")
+    {
+        "a remote conflict occurred. Local history is preserved; resolve the conflict before resubmitting"
+    } else if error.contains("active task") || error.contains("taskstillactive") {
+        "the remote task may still be running. Check task status before resubmitting"
+    } else if error.contains("connection")
+        || error.contains("timeout")
+        || error.contains("timed out")
+        || error.contains("unreachable")
+        || error.contains("error sending request")
+    {
+        "the service is unreachable. Check your connection; the local prompt is preserved for Edit & Resubmit"
+    } else {
+        "the request failed. Check the selected model and local history; the prompt is preserved for Edit & Resubmit"
+    };
+    format!("Error: {guidance}.")
 }
 
 fn active_branch_messages(conversation: &Conversation) -> Vec<&Message> {
@@ -2375,5 +2437,23 @@ mod tests {
             waiter.await.unwrap()
         });
         assert!(cancelled);
+    }
+
+    #[test]
+    fn reports_safe_actionable_errors_without_echoing_untrusted_details() {
+        let auth = super::format_turn_error("HTTP 401; token=secret-marker");
+        assert!(auth.contains("credentials"));
+        assert!(auth.contains("Edit & Resubmit"));
+        assert!(!auth.contains("secret-marker"));
+
+        let network = super::format_turn_error("error sending request: connection refused");
+        assert!(network.contains("unreachable"));
+        assert!(!network.contains("connection refused"));
+
+        let remote_stop = super::format_turn_error("OpenWebUiTaskStillActive");
+        assert!(remote_stop.contains("remote task"));
+
+        let conflict = super::format_turn_error("Open WebUI returned HTTP 412");
+        assert!(conflict.contains("conflict"));
     }
 }
