@@ -31,6 +31,26 @@ fn local_conversation_survives_app_core_reopen() {
 }
 
 #[test]
+fn renaming_a_local_conversation_persists_the_new_title() {
+    let path = std::env::temp_dir().join(format!("omarchy-rename-{}.sqlite3", Uuid::new_v4()));
+    let _cleanup = TemporaryDatabase(path.clone());
+    let id = {
+        let mut app = AppCore::open(&path).unwrap();
+        let conversation = app.create_conversation("Old title").unwrap();
+        app.rename_conversation(conversation.id, "Renamed chat")
+            .unwrap();
+        conversation.id
+    };
+
+    let app = AppCore::open(&path).unwrap();
+    let loaded = app.load_conversation(id).unwrap().unwrap();
+    let listed = app.list_conversations(10).unwrap();
+
+    assert_eq!(loaded.title, "Renamed chat");
+    assert_eq!(listed[0].title, "Renamed chat");
+}
+
+#[test]
 fn app_core_appends_turn_messages_to_local_history() {
     let path = std::env::temp_dir().join(format!("omarchy-turn-{}.sqlite3", Uuid::new_v4()));
     let _cleanup = TemporaryDatabase(path.clone());

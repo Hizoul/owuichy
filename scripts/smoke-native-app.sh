@@ -23,15 +23,14 @@ if [[ "$smoke_output" != *DIRECT_STREAM_READY* ]]; then
     printf 'smoke app did not complete a streamed assistant turn\n' >&2
     exit 1
 fi
-
 database="$test_data/omarchy-owui/client.sqlite3"
 if [[ ! -s "$database" ]]; then
     printf 'smoke app did not create its local database\n' >&2
     exit 1
 fi
-conversation_count="$(sqlite3 "$database" "SELECT COUNT(*) FROM conversations WHERE title = 'Smoke conversation';")"
+conversation_count="$(sqlite3 "$database" "SELECT COUNT(*) FROM conversations WHERE title = 'Smoke renamed';")"
 if [[ "$conversation_count" != "1" ]]; then
-    printf 'smoke app did not persist the expected conversation (count=%s)\n' "$conversation_count" >&2
+    printf 'smoke app did not persist the renamed conversation (count=%s)\n' "$conversation_count" >&2
     exit 1
 fi
 profile_count="$(sqlite3 "$database" "SELECT COUNT(*) FROM provider_profiles;")"

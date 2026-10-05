@@ -68,7 +68,10 @@ The attachment slice supports UTF-8 text formats only (`txt`, `md`, `markdown`, 
 
 Turn failures now map to redacted, actionable status guidance rather than echoing remote/provider response bodies. While a request is pending, the composer is disabled without discarding its text; success clears it and resets the one-turn Search toggle, while failure restores the text. If the user node was persisted before failure, the prompt is restored as Edit & Resubmit on that exact branch; earlier failures restore it to the composer. This recovery remains local-first and does not silently replay a possibly accepted remote request.
 
-Tests cover code/security, source/attachment rendering, file validation/staging limits, attachment prompt/export/import round-trips, edit/regenerate branch identity, cancellation interruption, safe actionable errors, and QML smoke. Image/multimodal attachments, model-switching UX review, and reconnect behavior remain M5 work.
+Tests cover code/security, source/attachment rendering, file validation/staging limits, attachment prompt/export/import round-trips, edit/regenerate branch identity, cancellation interruption, safe actionable errors, and QML smoke. Image/multimodal attachments remain deferred pending reliable capability negotiation and a versioned Open WebUI upload probe.
+
+## Milestone 6 — Conduit/Open WebUI parity evaluation (in progress)
+Parity work is evaluated individually for usefulness, complexity, native UX, maintenance cost, and whether Open WebUI can handle it. Conversation rename is the first selected feature: it is non-destructive, persists locally first, and reuses the existing conversation upsert queue for Synced policy. The title change increments the conversation update time; Local Only stays local and Temporary remains session-only. Folders, pins, tags, and delete are deferred until server protocol support and conflict/tombstone behavior are defined.
 
 ## Sources (consulted 2026-10-04)
 - Open WebUI API endpoints: https://docs.openwebui.com/reference/api-endpoints

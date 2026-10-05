@@ -184,6 +184,14 @@ pub mod qobject {
         fn create_conversation(self: Pin<&mut AppBackend>, title: QString);
 
         #[qinvokable]
+        #[cxx_name = "renameConversation"]
+        fn rename_conversation(
+            self: Pin<&mut AppBackend>,
+            conversation_id: QString,
+            title: QString,
+        );
+
+        #[qinvokable]
         #[cxx_name = "selectConversation"]
         fn select_conversation(self: Pin<&mut AppBackend>, conversation_id: QString);
 
@@ -932,6 +940,56 @@ impl qobject::AppBackend {
                         if std::env::var_os("OMARCHY_OWUI_SMOKE_TEST").is_some() {
                             println!("LOCAL_HISTORY_READY");
                         }
+                    }
+                    Err(error) => backend.as_mut().set_status(QString::from(error.as_str())),
+                }
+            });
+        });
+    }
+
+    pub fn rename_conversation(mut self: Pin<&mut Self>, conversation_id: QString, title: QString) {
+        if *self.busy() {
+            return;
+        }
+        self.as_mut().set_busy(true);
+        self.as_mut()
+            .set_status(QString::from("Renaming conversation…"));
+        let qt_thread = self.qt_thread();
+        let conversation_id = conversation_id.to_string();
+        let title = title.to_string();
+
+        thread::spawn(move || {
+            let result = (|| {
+                let id = Uuid::parse_str(&conversation_id).map_err(|error| error.to_string())?;
+                let path = database_file()?;
+                let mut app = AppCore::open(path).map_err(|error| error.to_string())?;
+                app.rename_conversation(ConversationId(id), &title)
+                    .map_err(|error| error.to_string())?;
+                let summaries = app
+                    .list_conversations(200)
+                    .map_err(|error| error.to_string())?;
+                let titles = summaries
+                    .iter()
+                    .map(|summary| summary.title.clone())
+                    .collect::<Vec<_>>();
+                let ids = summaries
+                    .iter()
+                    .map(|summary| summary.id.to_string())
+                    .collect::<Vec<_>>();
+                Ok::<_, String>((titles, ids))
+            })();
+
+            let _ = qt_thread.queue(move |mut backend| {
+                backend.as_mut().set_busy(false);
+                match result {
+                    Ok((titles, ids)) => {
+                        backend
+                            .as_mut()
+                            .set_conversation_titles(to_qstring_list(titles));
+                        backend.as_mut().set_conversation_ids(to_qstring_list(ids));
+                        backend
+                            .as_mut()
+                            .set_status(QString::from("Conversation renamed"));
                     }
                     Err(error) => backend.as_mut().set_status(QString::from(error.as_str())),
                 }

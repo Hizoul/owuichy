@@ -61,6 +61,8 @@ pub enum AppCoreError {
     OpenWebUiInstanceNotFound(Uuid),
     #[error("conversation {0} was not found")]
     ConversationNotFound(ConversationId),
+    #[error("conversation title cannot be empty")]
+    InvalidConversationTitle,
     #[error("message {0} is not an editable user message in this conversation")]
     InvalidEditSourceMessage(MessageId),
     #[error("message {0} is not a regeneratable assistant response")]
@@ -128,6 +130,22 @@ impl AppCore {
         let conversation = Conversation::new(title);
         self.repository.save_conversation(&conversation)?;
         Ok(conversation)
+    }
+
+    pub fn rename_conversation(
+        &mut self,
+        conversation_id: ConversationId,
+        title: &str,
+    ) -> Result<(), AppCoreError> {
+        if title.trim().is_empty() {
+            return Err(AppCoreError::InvalidConversationTitle);
+        }
+        let mut conversation = self
+            .load_conversation(conversation_id)?
+            .ok_or(AppCoreError::ConversationNotFound(conversation_id))?;
+        conversation.title = title.trim().to_owned();
+        conversation.updated_at_ms = conversation.updated_at_ms.max(now_ms());
+        self.save_conversation_by_policy(&conversation)
     }
 
     pub fn append_message(

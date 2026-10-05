@@ -17,6 +17,7 @@ ApplicationWindow {
     readonly property AppBackend backend: AppBackend {}
     property bool smokeProviderRequested: false
     property bool smokeMessageRequested: false
+    property bool smokeRenameRequested: false
     property string pendingTemporaryConversationId: ""
     property string pendingConflictConversationId: ""
 
@@ -26,6 +27,31 @@ ApplicationWindow {
         fileMode: FileDialog.OpenFile
         nameFilters: ["Text files (*.txt *.md *.markdown *.csv *.json *.yaml *.yml *.toml)"]
         onAccepted: root.backend.addTextAttachment(selectedFile.toLocalFile())
+    }
+
+    Dialog {
+        id: renameConversationDialog
+        title: qsTr("Rename conversation")
+        modal: true
+        standardButtons: Dialog.Save | Dialog.Cancel
+        onOpened: {
+            const index = root.backend.conversation_ids.indexOf(
+                root.backend.active_conversation_id)
+            renameTitle.text = index >= 0 ? root.backend.conversation_titles[index] : ""
+            renameTitle.forceActiveFocus()
+        }
+        onAccepted: root.backend.renameConversation(
+            root.backend.active_conversation_id, renameTitle.text)
+        contentItem: TextField {
+            id: renameTitle
+            placeholderText: qsTr("Conversation title")
+            text: {
+                const index = root.backend.conversation_ids.indexOf(
+                    root.backend.active_conversation_id)
+                return index >= 0 ? root.backend.conversation_titles[index] : ""
+            }
+            onAccepted: renameConversationDialog.accept()
+        }
     }
 
     Dialog {
@@ -67,7 +93,8 @@ ApplicationWindow {
 
     function completeSmokeWhenReady() {
         if (!Qt.application.arguments.includes("--smoke-test")
-                || root.backend.conversation_titles.indexOf("Smoke conversation") < 0
+                || (root.backend.conversation_titles.indexOf("Smoke conversation") < 0
+                    && root.backend.conversation_titles.indexOf("Smoke renamed") < 0)
                 || root.backend.active_conversation_id.length === 0) {
             return
         }
@@ -89,7 +116,13 @@ ApplicationWindow {
         }
         if (!root.backend.busy
                 && root.backend.message_lines.join(" ").includes("Smoke response")) {
-            Qt.quit()
+            if (root.backend.conversation_titles.indexOf("Smoke renamed") >= 0) {
+                Qt.quit()
+            } else if (!root.smokeRenameRequested) {
+                root.smokeRenameRequested = true
+                root.backend.renameConversation(
+                    root.backend.active_conversation_id, "Smoke renamed")
+            }
         }
     }
 
@@ -144,6 +177,13 @@ ApplicationWindow {
                         text: qsTr("＋  New conversation")
                         enabled: !root.backend.busy
                         onClicked: root.backend.createConversation(qsTr("New conversation"))
+                    }
+                    Button {
+                        Layout.fillWidth: true
+                        text: qsTr("Rename conversation…")
+                        enabled: !root.backend.busy
+                            && root.backend.active_conversation_id.length > 0
+                        onClicked: renameConversationDialog.open()
                     }
                     ListView {
                         id: conversationList
