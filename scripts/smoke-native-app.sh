@@ -8,6 +8,13 @@ trap 'rm -rf "$test_data"' EXIT
 QMAKE="$qmake_path" cargo build --manifest-path "$repo_root/Cargo.toml" -p omarchy-owui
 binary="$repo_root/target/debug/omarchy-owui"
 
+presentation_output="$(XDG_DATA_HOME="$test_data" OMARCHY_OWUI_SMOKE_TEST=1 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+    timeout 10s "$binary" --smoke-presentation 2>&1)"
+if [[ "$presentation_output" != *PRESENT_AGAIN_READY* ]]; then
+    printf 'native QML did not raise an already-visible window on Present\n' >&2
+    exit 1
+fi
+
 smoke_output="$(XDG_DATA_HOME="$test_data" OMARCHY_OWUI_SMOKE_TEST=1 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
     timeout 10s "$binary" --smoke-test 2>&1)"
 printf '%s\n' "$smoke_output"

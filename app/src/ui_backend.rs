@@ -107,6 +107,7 @@ pub mod qobject {
         #[qml_element]
         #[qproperty(QString, status)]
         #[qproperty(bool, presentation_visible)]
+        #[qproperty(i32, presentation_serial)]
         #[qproperty(bool, busy)]
         #[qproperty(bool, can_cancel)]
         #[qproperty(i32, completion_serial)]
@@ -164,6 +165,14 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "toggleWindowPresentation"]
         fn toggle_window_presentation(self: Pin<&mut AppBackend>);
+
+        #[qinvokable]
+        #[cxx_name = "presentWindow"]
+        fn present_window(self: Pin<&mut AppBackend>);
+
+        #[qinvokable]
+        #[cxx_name = "reportPresentationSmoke"]
+        fn report_presentation_smoke(self: Pin<&mut AppBackend>);
 
         #[qinvokable]
         #[cxx_name = "loadOpenWebUiSettings"]
@@ -268,6 +277,7 @@ pub mod qobject {
 pub struct AppBackendRust {
     status: QString,
     presentation_visible: bool,
+    presentation_serial: i32,
     busy: bool,
     can_cancel: bool,
     completion_serial: i32,
@@ -315,6 +325,7 @@ impl Default for AppBackendRust {
         Self {
             status: QString::from("Loading local history…"),
             presentation_visible: true,
+            presentation_serial: 0,
             busy: false,
             can_cancel: false,
             completion_serial: 0,
@@ -360,6 +371,18 @@ impl Default for AppBackendRust {
 }
 
 impl qobject::AppBackend {
+    pub fn report_presentation_smoke(self: Pin<&mut Self>) {
+        if std::env::var_os("OMARCHY_OWUI_SMOKE_TEST").is_some() {
+            println!("PRESENT_AGAIN_READY");
+        }
+    }
+
+    pub fn present_window(mut self: Pin<&mut Self>) {
+        self.as_mut().set_presentation_visible(true);
+        let next = self.presentation_serial().wrapping_add(1);
+        self.as_mut().set_presentation_serial(next);
+    }
+
     pub fn toggle_window_presentation(mut self: Pin<&mut Self>) {
         let visible = !*self.presentation_visible();
         self.as_mut().set_presentation_visible(visible);
@@ -372,22 +395,30 @@ impl qobject::AppBackend {
         }
         let qt_thread = self.qt_thread();
         thread::spawn(move || {
-            let (sender, receiver) = std::sync::mpsc::channel();
+            let (sender, receiver) =
+                std::sync::mpsc::channel::<crate::omarchy_ipc::PresentationMessage>();
             let receiver_thread = qt_thread.clone();
             thread::spawn(move || {
-                while let Ok(request) = receiver.recv() {
-                    let _ = receiver_thread.queue(move |mut backend| match request {
-                        crate::omarchy_ipc::PresentationRequest::Present => {
-                            backend.as_mut().set_presentation_visible(true);
-                        }
-                        crate::omarchy_ipc::PresentationRequest::Hide => {
-                            backend.as_mut().set_presentation_visible(false);
-                        }
-                        crate::omarchy_ipc::PresentationRequest::Toggle => {
-                            let visible = !*backend.presentation_visible();
-                            backend.as_mut().set_presentation_visible(visible);
-                        }
-                    });
+                while let Ok(message) = receiver.recv() {
+                    if receiver_thread
+                        .queue(move |mut backend| {
+                            message.apply(|request| match request {
+                                crate::omarchy_ipc::PresentationRequest::Present => {
+                                    backend.as_mut().present_window();
+                                }
+                                crate::omarchy_ipc::PresentationRequest::Hide => {
+                                    backend.as_mut().set_presentation_visible(false);
+                                }
+                                crate::omarchy_ipc::PresentationRequest::Toggle => {
+                                    let visible = !*backend.presentation_visible();
+                                    backend.as_mut().set_presentation_visible(visible);
+                                }
+                            });
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
                 }
             });
             if let Err(error) = crate::omarchy_ipc::start(sender) {

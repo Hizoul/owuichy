@@ -13,9 +13,20 @@ ApplicationWindow {
     visible: root.backend.presentation_visible
     title: qsTr("Omarchy Chat")
     color: "#17191f"
+    property int presentationActivationCount: 0
     onVisibleChanged: {
         if (visible)
             root.requestActivate()
+    }
+
+    Connections {
+        target: root.backend
+        function onPresentation_serialChanged() {
+            if (root.visible) {
+                root.presentationActivationCount++
+                root.requestActivate()
+            }
+        }
     }
 
     readonly property AppBackend backend: AppBackend {}
@@ -37,6 +48,21 @@ ApplicationWindow {
         repeat: true
         running: Qt.application.arguments.includes("--smoke-test")
         onTriggered: root.completeSmokeWhenReady()
+    }
+
+    Timer {
+        interval: 100
+        running: Qt.application.arguments.includes("--smoke-presentation")
+        onTriggered: {
+            const initialSerial = root.backend.presentation_serial
+            const initialActivations = root.presentationActivationCount
+            root.backend.presentWindow()
+            root.backend.presentWindow()
+            if (root.visible && root.backend.presentation_serial === initialSerial + 2
+                    && root.presentationActivationCount === initialActivations + 2)
+                root.backend.reportPresentationSmoke()
+            Qt.quit()
+        }
     }
 
     FileDialog {
@@ -728,6 +754,8 @@ ApplicationWindow {
 
     Component.onCompleted: {
         root.backend.startOmarchyIpc()
+        if (Qt.application.arguments.includes("--smoke-presentation"))
+            return
         root.backend.loadOpenWebUiSettings()
         if (Qt.application.arguments.includes("--smoke-test")) {
             root.backend.createConversation("Smoke conversation")

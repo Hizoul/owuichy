@@ -16,6 +16,15 @@ fn start_mock_server_with_config(
     request_count: usize,
     config: &'static str,
 ) -> (String, JoinHandle<Vec<String>>) {
+    start_mock_server_with_permission_status(request_count, config, 200, true)
+}
+
+fn start_mock_server_with_permission_status(
+    request_count: usize,
+    config: &'static str,
+    permission_status: u16,
+    web_search_allowed: bool,
+) -> (String, JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let base_url = format!("http://{address}");
@@ -27,19 +36,25 @@ fn start_mock_server_with_config(
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();
             let request = read_request(&mut stream);
+            let permission_request = request.starts_with("GET /api/v1/auths/ ");
             let response_body = if request.starts_with("POST /api/v1/auths/signin ") {
                 r#"{"token":"synthetic-jwt"}"#
             } else if request.starts_with("GET /api/config ") {
                 config
             } else if request.starts_with("GET /api/models ") {
                 r#"{"data":[{"id":"model-a","name":"Model A"},{"id":"model-b"}]}"#
-            } else if request.starts_with("GET /api/v1/auths/ ") {
-                r#"{"role":"user","permissions":{"features":{"api_keys":true,"web_search":true}}}"#
+            } else if permission_request {
+                if web_search_allowed {
+                    r#"{"role":"user","permissions":{"features":{"api_keys":true,"web_search":true}}}"#
+                } else {
+                    r#"{"role":"user","permissions":{"features":{"api_keys":true,"web_search":false}}}"#
+                }
             } else {
                 r#"{"error":"unexpected request"}"#
             };
             let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                if permission_request { permission_status } else { 200 },
                 response_body.len(),
                 response_body
             );
@@ -143,6 +158,47 @@ async fn discovers_web_search_from_user_permissions_when_public_config_omits_it(
     assert!(requests
         .iter()
         .any(|request| request.starts_with("GET /api/v1/auths/ ")));
+}
+
+#[tokio::test]
+async fn unavailable_optional_permissions_do_not_block_model_discovery() {
+    for status in [403, 404] {
+        let (base_url, server) = start_mock_server_with_permission_status(
+            3,
+            r#"{"version":"0.11.4","features":{}}"#,
+            status,
+            true,
+        );
+        let client = OpenWebUiClient::new(
+            &base_url,
+            OpenWebUiAuth::ApiKey(SecretValue::new("synthetic-api-key")),
+        )
+        .unwrap();
+        let capabilities = client.discover_capabilities().await.unwrap();
+        assert_eq!(capabilities.web_search, None);
+        assert_eq!(capabilities.models.len(), 2);
+        assert_eq!(server.join().unwrap().len(), 3);
+    }
+}
+
+#[tokio::test]
+async fn denied_web_search_permission_remains_unavailable() {
+    let (base_url, server) = start_mock_server_with_permission_status(
+        3,
+        r#"{"version":"0.11.4","features":{}}"#,
+        200,
+        false,
+    );
+    let client = OpenWebUiClient::new(
+        &base_url,
+        OpenWebUiAuth::ApiKey(SecretValue::new("synthetic-api-key")),
+    )
+    .unwrap();
+    assert_eq!(
+        client.discover_capabilities().await.unwrap().web_search,
+        Some(false)
+    );
+    assert_eq!(server.join().unwrap().len(), 3);
 }
 
 #[tokio::test]

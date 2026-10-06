@@ -509,8 +509,10 @@ impl OpenWebUiClient {
             configured_web_search
         } else {
             self.get_json("api/v1/auths/")
-                .await?
-                .pointer("/permissions/features/web_search")
+                .await
+                .ok()
+                .as_ref()
+                .and_then(|user| user.pointer("/permissions/features/web_search"))
                 .and_then(Value::as_bool)
         };
         Ok(OpenWebUiCapabilities {
