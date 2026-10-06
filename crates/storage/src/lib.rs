@@ -382,6 +382,31 @@ impl SqliteRepository {
         Ok(())
     }
 
+    pub fn update_conversation_title(
+        &mut self,
+        conversation_id: ConversationId,
+        title: &str,
+    ) -> Result<bool, StorageError> {
+        let changed = self.connection.execute(
+            "UPDATE conversations SET title = ?1 WHERE id = ?2",
+            params![title, conversation_id.to_string()],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn update_conversation_title_if_current(
+        &mut self,
+        conversation_id: ConversationId,
+        expected_title: &str,
+        title: &str,
+    ) -> Result<bool, StorageError> {
+        let changed = self.connection.execute(
+            "UPDATE conversations SET title = ?1 WHERE id = ?2 AND title = ?3",
+            params![title, conversation_id.to_string(), expected_title],
+        )?;
+        Ok(changed > 0)
+    }
+
     pub fn delete_conversation(&mut self, id: ConversationId) -> Result<(), StorageError> {
         let transaction = self.connection.transaction()?;
         let id_text = id.to_string();

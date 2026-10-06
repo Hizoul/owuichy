@@ -1,12 +1,15 @@
 use conversation_model::{ContentBlock, MessageRole, SyncPolicy};
 use futures_util::StreamExt;
 use omarchy_owui_app_core::AppCore;
-use omarchy_owui_openwebui_protocol::{OpenWebUiAuth, OpenWebUiClient, OpenWebUiError};
+use omarchy_owui_openwebui_protocol::{
+    openwebui_chat_title, OpenWebUiAuth, OpenWebUiClient, OpenWebUiError,
+};
 use omarchy_owui_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
 use omarchy_owui_storage::SyncQueueState;
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::runtime::Builder;
 use uuid::Uuid;
 
@@ -105,9 +108,7 @@ async fn live_upload_reads_back_exact_chat_then_deletes_only_its_probe() {
         client: client.clone(),
         chat_id: None,
     };
-    let mut conversation = app
-        .create_conversation("Live sync acceptance probe")
-        .unwrap();
+    let mut conversation = app.create_conversation("New conversation").unwrap();
     app.append_message(
         &mut conversation,
         None,
@@ -161,22 +162,6 @@ async fn live_upload_reads_back_exact_chat_then_deletes_only_its_probe() {
         remote["chat"]["history"]["messages"]
             [stored.messages[1].remote_mappings[&instance.id.to_string()].as_str()]["content"],
         "Readback verification response."
-    );
-
-    app.rename_conversation(local_id, "Live rename acceptance probe")
-        .unwrap();
-    let rename_queue = app
-        .process_next_openwebui_sync(instance.id, 30_000)
-        .await
-        .unwrap()
-        .expect("rename should enqueue a sync update");
-    let renamed_local = app.load_conversation(local_id).unwrap().unwrap();
-    let renamed_remote = client.get_chat(&remote_chat_id).await.unwrap();
-    assert_eq!(rename_queue.state, SyncQueueState::Completed);
-    assert_eq!(renamed_local.title, "Live rename acceptance probe");
-    assert_eq!(
-        renamed_remote["chat"]["title"],
-        "Live rename acceptance probe"
     );
 
     let mut live_conversation = app.load_conversation(local_id).unwrap().unwrap();
@@ -346,7 +331,57 @@ async fn live_upload_reads_back_exact_chat_then_deletes_only_its_probe() {
         .iter()
         .any(|block| { matches!(block, ContentBlock::Source(source) if !source.url.is_empty()) }));
 
-    let mut ordinary_conversation = imported_search;
+    let mut generated_title = None;
+    for _ in 0..30 {
+        let remote = client.get_chat(&remote_chat_id).await.unwrap();
+        if let Some(title) = openwebui_chat_title(&remote) {
+            if title != "New conversation" {
+                generated_title = Some(title.to_owned());
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let generated_title = generated_title.expect("Open WebUI should generate a chat title");
+    assert_eq!(
+        app.refresh_openwebui_conversation_title(instance.id, local_id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(generated_title.as_str())
+    );
+    assert_eq!(
+        app.load_conversation(local_id).unwrap().unwrap().title,
+        generated_title
+    );
+
+    app.rename_conversation(local_id, "Live rename acceptance probe")
+        .unwrap();
+    let rename_queue = app
+        .process_next_openwebui_sync(instance.id, 30_000)
+        .await
+        .unwrap()
+        .expect("rename should enqueue a sync update");
+    let renamed_local = app.load_conversation(local_id).unwrap().unwrap();
+    let renamed_remote = client.get_chat(&remote_chat_id).await.unwrap();
+    assert_eq!(rename_queue.state, SyncQueueState::Completed);
+    assert_eq!(renamed_local.title, "Live rename acceptance probe");
+    assert_eq!(
+        openwebui_chat_title(&renamed_remote),
+        Some("Live rename acceptance probe")
+    );
+    assert_eq!(
+        app.refresh_openwebui_conversation_title(instance.id, local_id)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        app.load_conversation(local_id).unwrap().unwrap().title,
+        "Live rename acceptance probe"
+    );
+
+    let mut ordinary_conversation = app.load_conversation(local_id).unwrap().unwrap();
     let ordinary_prompt = "Summarize the previous answer in one short sentence.";
     let ordinary_parent = ordinary_conversation.active_message_id;
     let ordinary_user_id = app

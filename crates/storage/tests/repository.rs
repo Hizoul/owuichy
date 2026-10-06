@@ -334,3 +334,56 @@ fn updates_streamed_message_content_without_duplicate_rows() {
     );
     assert_eq!(loaded.updated_at_ms, updated_at);
 }
+
+#[test]
+fn updating_remote_title_persists_and_updates_local_title_search_index() {
+    let conversation = Conversation::new("New conversation");
+    let mut repository = SqliteRepository::open_in_memory().unwrap();
+    repository.save_conversation(&conversation).unwrap();
+
+    assert!(repository
+        .update_conversation_title(conversation.id, "Generated remote title")
+        .unwrap());
+
+    let loaded = repository
+        .load_conversation(conversation.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded.title, "Generated remote title");
+    assert_eq!(
+        repository.search_conversations("Generated", 10).unwrap()[0].title,
+        "Generated remote title"
+    );
+}
+
+#[test]
+fn stale_remote_title_refresh_does_not_overwrite_a_newer_local_title() {
+    let conversation = Conversation::new("New conversation");
+    let mut repository = SqliteRepository::open_in_memory().unwrap();
+    repository.save_conversation(&conversation).unwrap();
+    let title_seen_when_refresh_started = repository
+        .load_conversation(conversation.id)
+        .unwrap()
+        .unwrap()
+        .title;
+
+    repository
+        .update_conversation_title(conversation.id, "User-edited title")
+        .unwrap();
+    assert!(!repository
+        .update_conversation_title_if_current(
+            conversation.id,
+            &title_seen_when_refresh_started,
+            "Stale remote title",
+        )
+        .unwrap());
+
+    assert_eq!(
+        repository
+            .load_conversation(conversation.id)
+            .unwrap()
+            .unwrap()
+            .title,
+        "User-edited title"
+    );
+}

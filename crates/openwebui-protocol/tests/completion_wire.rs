@@ -23,6 +23,9 @@ fn web_search_completion_request_carries_required_openwebui_fields() {
     assert_eq!(wire["user_message"], user_message);
     assert_eq!(wire["session_id"], "session-1");
     assert_eq!(wire["features"]["web_search"], true);
+    assert_eq!(wire["background_tasks"]["title_generation"], true);
+    assert_eq!(wire["background_tasks"]["tags_generation"], false);
+    assert_eq!(wire["background_tasks"]["follow_up_generation"], false);
 }
 
 #[test]
@@ -45,6 +48,7 @@ fn ordinary_completion_request_uses_the_same_stream_contract_without_search() {
     assert_eq!(wire["user_message"], user_message);
     assert_eq!(wire["session_id"], "session-2");
     assert_eq!(wire["features"]["web_search"], false);
+    assert_eq!(wire["background_tasks"]["title_generation"], true);
 }
 
 #[test]

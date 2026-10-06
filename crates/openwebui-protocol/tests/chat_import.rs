@@ -218,6 +218,17 @@ fn reimport_reuses_existing_local_message_ids_for_the_same_instance() {
 }
 
 #[test]
+fn imports_generated_root_title_when_chat_payload_keeps_new_conversation_placeholder() {
+    let mut remote = remote_chat();
+    remote["title"] = json!("Generated title from Open WebUI");
+    remote["chat"]["title"] = json!("New conversation");
+
+    let imported = from_openwebui_chat(&remote, "instance-1", None).unwrap();
+
+    assert_eq!(imported.title, "Generated title from Open WebUI");
+}
+
+#[test]
 fn import_rejects_missing_parent_instead_of_flattening_the_tree() {
     let mut remote = remote_chat();
     remote["chat"]["history"]["messages"]["remote-assistant-a"]["parentId"] =

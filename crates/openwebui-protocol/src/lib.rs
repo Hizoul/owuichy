@@ -139,6 +139,13 @@ struct WebSearchFeature {
 }
 
 #[derive(Serialize)]
+struct BackgroundTasks {
+    title_generation: bool,
+    tags_generation: bool,
+    follow_up_generation: bool,
+}
+
+#[derive(Serialize)]
 pub struct OpenWebUiCompletionRequest<'a> {
     pub model: &'a str,
     pub messages: &'a [Value],
@@ -148,6 +155,7 @@ pub struct OpenWebUiCompletionRequest<'a> {
     pub id: &'a str,
     pub session_id: &'a str,
     features: WebSearchFeature,
+    background_tasks: BackgroundTasks,
 }
 
 impl<'a> OpenWebUiCompletionRequest<'a> {
@@ -168,6 +176,11 @@ impl<'a> OpenWebUiCompletionRequest<'a> {
             id: assistant_id,
             session_id,
             features: WebSearchFeature { web_search: false },
+            background_tasks: BackgroundTasks {
+                title_generation: true,
+                tags_generation: false,
+                follow_up_generation: false,
+            },
         }
     }
 
@@ -188,6 +201,11 @@ impl<'a> OpenWebUiCompletionRequest<'a> {
             id: assistant_id,
             session_id,
             features: WebSearchFeature { web_search: true },
+            background_tasks: BackgroundTasks {
+                title_generation: true,
+                tags_generation: false,
+                follow_up_generation: false,
+            },
         }
     }
 }
@@ -196,6 +214,20 @@ impl<'a> OpenWebUiCompletionRequest<'a> {
 struct SignInResponse {
     token: Option<String>,
     access_token: Option<String>,
+}
+
+pub fn openwebui_chat_title(response: &Value) -> Option<&str> {
+    response
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|title| !title.trim().is_empty())
+        .or_else(|| {
+            response
+                .get("chat")
+                .and_then(|chat| chat.get("title"))
+                .and_then(Value::as_str)
+                .filter(|title| !title.trim().is_empty())
+        })
 }
 
 impl OpenWebUiClient {
@@ -1017,7 +1049,7 @@ pub fn from_openwebui_chat(
                 .unwrap_or("Imported conversation"),
         )
     });
-    if let Some(title) = chat.get("title").and_then(Value::as_str) {
+    if let Some(title) = openwebui_chat_title(response) {
         conversation.title = title.to_owned();
     }
     conversation

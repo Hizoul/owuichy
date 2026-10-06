@@ -104,12 +104,15 @@ ApplicationWindow {
         running: Qt.application.arguments.includes("--smoke-title-wrap")
         onTriggered: {
             if (!root.smokeTitleSeeded) {
+                if (root.backend.busy)
+                    return
                 root.backend.conversation_titles = [
                     "An older Open WebUI conversation title that needs two lines"]
                 root.backend.conversation_ids = ["older-smoke-id"]
                 root.backend.conversation_sync_states = ["Synced"]
                 root.backend.active_conversation_id = ""
                 root.smokeTitleSeeded = true
+                root.backend.presentWindow()
             }
             const row = conversationList.itemAtIndex(0)
             if (!row)
@@ -389,7 +392,7 @@ ApplicationWindow {
                                     id: titleTextLabel
                                     Layout.fillWidth: true
                                     text: modelData
-                                    elide: Text.ElideRight
+                                    color: root.themeForeground
                                     wrapMode: Text.Wrap
                                     maximumLineCount: 2
                                 }
@@ -420,6 +423,7 @@ ApplicationWindow {
                                 Label {
                                     Layout.fillWidth: true
                                     text: modelData
+                                    color: root.themeForeground
                                     elide: Text.ElideRight
                                     font.weight: Font.DemiBold
                                 }

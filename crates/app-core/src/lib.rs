@@ -3,8 +3,9 @@ use conversation_model::{
     ModelError, SyncPolicy, TextAttachment,
 };
 use omarchy_owui_openwebui_protocol::{
-    from_openwebui_chat, to_openwebui_chat, OpenWebUiAuth, OpenWebUiCapabilities, OpenWebUiClient,
-    OpenWebUiCompletionRequest, OpenWebUiCompletionStream, OpenWebUiError,
+    from_openwebui_chat, openwebui_chat_title, to_openwebui_chat, OpenWebUiAuth,
+    OpenWebUiCapabilities, OpenWebUiClient, OpenWebUiCompletionRequest, OpenWebUiCompletionStream,
+    OpenWebUiError,
 };
 use omarchy_owui_provider_openai::{
     ChatStream, ModelInfo, OpenAICompatibleProvider, ProviderError,
@@ -669,6 +670,56 @@ impl AppCore {
         let conversation = from_openwebui_chat(&remote_chat, &instance_id.to_string(), existing)?;
         self.repository.save_conversation(&conversation)?;
         Ok(conversation)
+    }
+
+    pub async fn refresh_openwebui_conversation_title(
+        &mut self,
+        instance_id: Uuid,
+        conversation_id: ConversationId,
+    ) -> Result<Option<String>, AppCoreError> {
+        let instance_key = instance_id.to_string();
+        let conversation = self
+            .repository
+            .load_conversation(conversation_id)?
+            .ok_or(AppCoreError::ConversationNotFound(conversation_id))?;
+        if conversation.title != "New conversation" {
+            return Ok(None);
+        }
+        if conversation.sync_policy != SyncPolicy::Synced
+            || conversation.sync_instance_id.as_deref() != Some(instance_key.as_str())
+        {
+            return Ok(None);
+        }
+        let Some(remote_chat_id) = conversation.remote_mappings.get(&instance_key) else {
+            return Ok(None);
+        };
+        let instance = self
+            .repository
+            .load_openwebui_instance(instance_id)?
+            .ok_or(AppCoreError::OpenWebUiInstanceNotFound(instance_id))?;
+        let client = self.openwebui_client_for_instance(&instance)?;
+        let remote_chat = match tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            client.get_chat(remote_chat_id),
+        )
+        .await
+        {
+            Ok(result) => result?,
+            Err(_) => return Ok(None),
+        };
+        let Some(title) = openwebui_chat_title(&remote_chat) else {
+            return Ok(None);
+        };
+        if title != conversation.title
+            && !self.repository.update_conversation_title_if_current(
+                conversation_id,
+                &conversation.title,
+                title,
+            )?
+        {
+            return Ok(None);
+        }
+        Ok(Some(title.to_owned()))
     }
 
     pub fn load_conversation_by_remote_mapping(

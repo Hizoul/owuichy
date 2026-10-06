@@ -746,6 +746,17 @@ impl qobject::AppBackend {
                 let conversations = app
                     .list_conversations(200)
                     .map_err(|error| error.to_string())?;
+                let title_refresh_targets = conversations
+                    .iter()
+                    .filter(|conversation| conversation.title == "New conversation")
+                    .filter_map(|conversation| {
+                        conversation
+                            .sync_instance_id
+                            .as_deref()
+                            .and_then(|id| Uuid::parse_str(id).ok())
+                            .map(|instance_id| (instance_id, conversation.id))
+                    })
+                    .collect::<Vec<_>>();
                 let profiles = app
                     .list_provider_profiles()
                     .map_err(|error| error.to_string())?;
@@ -761,10 +772,17 @@ impl qobject::AppBackend {
                     .iter()
                     .map(|conversation| conversation_sync_status(&app, conversation))
                     .collect::<Result<Vec<_>, _>>()?;
-                Ok::<_, String>((app, titles, ids, states, profiles.into_iter().next()))
+                Ok::<_, String>((
+                    app,
+                    titles,
+                    ids,
+                    states,
+                    profiles.into_iter().next(),
+                    title_refresh_targets,
+                ))
             })();
 
-            let (app, titles, ids, states, profile) = match loaded {
+            let (app, titles, ids, states, profile, title_refresh_targets) = match loaded {
                 Ok(loaded) => loaded,
                 Err(error) => {
                     let _ = qt_thread.queue(move |mut backend| {
@@ -809,6 +827,40 @@ impl qobject::AppBackend {
                         .set_status(QString::from("Local history ready; configure a provider"));
                 }
             });
+
+            if !title_refresh_targets.is_empty() {
+                let refresh_qt_thread = qt_thread.clone();
+                thread::spawn(move || {
+                    let refreshed = (|| {
+                        let mut app =
+                            AppCore::open(database_file()?).map_err(|error| error.to_string())?;
+                        let runtime = tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                            .map_err(|error| error.to_string())?;
+                        for (instance_id, conversation_id) in title_refresh_targets {
+                            let _ = runtime.block_on(app.refresh_openwebui_conversation_title(
+                                instance_id,
+                                conversation_id,
+                            ));
+                        }
+                        conversation_list_snapshot(&app)
+                    })();
+                    if let Ok(snapshot) = refreshed {
+                        let _ = refresh_qt_thread.queue(move |mut backend| {
+                            backend
+                                .as_mut()
+                                .set_conversation_titles(to_qstring_list(snapshot.titles));
+                            backend
+                                .as_mut()
+                                .set_conversation_ids(to_qstring_list(snapshot.ids));
+                            backend
+                                .as_mut()
+                                .set_conversation_sync_states(to_qstring_list(snapshot.states));
+                        });
+                    }
+                });
+            }
 
             let Some(profile) = profile else {
                 return;
@@ -1826,6 +1878,13 @@ impl qobject::AppBackend {
             return;
         }
         let use_openwebui = search_enabled || openwebui_mode;
+        let title_refresh_target = use_openwebui
+            .then(|| {
+                Uuid::parse_str(&openwebui_instance_id)
+                    .ok()
+                    .zip(Uuid::parse_str(&conversation_id).ok())
+            })
+            .flatten();
         if conversation_id.is_empty()
             || (use_openwebui && openwebui_instance_id.is_empty())
             || (!use_openwebui && profile_id.is_empty())
@@ -2038,10 +2097,12 @@ impl qobject::AppBackend {
                         instance_uuid,
                     )
                     .map_err(|error| error.to_string())?;
+                    let snapshot = conversation_list_snapshot(&app)?;
                     return Ok::<_, String>((
                         render_active_branch(&conversation),
                         active_branch_roles(&conversation),
                         cancelled,
+                        snapshot,
                     ));
                 }
 
@@ -2120,10 +2181,12 @@ impl qobject::AppBackend {
                     Ok::<(), String>(())
                 })?;
 
+                let snapshot = conversation_list_snapshot(&app)?;
                 Ok::<_, String>((
                     render_active_branch(&conversation),
                     active_branch_roles(&conversation),
                     cancelled,
+                    snapshot,
                 ))
             })();
 
@@ -2135,9 +2198,18 @@ impl qobject::AppBackend {
                 backend.as_mut().set_busy(false);
                 backend.as_mut().set_can_cancel(false);
                 match result {
-                    Ok((lines, roles, cancelled)) => {
+                    Ok((lines, roles, cancelled, snapshot)) => {
                         backend.as_mut().set_message_lines(to_qstring_list(lines));
                         backend.as_mut().set_message_roles(to_qstring_list(roles));
+                        backend
+                            .as_mut()
+                            .set_conversation_titles(to_qstring_list(snapshot.titles));
+                        backend
+                            .as_mut()
+                            .set_conversation_ids(to_qstring_list(snapshot.ids));
+                        backend
+                            .as_mut()
+                            .set_conversation_sync_states(to_qstring_list(snapshot.states));
                         backend.as_mut().set_streaming_text(QString::default());
                         let status = if cancelled {
                             "Generation stopped; partial response saved"
@@ -2175,6 +2247,55 @@ impl qobject::AppBackend {
                     }
                 }
             });
+            if let Some((instance_id, conversation_id)) = title_refresh_target {
+                let refresh_qt_thread = qt_thread.clone();
+                thread::spawn(move || {
+                    let refreshed = (|| {
+                        let mut app =
+                            AppCore::open(database_file()?).map_err(|error| error.to_string())?;
+                        let conversation = app
+                            .load_conversation(ConversationId(conversation_id))
+                            .map_err(|error| error.to_string())?
+                            .ok_or_else(|| {
+                                "conversation disappeared before title refresh".to_owned()
+                            })?;
+                        if conversation.title != "New conversation" {
+                            return Ok::<_, String>(None);
+                        }
+                        let runtime = tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                            .map_err(|error| error.to_string())?;
+                        for _ in 0..10 {
+                            std::thread::sleep(Duration::from_millis(500));
+                            if let Ok(Some(title)) =
+                                runtime.block_on(app.refresh_openwebui_conversation_title(
+                                    instance_id,
+                                    ConversationId(conversation_id),
+                                ))
+                            {
+                                if title != "New conversation" {
+                                    return conversation_list_snapshot(&app).map(Some);
+                                }
+                            }
+                        }
+                        Ok(None)
+                    })();
+                    if let Ok(Some(snapshot)) = refreshed {
+                        let _ = refresh_qt_thread.queue(move |mut backend| {
+                            backend
+                                .as_mut()
+                                .set_conversation_titles(to_qstring_list(snapshot.titles));
+                            backend
+                                .as_mut()
+                                .set_conversation_ids(to_qstring_list(snapshot.ids));
+                            backend
+                                .as_mut()
+                                .set_conversation_sync_states(to_qstring_list(snapshot.states));
+                        });
+                    }
+                });
+            }
         });
     }
 
@@ -2347,6 +2468,35 @@ fn conversation_sync_status(
             .into())
         }
     }
+}
+
+struct ConversationListSnapshot {
+    titles: Vec<String>,
+    ids: Vec<String>,
+    states: Vec<String>,
+}
+
+fn conversation_list_snapshot(app: &AppCore) -> Result<ConversationListSnapshot, String> {
+    let conversations = app
+        .list_conversations(200)
+        .map_err(|error| error.to_string())?;
+    let titles = conversations
+        .iter()
+        .map(|conversation| conversation.title.clone())
+        .collect();
+    let ids = conversations
+        .iter()
+        .map(|conversation| conversation.id.to_string())
+        .collect();
+    let states = conversations
+        .iter()
+        .map(|conversation| conversation_sync_status(app, conversation))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(ConversationListSnapshot {
+        titles,
+        ids,
+        states,
+    })
 }
 
 fn start_sync_worker<F>(instance_id: Uuid, mut notify: F)
