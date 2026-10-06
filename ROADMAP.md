@@ -2,13 +2,15 @@
 
 Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without approval.
 
+The approved product decisions and release gates below clarify the initial-release scope. Historical milestone verification records describe the flows tested at those checkpoints; they are not a blanket claim of production readiness. Preserve that evidence while closing the newly identified correctness and usability gaps.
+
 ## Current work
 - **Milestone 0 — Research and Critical Hybrid Spike: VERIFIED COMPLETE (2026-10-03).** Direct inference, sync, search, source normalization, and local/remote tree checks passed. After the final mixed-route writes, the user refreshed the same official chat and confirmed the latest direct reply (`7 + 8 equals 15`) is visible. No browser driver was used.
 - **Milestone 1 — Direct Client: VERIFIED COMPLETE (2026-10-03).** The Rust workspace builds a native Qt/QML app with disk-backed SQLite history, Linux Secret Service credentials, OpenAI-compatible model discovery, and direct streaming chat. The headless QML smoke exercises conversation creation, profile persistence, model discovery, and a mock streamed turn end-to-end.
-- **Milestone 2 — Hybrid Synchronization: VERIFIED COMPLETE (2026-10-04).** Production auth/capability discovery, live import/upload/readback, scoped ID mappings, durable retry/reconnect worker, explicit privacy policy (including session-only Temporary), bidirectional foundations, and conflict detection/recovery are implemented and verified.
+- **Milestone 2 — Hybrid Synchronization: FOUNDATION VERIFIED (2026-10-04); RELEASE GAPS OPEN.** Production auth/capability discovery, live import/upload/readback, scoped ID mappings, durable retry/reconnect worker, explicit privacy policy (including session-only Temporary), bidirectional foundations, and the existing conflict-recovery path were verified. Pre-write remote-divergence protection, semantic readback validation, automatic remote discovery/pulls, and recoverable deletion reconciliation remain release work; see the completion plan.
 - **Milestone 3 — Web Search Routing: VERIFIED COMPLETE (2026-10-04).** Native per-turn Search toggle, capability/privacy gates, task-ack streaming via chat-record polling, source normalization/rendering and ordinary-turn direct routing are implemented and live-tested.
 - **Milestone 4 — Open WebUI Mode: VERIFIED COMPLETE (2026-10-04).** The native route selector and instance model selector route ordinary turns through the shared task stream with Search disabled; Direct remains independently selectable.
-- **Milestone 5 — Production Chat: VERIFIED COMPLETE (2026-10-05).** Safe Markdown/code, separate reasoning/sources, active-branch navigation, Direct/Open WebUI Stop, Edit & Resubmit, assistant regeneration, bounded UTF-8 text attachments, model selection, durable sync reconnect/retry, and redacted actionable error guidance with failed-prompt recovery are implemented and verified. Image/multimodal attachments remain intentionally unavailable: current provider profiles do not expose trustworthy per-model vision capability declarations, and Open WebUI upload compatibility has not been probed.
+- **Milestone 5 — Production Chat: FEATURE SLICES VERIFIED (2026-10-05); RELEASE GAPS OPEN.** Safe Markdown/code, separate reasoning/sources, active-branch navigation, Direct/Open WebUI Stop, Edit & Resubmit, assistant regeneration, bounded UTF-8 text attachments, model selection, durable sync reconnect/retry, and redacted actionable error guidance with failed-prompt recovery were verified. Lossless Hybrid reasoning interoperability, keyboard-first controls, transcript usability, and interrupted-generation recovery still need release acceptance. Image/multimodal attachments remain intentionally unavailable: current provider profiles do not expose trustworthy per-model vision capability declarations, and Open WebUI upload compatibility has not been probed.
 - **Milestone 6 — Conduit/Open WebUI Parity: VERIFIED COMPLETE (2026-10-05).** Selected native conversation rename and local full-text history search; rename was live-synced and exact-title read back from Open WebUI. SQLite FTS5 maintains title/message indexes transactionally; search covers persistent histories and in-process Temporary sessions without persisting them. Other parity candidates are individually deferred in the matrix.
 
 ## Milestones
@@ -16,13 +18,13 @@ Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without a
 |---|---|---|
 | 0 — Research and Critical Hybrid Spike | Verified complete (2026-10-03) | Direct/sync/search flow, remote readback, local tree integrity, and user-confirmed final direct reply in official UI; see spike record |
 | 1 — Direct Client | Verified (2026-10-03) | `cargo build --workspace --release`; unit/integration tests; clippy; CXX-Qt/QML smoke with local history, keyring-backed config, discovery, and streamed response |
-| 2 — Hybrid Synchronization | Verified complete (2026-10-04) | Live import/upload exact readback; durable queue/retry; Temporary session semantics; conflict UI/recovery; full native and Rust verification |
+| 2 — Hybrid Synchronization | Foundation verified; release gaps open | Historical live import/upload, queue/retry, Temporary privacy and conflict-recovery evidence retained; pre-write divergence protection, semantic readback, automatic pulls and deletion reconciliation are not yet verified |
 | 3 — Web Search Routing | Verified complete (2026-10-04) | Live Open WebUI Search with >1 incremental delta, normalized source readback, synced assistant ID, QML one-shot toggle and direct default restoration |
 | 4 — Open WebUI Mode | Verified complete (2026-10-04) | Native Direct/Open WebUI mode and Open WebUI model selector; ordinary Search-off streaming on the same canonical synced conversation; live dual-mode disposable-chat test |
-| 5 — Production Chat | Verified complete (2026-10-05) | Safe Markdown/code/reasoning/citations, branch navigation/edit/regenerate, Direct and chat-scoped Open WebUI cancellation, bounded UTF-8 text attachments, model selection, durable retry/reconnect, redacted actionable errors and failed-prompt recovery; image/multimodal path intentionally deferred pending reliable capability negotiation |
+| 5 — Production Chat | Feature slices verified; release gaps open | Historical rendering/edit/regenerate/cancel/text-attachment/error-recovery evidence retained; lossless reasoning sync, keyboard/transcript usability and interrupted-generation recovery remain; image/multimodal input intentionally deferred |
 | 6 — Conduit/Open WebUI Parity | Verified complete (2026-10-05) | Local rename persistence/native smoke and live exact-title readback; FTS5 title/message search, index update/delete tests, Temporary-session privacy test, and native search smoke; remaining candidates explicitly evaluated/deferred |
 | 7 — Omarchy | In progress | D-Bus cold-start `ToggleAt`, native theme/QML smoke, and source/plugin checks pass; live bar click, anchor placement, and Pop out visuals remain pending user confirmation |
-| 8 — Hardening | In progress | Optimized workspace release build passes; packaging metadata is absent; security, performance, offline, crash-recovery, and large-history gates remain |
+| 8 — Hardening | In progress | Historical release build and large-history search regression pass; the release completion plan below defines remaining correctness, performance, security, recovery, platform and packaging gates |
 | 9 — Optional Hermes | Not started | Independent adapter, only after core configurations are strong |
 
 ## Milestone 0 verified evidence
@@ -33,10 +35,134 @@ Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without a
 - Final read-only validation found 14 remote and 14 local messages, 10 structured sources in 2 search answers, an active non-empty assistant response, and zero orphan parent links, missing child links, or parent/child mismatches in either tree. The following ordinary turn was direct and the remote readback matched it.
 - The user refreshed the official UI after the final mixed-route writes and confirmed the latest direct reply (`7 + 8 equals 15`) rendered in the same target chat; this closes Step 14. No browser-driver interaction was used.
 
-## Immediate next work
-1. Have the user verify the installed bar/panel **Pop out** action after cold-start D-Bus activation; then package/release the adapter only after that live UI check.
-2. Keep shell logic presentation-only; the user D-Bus service descriptor activates the native executable on demand.
-3. Keep image/multimodal attachments deferred until provider vision capability can be safely established and Open WebUI file upload has versioned protocol evidence.
+## Approved product decisions (2026-10-06)
+
+These are product decisions, not claims that the corresponding features are implemented.
+
+1. **Configured new-chat defaults:** retain the user's earlier request: when Open WebUI is configured, new conversations default to Open WebUI inference and Synced policy, with Search selected when available. Without an instance, use Direct and Local Only. This approved setup default supersedes the older blanket direct-default wording; Direct remains independently selectable, and a Search override must not permanently change a conversation explicitly using Direct inference. Search remains a per-turn control.
+2. **Remote deletion:** mirror confirmed Open WebUI deletion locally using recoverable trash/tombstones. Do not automatically recreate the deleted remote chat. Do not infer deletion from an authentication failure, network error, or incomplete remote listing. No automatic permanent purge is authorized; restoration or permanent local removal must be explicit. Whether a restored local chat uploads again requires an explicit sync choice, not silent resurrection.
+3. **Reasoning:** synchronize model reasoning losslessly in a separately rendered, compatible representation. Preserve it locally and across all branches; do not silently strip it or flatten it into the final answer to make export succeed. Establish versioned protocol evidence before choosing the wire representation.
+4. **Keyboard UX:** adopt the OmaChat-style hybrid Tab/arrows and Vim navigation outside editors, configurable shortcuts, layered Escape, and searchable actions/help on `?` outside editors. Enter sends; Shift+Enter inserts a newline. Open on the retained conversation list; Enter activates the selected chat and focuses its composer. Literal typing and native text-editing keys must remain intact inside editors.
+5. **History browsing:** add incremental browsing/pagination beyond the current 200-entry recent sidebar while retaining full-history search. Older chats must be discoverable without remembering a search term.
+6. **Initial distribution:** Omarchy/Arch first, with a native package, desktop entry/icon, D-Bus activation and an optional thin shell plugin. The application must remain independently launchable without the plugin. Broader distribution packaging is not an initial-release gate.
+
+## Release completion plan
+
+**Immediate next slice:** add a failing mock regression for an official-client change made after the last synchronization but before a native upload; implement pre-write divergence detection without modifying existing user chats. Sync safety takes precedence over packaging or additional feature surface.
+
+Work in the order below. Each section contains multiple bounded, runnable slices, not a request for a single large rewrite. Preserve existing verified behavior and history. No item is complete solely because the general test suite passes.
+
+### 1. Protect remote data and make synchronization claims accurate — Not started
+
+**Deliverables**
+- Persist a last-synchronized/common-base snapshot or equivalent observed revision and compare remote state before updating an existing chat. Investigate the supported server's conditional-update contract; a preflight GET alone does not close the race between that GET and the write. If safe concurrency cannot be established, fail closed and record the limitation rather than claiming atomic conflict safety.
+- Detect divergent remote append, edit, rename and branch changes before a potentially destructive upload. Keep Conflict blocked until explicit resolution; ordinary local edits must not silently clear it and restart uploads.
+- Preserve imported metadata/provenance even when there is no native management UI. Do not reset folders, pins, tags or unrelated server fields through default export values. Verify actual server handling rather than assuming which fields it ignores.
+- Strengthen upload readback checks to cover expected text/content blocks, tree links, active tip and relevant metadata. Specify allowed server normalization, including generated titles, separately from unexpected divergence.
+
+**Acceptance**
+- Deterministic tests cover remote-only changes, simultaneous local/remote changes, unchanged IDs with changed content/parents/tip, and edits while a conflict is outstanding.
+- No remote data is overwritten to discover that a conflict existed. Local history and the remote history both remain available for explicit resolution.
+- Disposable live readback verifies the chosen protection/normalization contract before it is described as supported.
+
+### 2. Complete lossless content round-trips — Not started
+
+**Deliverables**
+- Research and fixture the supported Open WebUI reasoning representation; implement export/import without losing separate reasoning and final-answer blocks.
+- Preserve local provider/route provenance through remote readback, as well as sources, text attachments and full branching.
+- Update protocol documentation and the compatibility matrix with the exact tested server version and unsupported shapes.
+
+**Acceptance**
+- Reasoning on active and inactive branches no longer produces an unsupported-content queue Error.
+- Protocol fixtures and an app-core mixed-route test preserve text, reasoning, sources, stable local/remote identities, parent links and active ancestry.
+- A disposable live reasoning-bearing Hybrid conversation survives upload, readback, remote continuation and another Direct turn; native and official-client rendering are verified separately.
+
+### 3. Recover interrupted generation and ambiguous remote operations — Not started
+
+**Deliverables**
+- Persist explicit running/completed/cancelled/interrupted turn state for Direct and Open WebUI generation, and reconcile it at startup without silently replaying prompts.
+- Reconcile incomplete Open WebUI placeholders/tasks and refresh the transcript after failure so persisted partial output remains usable.
+- Address remote-create success followed by a lost response or process death before mapping persistence. Use a verified idempotency/reconciliation mechanism; if the outcome remains ambiguous, require resolution instead of blindly creating another chat.
+- Make sync-worker startup failures retryable and visible; fail clearly if the native QML root cannot load.
+
+**Acceptance**
+- Fault-injection/process-kill tests cover Direct streaming, active Open WebUI tasks, pending/leased uploads, and remote creation before local mapping persistence.
+- Restart retains partial content and local-only/Temporary privacy rules, resumes eligible sync safely, and never duplicates a chat or submits a prompt without explicit intent.
+- Clean SQLite reopen and simulated lease-expiry tests remain foundations, not substitutes for these kill/restart gates.
+
+### 4. Finish automatic bidirectional sync and recoverable deletion — Not started
+
+**Dependencies:** safe writes, content round-trips and ambiguous-operation recovery above.
+
+**Deliverables**
+- Add versioned remote chat-list discovery with complete pagination and background pull/reconciliation of new chats, external continuations, renames and compatible metadata.
+- Reconcile against the common base without overwriting unsynced local changes. Scope all mappings/workers to the exact backend instance and keep inference independent of sync availability.
+- Mirror reliably confirmed remote deletions into recoverable local trash/tombstones, remove/block pending resurrection uploads, and expose explicit restore/permanent-local-removal actions.
+- Persist deletion state across restart. Preserve a local edit made concurrently with deletion for recovery rather than discarding it silently.
+
+**Acceptance**
+- Mock tests plus disposable live readback show official-client creation, continuation and rename appearing locally without a manual import or native completion.
+- Partial listings, 401/403, outages and timeouts cannot trash local chats. Confirmed deletion remains recoverable across restart and is not undone by retrying an old queue item.
+- Restore is explicit and does not upload until its sync intent is explicit. Temporary and Local Only conversations remain outside remote discovery/upload policy.
+
+### 5. Deliver keyboard-first native controls — Not started
+
+**Deliverables**
+- Centralize actions for conversation navigation, New, Send/Resubmit, Stop, Search, model selection, settings, attachments, branch navigation and message actions.
+- Implement the approved list-first focus model, Tab/arrows and Vim navigation outside editors, Enter/Shift+Enter composer behavior, and layered Escape: dismiss overlay, leave editor, then hide/close according to the presentation mode.
+- Provide configurable shortcuts with conflict detection/reset, plus searchable actions/help on `?` outside editors. Add meaningful accessible names for icon/glyph controls.
+
+**Acceptance**
+- Focus/action QML fixtures prove the main chat workflow is keyboard-only, editors retain literal input, shortcuts do not collide, and overlay dismissal restores the expected focus.
+- Local automated checks precede the user's native visual/keyboard review. Do not install global Hyprland bindings or change desktop configuration without permission.
+
+### 6. Finish transcript usability and incremental history browsing — Not started
+
+**Deliverables**
+- Make messages/code selectable and copyable; render the live assistant inside the transcript rather than an unbounded separate label.
+- Follow the newest output only while the user is at the tail; preserve their position when they scroll upward. Keep failed/partial output and conversation-scoped drafts usable when switching chats.
+- Expose Direct model selection near the composer while retaining separate Direct/Open WebUI model identities.
+- Add stable incremental history pagination with no duplicates/skipped entries when activity changes, retaining full-history search and access to older conversations.
+
+**Acceptance**
+- Native fixtures cover long output, copy/select, user-controlled scrolling, conversation switches/drafts, model changes and loading older history.
+- Histories beyond the recent limit can be browsed and searched; pagination remains correct after new messages/renames and does not load the entire database just to populate the sidebar.
+
+### 7. Close Omarchy presentation acceptance — In progress
+
+**Deliverables**
+- Keep the bar plugin presentation-only: cold activation opens the full native window directly; there is no intermediate panel.
+- Surface presentation failures, handle small/scaled/multiple-monitor geometry, and validate theme changes/light palettes without blocking the UI thread.
+- Preserve the same conversation/background work through anchored floating mode, Pop out, and subsequent bar hide/show or the configured return-to-floating behavior.
+
+**Acceptance**
+- Verify actual installed bar clicks, anchor placement, cold start and Pop out in the live compositor with the user. D-Bus success/headless smoke alone cannot close this gate.
+- Test ordinary standalone launch and plugin-free operation. No unauthorized shell reset, theme change or Hyprland binding edit.
+
+### 8. Measure, harden and package the initial release — Not started beyond the recorded baseline
+
+**Deliverables**
+- Benchmark startup-to-cached-history, long active branches, full-history search, incremental browsing and high-rate streaming using fixed synthetic datasets. Record numeric budgets and results before claiming performance acceptance.
+- Replace per-delta whole-conversation persistence/full-history mapping scans with targeted updates and bounded UI/persistence batching, with a mandatory final flush and documented partial-output durability. Preserve tree, queue and FTS correctness.
+- Run dependency/security audits; test untrusted Markdown/URLs/filenames, credential redaction, locked/unavailable Secret Service, and no plaintext fallback.
+- Exercise offline Direct operation with a local provider, Hybrid during Open WebUI outage/reconnect, migrations from existing databases, and all three configurations. Verify Wayland, HiDPI and dark/light behavior.
+- Build an Omarchy/Arch native package containing the release executable, desktop entry/icon, deterministic D-Bus activation and declared runtime dependencies. Make plugin installation/enabling optional and explicit; do not overwrite customized user configuration.
+- Add repeatable CI/local commands for formatter, tests, Clippy, release build and native smoke; document supported Open WebUI version, installation, upgrade, recovery and known limitations.
+
+**Acceptance**
+- Clean package install, standalone launch, cold D-Bus activation, optional plugin use, upgrade/migration and uninstall tests pass while user data/configuration are preserved.
+- Exercise the packaged release, not only the debug/offscreen smoke. Complete the performance, security, offline and recovery matrix with recorded results; unresolved audit/tool failures remain explicit blockers.
+- Synchronization correctness and the live Omarchy presentation gate are closed before calling the release production-ready.
+
+## Verification and handoff rules
+
+- This plan is approved scope; its unchecked deliverables are not implemented. Start with sync safety, not another feature or package install.
+- Use test-first bounded slices, then relevant full-workspace tests, `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, release build and native smoke. Run credential-dependent/live gates explicitly using only authorized disposable probes; do not expose secrets or modify existing user chats.
+- Read back the exact remote target after writes; distinguish API evidence from visual/compositor acceptance. Inspect startup sync side effects before launching the app with the user's real profile.
+- Update `docs/architecture.md`, `docs/openwebui-protocol.md`, `docs/conduit-feature-parity.md`, `docs/omarchy-integration.md` and the affected specification/default wording as slices are delivered. Remove stale panel/blanket-completion descriptions while retaining historical evidence.
+- Ask before commits or pushes. Preserve the existing roadmap edit and Git history; do not reset user data or desktop configuration.
+- Images/binary uploads, native folder/pin/tag management, general Open WebUI capability UI and an optional Hermes adapter remain deferred. Metadata preservation and incoming-deletion trash are required correctness work, not permission to build a broad management/tool runtime.
+- **Planning checkpoint (2026-10-06):** full specification/document review and read-only source audits completed. `QMAKE=/usr/bin/qmake6 cargo test --workspace`, `cargo fmt --all -- --check` and `git diff --check` passed; normal workspace testing skipped ignored credential/live tests. Qt/GCC and Gold linker warnings remain. No new live destructive scenario, native visual gate, Clippy or release-build gate was exercised in this review. User answered the product decisions above and requested a roadmap-only update followed by a stop for a model switch.
 
 ## Checkpoint/verification log
 - Research baseline commits: `edcdc9c`, `5ede787`, `709e797`, `c131f36`, `9c043bb`.
@@ -63,5 +189,5 @@ Authoritative scope: `PROJECT_GOAL.md`. Do not add features outside it without a
 - M4/M3 correction (2026-10-05): The native Open WebUI completion request omitted the synced `user_message`; Open WebUI 0.11.4 then stored the active assistant with no parent and both frontends displayed only the latest branch. The request now includes the mapped user node and preflight verifies its parent link. When `/api/config` omits Web Search capability, discovery checks authenticated `permissions.features.web_search` instead. The test account's API key has both API-key and Web Search permissions, and a disposable live Search + ordinary follow-up retained both parent links locally and remotely; protocol/app/native tests, Clippy, formatter and native smoke passed. The user subsequently reported verifying the updated native flow. Already-broken historical branches were not modified.
 - M8 initial hardening baseline (2026-10-06): `cargo build --workspace --release` passed and produced the x86-64 `target/release/omarchy-owui` binary (16,159,352 bytes; unstripped). Repository inventory found no `PKGBUILD`, `.desktop` entry, or package-named file; packaging is not yet verified. Source search found no explicit insecure TLS override patterns; `cargo-audit` and `cargo-deny` are unavailable, so dependency advisories have not been audited. The sidebar remains capped at 200 recent conversations, while the existing full-text search covers older persisted histories; pagination is deferred as a separate UX/performance decision.
 - M8 large-history search regression (2026-10-06): Added an app-core test with 206 persisted conversations, confirming the oldest chat is absent from the 200-entry recent sidebar yet remains findable by full-text search with its exact message ID. Workspace tests, Clippy, rustfmt, and `git diff --check` passed.
-- M6 generated-title correction (2026-10-06): Open WebUI completion requests now request background title generation; chat import prefers the generated root title when nested chat metadata is still `New conversation`, and synced local placeholders refresh from Open WebUI after completion/startup. Title writes use a compare-and-set so a late refresh cannot replace a newer local rename. Workspace tests, Clippy (`-D warnings`), release build, rustfmt, and QML lint passed. The authorized live test generated a remote title and progressed through the title-refresh assertion, rename readback, and ordinary follow-up, but the full test timed out in its later cancellation phase; its exact disposable probe was deleted and a follow-up GET returned HTTP 401. The native title-wrap smoke initially timed out because the conversation-list delegate referenced implicit `modelData` without declaring its required property; both conversation and search delegates now declare it, and the full native smoke passes.
+- M6 generated-title correction (2026-10-06): Open WebUI completion requests now request background title generation; chat import prefers the generated root title when nested chat metadata is still `New conversation`, and synced local placeholders refresh from Open WebUI after completion/startup. Title writes use a compare-and-set so a late refresh cannot replace a newer local rename. Workspace tests, Clippy (`-D warnings`), release build, rustfmt, and QML lint passed. The authorized live test generated a remote title and progressed through the title-refresh assertion, rename readback, and ordinary follow-up, but the full test timed out in its later cancellation phase; its exact disposable probe was deleted and a follow-up GET returned HTTP 401. The native title-wrap smoke initially timed out because the conversation-list delegate referenced implicit `modelData` without declaring its required property; both conversation and search delegates now declare it, and the full native smoke passes. After replacing the stale installed binary and relaunching, the user confirmed generated titles and per-conversation sync labels display correctly; the transient `Error` label is gone. The final native smoke exited successfully, though it logged that the D-Bus name was already owned by the user's running app, so that run verified the QML history path rather than fresh D-Bus activation.
 - Known limitation: only text attachments are supported; images/binary and server-side file IDs remain pending. Reasoning blocks still return an explicit export error; conflict detection currently covers remote message disappearance, ambiguous message identity, malformed trees, and 409/412 status only.
