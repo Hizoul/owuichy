@@ -27,6 +27,105 @@ static PENDING_TEXT_ATTACHMENTS: OnceLock<Mutex<HashMap<ConversationId, Vec<Text
 const MAX_PENDING_TEXT_ATTACHMENTS: usize = 8;
 const MAX_PENDING_TEXT_ATTACHMENT_BYTES: usize = 1024 * 1024;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct NewConversationDefaults {
+    inference_route: &'static str,
+    sync_policy: SyncPolicy,
+    search_enabled: bool,
+}
+
+fn new_conversation_defaults(
+    openwebui_configured: bool,
+    web_search_available: bool,
+) -> NewConversationDefaults {
+    if openwebui_configured {
+        NewConversationDefaults {
+            inference_route: "Open WebUI",
+            sync_policy: SyncPolicy::Synced,
+            search_enabled: web_search_available,
+        }
+    } else {
+        NewConversationDefaults {
+            inference_route: "Direct",
+            sync_policy: SyncPolicy::LocalOnly,
+            search_enabled: false,
+        }
+    }
+}
+
+fn is_bar_activation(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
+fn integration_enabled(
+    mode_override: Option<&str>,
+    plugin_activation: bool,
+    has_hyprland_session: bool,
+) -> bool {
+    match mode_override {
+        Some("native") | Some("0") => false,
+        Some("omarchy") | Some("1") => true,
+        _ => plugin_activation || has_hyprland_session,
+    }
+}
+
+fn omarchy_integration_enabled(plugin_activation: bool) -> bool {
+    let mode_override = std::env::var("OMARCHY_OWUI_PRESENTATION").ok();
+    integration_enabled(
+        mode_override.as_deref(),
+        plugin_activation,
+        std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some(),
+    )
+}
+
+fn omarchy_theme_path() -> Option<PathBuf> {
+    let state_home = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
+        })?;
+    Some(state_home.join("omarchy/current/theme/colors.toml"))
+}
+
+fn parse_omarchy_palette(contents: &str) -> Option<[String; 5]> {
+    let mut values = HashMap::<String, String>::new();
+    for line in contents.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim().to_ascii_lowercase();
+        let value = value
+            .split_once(" #")
+            .map(|(value, _)| value)
+            .unwrap_or(value)
+            .trim()
+            .trim_matches(['"', '\'']);
+        if value.len() == 7
+            && value.starts_with('#')
+            && value[1..]
+                .chars()
+                .all(|character| character.is_ascii_hexdigit())
+        {
+            values.insert(key, value.to_owned());
+        }
+    }
+    let background = values.get("background").or_else(|| values.get("color0"))?;
+    let foreground = values.get("foreground").or_else(|| values.get("color7"))?;
+    let accent = values.get("accent").or_else(|| values.get("color4"))?;
+    let muted = values
+        .get("muted")
+        .or_else(|| values.get("color8"))
+        .unwrap_or(foreground);
+    let urgent = values.get("red").or_else(|| values.get("color1"))?;
+    Some([
+        background.clone(),
+        foreground.clone(),
+        accent.clone(),
+        muted.clone(),
+        urgent.clone(),
+    ])
+}
+
 fn pending_text_attachment_names(conversation_id: ConversationId) -> Vec<String> {
     PENDING_TEXT_ATTACHMENTS
         .get_or_init(|| Mutex::new(HashMap::new()))
@@ -108,6 +207,17 @@ pub mod qobject {
         #[qproperty(QString, status)]
         #[qproperty(bool, presentation_visible)]
         #[qproperty(i32, presentation_serial)]
+        #[qproperty(QString, presentation_mode)]
+        #[qproperty(i32, anchor_x)]
+        #[qproperty(i32, anchor_y)]
+        #[qproperty(bool, bar_click_restores_floating)]
+        #[qproperty(bool, omarchy_integration_enabled)]
+        #[qproperty(bool, omarchy_theme_available)]
+        #[qproperty(QString, theme_background)]
+        #[qproperty(QString, theme_foreground)]
+        #[qproperty(QString, theme_accent)]
+        #[qproperty(QString, theme_muted)]
+        #[qproperty(QString, theme_urgent)]
         #[qproperty(bool, busy)]
         #[qproperty(bool, can_cancel)]
         #[qproperty(i32, completion_serial)]
@@ -143,6 +253,7 @@ pub mod qobject {
         #[qproperty(QString, sync_policy)]
         #[qproperty(QString, sync_status)]
         #[qproperty(bool, web_search_available)]
+        #[qproperty(bool, openwebui_settings_loaded)]
         #[qproperty(QStringList, conversation_sync_states)]
         #[qproperty(QStringList, local_search_ids)]
         #[qproperty(QStringList, local_search_titles)]
@@ -171,8 +282,24 @@ pub mod qobject {
         fn present_window(self: Pin<&mut AppBackend>);
 
         #[qinvokable]
+        #[cxx_name = "popOutWindow"]
+        fn pop_out_window(self: Pin<&mut AppBackend>);
+
+        #[qinvokable]
+        #[cxx_name = "applyWindowPresentation"]
+        fn apply_window_presentation(self: Pin<&mut AppBackend>);
+
+        #[qinvokable]
+        #[cxx_name = "reloadOmarchyTheme"]
+        fn reload_omarchy_theme(self: Pin<&mut AppBackend>);
+
+        #[qinvokable]
         #[cxx_name = "reportPresentationSmoke"]
         fn report_presentation_smoke(self: Pin<&mut AppBackend>);
+
+        #[qinvokable]
+        #[cxx_name = "reportSettingsSmoke"]
+        fn report_settings_smoke(self: Pin<&mut AppBackend>, settings_visible: bool);
 
         #[qinvokable]
         #[cxx_name = "loadOpenWebUiSettings"]
@@ -204,6 +331,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "uploadConflictAsNewRemote"]
         fn upload_conflict_as_new_remote(self: Pin<&mut AppBackend>, conversation_id: QString);
+
+        #[qinvokable]
+        #[cxx_name = "prepareNewConversation"]
+        fn prepare_new_conversation(self: Pin<&mut AppBackend>) -> bool;
 
         #[qinvokable]
         #[cxx_name = "createConversation"]
@@ -278,6 +409,17 @@ pub struct AppBackendRust {
     status: QString,
     presentation_visible: bool,
     presentation_serial: i32,
+    presentation_mode: QString,
+    anchor_x: i32,
+    anchor_y: i32,
+    bar_click_restores_floating: bool,
+    omarchy_integration_enabled: bool,
+    omarchy_theme_available: bool,
+    theme_background: QString,
+    theme_foreground: QString,
+    theme_accent: QString,
+    theme_muted: QString,
+    theme_urgent: QString,
     busy: bool,
     can_cancel: bool,
     completion_serial: i32,
@@ -313,6 +455,7 @@ pub struct AppBackendRust {
     sync_policy: QString,
     sync_status: QString,
     web_search_available: bool,
+    openwebui_settings_loaded: bool,
     conversation_sync_states: QStringList,
     local_search_ids: QStringList,
     local_search_titles: QStringList,
@@ -322,10 +465,27 @@ pub struct AppBackendRust {
 
 impl Default for AppBackendRust {
     fn default() -> Self {
+        let bar_start = std::env::var("OMARCHY_OWUI_BAR_START").ok();
+        let plugin_activation = is_bar_activation(bar_start.as_deref());
         Self {
             status: QString::from("Loading local history…"),
-            presentation_visible: true,
+            presentation_visible: !plugin_activation,
             presentation_serial: 0,
+            presentation_mode: QString::from(if plugin_activation {
+                "anchored"
+            } else {
+                "native"
+            }),
+            anchor_x: 0,
+            anchor_y: 0,
+            bar_click_restores_floating: false,
+            omarchy_integration_enabled: omarchy_integration_enabled(plugin_activation),
+            omarchy_theme_available: false,
+            theme_background: QString::from("#17191f"),
+            theme_foreground: QString::from("#f1f3f6"),
+            theme_accent: QString::from("#8ab4ff"),
+            theme_muted: QString::from("#aeb6c4"),
+            theme_urgent: QString::from("#ff8b8b"),
             busy: false,
             can_cancel: false,
             completion_serial: 0,
@@ -361,6 +521,7 @@ impl Default for AppBackendRust {
             sync_policy: QString::from("Local Only"),
             sync_status: QString::from("Local Only"),
             web_search_available: false,
+            openwebui_settings_loaded: false,
             conversation_sync_states: QStringList::default(),
             local_search_ids: QStringList::default(),
             local_search_titles: QStringList::default(),
@@ -374,6 +535,26 @@ impl qobject::AppBackend {
     pub fn report_presentation_smoke(self: Pin<&mut Self>) {
         if std::env::var_os("OMARCHY_OWUI_SMOKE_TEST").is_some() {
             println!("PRESENT_AGAIN_READY");
+            if *self.omarchy_theme_available() {
+                println!("OMARCHY_THEME_READY");
+            }
+        }
+    }
+
+    pub fn report_settings_smoke(self: Pin<&mut Self>, settings_visible: bool) {
+        if std::env::var_os("OMARCHY_OWUI_SMOKE_TEST").is_some() {
+            let preference = *self.bar_click_restores_floating();
+            println!("SETTINGS_STATE visible={settings_visible} preference={preference}");
+            if preference {
+                println!(
+                    "{}",
+                    if settings_visible {
+                        "SETTINGS_WRITE_READY"
+                    } else {
+                        "SETTINGS_PERSISTED_READY"
+                    }
+                );
+            }
         }
     }
 
@@ -381,6 +562,62 @@ impl qobject::AppBackend {
         self.as_mut().set_presentation_visible(true);
         let next = self.presentation_serial().wrapping_add(1);
         self.as_mut().set_presentation_serial(next);
+    }
+
+    pub fn pop_out_window(mut self: Pin<&mut Self>) {
+        self.as_mut().set_presentation_mode(QString::from("normal"));
+        self.as_mut().set_presentation_visible(true);
+        let next = self.presentation_serial().wrapping_add(1);
+        self.as_mut().set_presentation_serial(next);
+    }
+
+    pub fn toggle_from_bar(mut self: Pin<&mut Self>, x: i32, y: i32) {
+        self.as_mut().set_anchor_x(x);
+        self.as_mut().set_anchor_y(y);
+        let mode = self.presentation_mode().to_string();
+        let restore_floating = *self.bar_click_restores_floating();
+        let visible = *self.presentation_visible();
+        let (next_mode, next_visible) =
+            crate::window_presentation::bar_toggle_state(&mode, visible, restore_floating);
+        if next_mode != mode {
+            self.as_mut()
+                .set_presentation_mode(QString::from(next_mode));
+        }
+        self.as_mut().set_presentation_visible(next_visible);
+        if *self.presentation_visible() {
+            let next = self.presentation_serial().wrapping_add(1);
+            self.as_mut().set_presentation_serial(next);
+        }
+    }
+
+    pub fn apply_window_presentation(self: Pin<&mut Self>) {
+        if !*self.omarchy_integration_enabled() {
+            return;
+        }
+        let floating = self.presentation_mode().to_string() == "anchored";
+        let anchor = floating.then(|| (*self.anchor_x(), *self.anchor_y()));
+        let process_id = std::process::id();
+        thread::spawn(move || {
+            let _ = crate::window_presentation::apply_hyprland_mode(process_id, floating, anchor);
+        });
+    }
+
+    pub fn reload_omarchy_theme(mut self: Pin<&mut Self>) {
+        let palette = omarchy_theme_path()
+            .and_then(|path| fs::read_to_string(path).ok())
+            .and_then(|contents| parse_omarchy_palette(&contents));
+        if let Some([background, foreground, accent, muted, urgent]) = palette {
+            self.as_mut()
+                .set_theme_background(QString::from(background));
+            self.as_mut()
+                .set_theme_foreground(QString::from(foreground));
+            self.as_mut().set_theme_accent(QString::from(accent));
+            self.as_mut().set_theme_muted(QString::from(muted));
+            self.as_mut().set_theme_urgent(QString::from(urgent));
+            self.as_mut().set_omarchy_theme_available(true);
+        } else {
+            self.as_mut().set_omarchy_theme_available(false);
+        }
     }
 
     pub fn toggle_window_presentation(mut self: Pin<&mut Self>) {
@@ -412,6 +649,12 @@ impl qobject::AppBackend {
                                 crate::omarchy_ipc::PresentationRequest::Toggle => {
                                     let visible = !*backend.presentation_visible();
                                     backend.as_mut().set_presentation_visible(visible);
+                                }
+                                crate::omarchy_ipc::PresentationRequest::ToggleAt { x, y } => {
+                                    backend.as_mut().toggle_from_bar(x, y);
+                                }
+                                crate::omarchy_ipc::PresentationRequest::PopOut => {
+                                    backend.as_mut().pop_out_window();
                                 }
                             });
                         })
@@ -634,6 +877,7 @@ impl qobject::AppBackend {
             match loaded {
                 Err(_) => {
                     let _ = qt_thread.queue(|mut backend| {
+                        backend.as_mut().set_openwebui_settings_loaded(true);
                         backend
                             .as_mut()
                             .set_sync_status(QString::from("Open WebUI settings unavailable"));
@@ -679,6 +923,7 @@ impl qobject::AppBackend {
                         })
                         .unwrap_or_default();
                     let _ = qt_thread.queue(move |mut backend| {
+                        backend.as_mut().set_openwebui_settings_loaded(true);
                         backend.as_mut().set_web_search_available(search_available);
                         backend
                             .as_mut()
@@ -1029,6 +1274,16 @@ impl qobject::AppBackend {
         });
     }
 
+    pub fn prepare_new_conversation(mut self: Pin<&mut Self>) -> bool {
+        let openwebui_configured =
+            Uuid::parse_str(&self.active_openwebui_instance_id().to_string()).is_ok();
+        let defaults =
+            new_conversation_defaults(openwebui_configured, *self.web_search_available());
+        self.as_mut()
+            .set_inference_route(QString::from(defaults.inference_route));
+        defaults.search_enabled
+    }
+
     pub fn create_conversation(mut self: Pin<&mut Self>, title: QString) {
         if *self.busy() {
             return;
@@ -1038,6 +1293,9 @@ impl qobject::AppBackend {
             .set_status(QString::from("Creating conversation…"));
         let qt_thread = self.qt_thread();
         let title = title.to_string();
+        let openwebui_instance_id =
+            Uuid::parse_str(&self.active_openwebui_instance_id().to_string()).ok();
+        let web_search_available = *self.web_search_available();
 
         thread::spawn(move || {
             let result = (|| {
@@ -1046,9 +1304,27 @@ impl qobject::AppBackend {
                 let conversation = app
                     .create_conversation(title)
                     .map_err(|error| error.to_string())?;
+                let defaults = new_conversation_defaults(
+                    openwebui_instance_id.is_some(),
+                    web_search_available,
+                );
+                let conversation = if let Some(instance_id) = openwebui_instance_id {
+                    app.set_conversation_sync_policy(
+                        conversation.id,
+                        defaults.sync_policy,
+                        Some(instance_id),
+                    )
+                    .map_err(|error| error.to_string())?
+                } else {
+                    conversation
+                };
                 let summaries = app
                     .list_conversations(200)
                     .map_err(|error| error.to_string())?;
+                let states = summaries
+                    .iter()
+                    .map(|summary| conversation_sync_status(&app, summary))
+                    .collect::<Result<Vec<_>, _>>()?;
                 let titles = summaries
                     .iter()
                     .map(|summary| summary.title.clone())
@@ -1057,17 +1333,37 @@ impl qobject::AppBackend {
                     .iter()
                     .map(|summary| summary.id.to_string())
                     .collect::<Vec<_>>();
-                Ok::<_, String>((conversation.id.to_string(), titles, ids))
+                let active_index = summaries
+                    .iter()
+                    .position(|summary| summary.id == conversation.id)
+                    .ok_or_else(|| "created conversation is missing from history".to_owned())?;
+                let sync_status = states[active_index].clone();
+                let policy = match conversation.sync_policy {
+                    SyncPolicy::LocalOnly => "Local Only",
+                    SyncPolicy::Synced => "Synced",
+                    SyncPolicy::Temporary => "Temporary",
+                };
+                Ok::<_, String>((
+                    conversation.id.to_string(),
+                    titles,
+                    ids,
+                    states,
+                    policy.to_owned(),
+                    sync_status,
+                ))
             })();
 
             let _ = qt_thread.queue(move |mut backend| {
                 backend.as_mut().set_busy(false);
                 match result {
-                    Ok((conversation_id, titles, ids)) => {
+                    Ok((conversation_id, titles, ids, states, policy, sync_status)) => {
                         backend
                             .as_mut()
                             .set_conversation_titles(to_qstring_list(titles));
                         backend.as_mut().set_conversation_ids(to_qstring_list(ids));
+                        backend
+                            .as_mut()
+                            .set_conversation_sync_states(to_qstring_list(states));
                         backend
                             .as_mut()
                             .set_active_conversation_id(QString::from(conversation_id.as_str()));
@@ -1084,10 +1380,10 @@ impl qobject::AppBackend {
                             .set_branch_navigation_label(QString::default());
                         backend
                             .as_mut()
-                            .set_sync_policy(QString::from("Local Only"));
+                            .set_sync_policy(QString::from(policy.as_str()));
                         backend
                             .as_mut()
-                            .set_sync_status(QString::from("Local Only"));
+                            .set_sync_status(QString::from(sync_status.as_str()));
                         backend
                             .as_mut()
                             .set_status(QString::from("Conversation created"));
@@ -2398,15 +2694,79 @@ fn render_message(message: &Message) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        clear_pending_text_attachments, pending_text_attachments, read_text_attachment,
-        render_message, stage_text_attachment, MAX_PENDING_TEXT_ATTACHMENTS,
+        clear_pending_text_attachments, integration_enabled, is_bar_activation,
+        new_conversation_defaults, parse_omarchy_palette, pending_text_attachments,
+        read_text_attachment, render_message, stage_text_attachment, MAX_PENDING_TEXT_ATTACHMENTS,
         MAX_TEXT_ATTACHMENT_BYTES,
     };
     use conversation_model::{
-        ContentBlock, ConversationId, Message, MessageId, MessageRole, Source, TextAttachment,
+        ContentBlock, ConversationId, Message, MessageId, MessageRole, Source, SyncPolicy,
+        TextAttachment,
     };
     use std::collections::BTreeMap;
     use uuid::Uuid;
+
+    #[test]
+    fn presentation_mode_override_and_bar_activation_are_explicit() {
+        assert!(is_bar_activation(Some("1")));
+        assert!(!is_bar_activation(Some("0")));
+        assert!(!is_bar_activation(None));
+        assert!(integration_enabled(Some("omarchy"), false, false));
+        assert!(!integration_enabled(Some("native"), true, true));
+        assert!(integration_enabled(None, false, true));
+        assert!(!integration_enabled(None, false, false));
+    }
+
+    #[test]
+    fn configured_openwebui_defaults_new_chats_to_synced_openwebui_search() {
+        let defaults = new_conversation_defaults(true, true);
+
+        assert_eq!(defaults.inference_route, "Open WebUI");
+        assert_eq!(defaults.sync_policy, SyncPolicy::Synced);
+        assert!(defaults.search_enabled);
+    }
+
+    #[test]
+    fn openwebui_without_search_capability_keeps_route_but_disables_search() {
+        let defaults = new_conversation_defaults(true, false);
+
+        assert_eq!(defaults.inference_route, "Open WebUI");
+        assert_eq!(defaults.sync_policy, SyncPolicy::Synced);
+        assert!(!defaults.search_enabled);
+    }
+
+    #[test]
+    fn new_chats_remain_direct_and_local_without_openwebui() {
+        let defaults = new_conversation_defaults(false, false);
+
+        assert_eq!(defaults.inference_route, "Direct");
+        assert_eq!(defaults.sync_policy, SyncPolicy::LocalOnly);
+        assert!(!defaults.search_enabled);
+    }
+
+    #[test]
+    fn parses_hex_values_from_omarchy_colors_toml() {
+        let palette = parse_omarchy_palette(
+            r##"
+background = "#101010"
+foreground = "#eeeeee"
+accent = "#3366ff"
+muted = "#999999"
+red = "#ff4455"
+"##,
+        );
+
+        assert_eq!(
+            palette,
+            Some([
+                "#101010".to_owned(),
+                "#eeeeee".to_owned(),
+                "#3366ff".to_owned(),
+                "#999999".to_owned(),
+                "#ff4455".to_owned(),
+            ])
+        );
+    }
 
     #[test]
     fn renders_search_sources_outside_assistant_text() {

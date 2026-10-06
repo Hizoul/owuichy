@@ -8,6 +8,8 @@ pub enum PresentationRequest {
     Present,
     Hide,
     Toggle,
+    ToggleAt { x: i32, y: i32 },
+    PopOut,
 }
 
 const PENDING: u8 = 0;
@@ -53,6 +55,16 @@ impl IpcService {
     /// Toggle the native chat window's presentation state.
     fn toggle(&self) -> bool {
         self.dispatch(PresentationRequest::Toggle)
+    }
+
+    /// Toggle the app from the bar and retain the icon's screen position.
+    fn toggle_at(&self, x: i32, y: i32) -> bool {
+        self.dispatch(PresentationRequest::ToggleAt { x, y })
+    }
+
+    /// Switch the visible app to a normal compositor-managed window.
+    fn pop_out(&self) -> bool {
+        self.dispatch(PresentationRequest::PopOut)
     }
 }
 
@@ -138,11 +150,31 @@ mod tests {
         assert!(service.toggle());
         assert_eq!(
             worker.join().unwrap(),
-            [
+            vec![
                 PresentationRequest::Present,
                 PresentationRequest::Hide,
                 PresentationRequest::Toggle
             ]
+        );
+    }
+
+    #[test]
+    fn bar_toggle_forwards_the_icon_anchor_coordinates() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let service = IpcService { requests: sender };
+        let worker = std::thread::spawn(move || {
+            let mut received = None;
+            receiver
+                .recv()
+                .unwrap()
+                .apply(|request| received = Some(request));
+            received
+        });
+
+        assert!(service.toggle_at(1240, 42));
+        assert_eq!(
+            worker.join().unwrap(),
+            Some(PresentationRequest::ToggleAt { x: 1240, y: 42 })
         );
     }
 
@@ -155,6 +187,8 @@ mod tests {
         assert!(!service.present());
         assert!(!service.hide());
         assert!(!service.toggle());
+        assert!(!service.toggle_at(12, 34));
+        assert!(!service.pop_out());
     }
 
     #[test]

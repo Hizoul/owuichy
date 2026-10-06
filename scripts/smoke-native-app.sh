@@ -5,15 +5,73 @@ repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 qmake_path="${QMAKE:-/usr/bin/qmake6}"
 test_data="$(mktemp -d)"
 trap 'rm -rf "$test_data"' EXIT
+export XDG_CONFIG_HOME="$test_data/config"
 QMAKE="$qmake_path" cargo build --manifest-path "$repo_root/Cargo.toml" -p omarchy-owui
 binary="$repo_root/target/debug/omarchy-owui"
 
-presentation_output="$(XDG_DATA_HOME="$test_data" OMARCHY_OWUI_SMOKE_TEST=1 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+presentation_output="$(XDG_DATA_HOME="$test_data" OMARCHY_OWUI_PRESENTATION=omarchy \
+    OMARCHY_OWUI_SMOKE_TEST=1 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
     timeout 10s "$binary" --smoke-presentation 2>&1)"
 if [[ "$presentation_output" != *PRESENT_AGAIN_READY* ]]; then
     printf 'native QML did not raise an already-visible window on Present\n' >&2
     exit 1
 fi
+if [[ -r "${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/current/theme/colors.toml" \
+        && "$presentation_output" != *OMARCHY_THEME_READY* ]]; then
+    printf 'native QML did not load the active Omarchy color palette\n' >&2
+    exit 1
+fi
+
+set +e
+settings_write_output="$(XDG_DATA_HOME="$test_data" OMARCHY_OWUI_PRESENTATION=omarchy \
+    OMARCHY_OWUI_SMOKE_TEST=1 \
+    QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software timeout 5s \
+    "$binary" --smoke-presentation --smoke-settings-write 2>&1)"
+settings_write_status=$?
+set -e
+if [[ "$settings_write_status" -ne 0 || "$settings_write_output" != *SETTINGS_WRITE_READY* ]]; then
+    printf 'gear settings smoke failed (status=%s): %s\n' \
+        "$settings_write_status" "$settings_write_output" >&2
+    exit 1
+fi
+
+set +e
+settings_read_output="$(XDG_DATA_HOME="$test_data" OMARCHY_OWUI_PRESENTATION=omarchy \
+    OMARCHY_OWUI_SMOKE_TEST=1 \
+    QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software timeout 5s \
+    "$binary" --smoke-presentation --smoke-settings-read 2>&1)"
+settings_read_status=$?
+set -e
+if [[ "$settings_read_status" -ne 0 || "$settings_read_output" != *SETTINGS_PERSISTED_READY* ]]; then
+    printf 'bar presentation preference did not persist across app launches\n' >&2
+    exit 1
+fi
+
+set +e
+title_color_output="$(XDG_DATA_HOME="$test_data" OMARCHY_OWUI_PRESENTATION=omarchy \
+    QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software timeout 5s \
+    "$binary" --smoke-title-wrap 2>&1)"
+title_color_status=$?
+set -e
+if [[ "$title_color_status" -ne 0 ]]; then
+    printf 'older conversation title color smoke failed (status=%s): %s\n' \
+        "$title_color_status" "$title_color_output" >&2
+    exit 1
+fi
+
+for defaults_mode in configured unconfigured; do
+    set +e
+    defaults_output="$(XDG_DATA_HOME="$test_data" OMARCHY_OWUI_PRESENTATION=omarchy \
+        QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software timeout 5s \
+        "$binary" "--smoke-defaults-$defaults_mode" 2>&1)"
+    defaults_status=$?
+    set -e
+    if [[ "$defaults_status" -ne 0 ]]; then
+        printf 'new-chat %s defaults smoke failed (status=%s): %s\n' \
+            "$defaults_mode" "$defaults_status" "$defaults_output" >&2
+        exit 1
+    fi
+done
 
 smoke_output="$(XDG_DATA_HOME="$test_data" OMARCHY_OWUI_SMOKE_TEST=1 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
     timeout 10s "$binary" --smoke-test 2>&1)"

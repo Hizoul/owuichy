@@ -2,21 +2,66 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
+import QtCore
 import org.omarchy.owui
 
 ApplicationWindow {
     id: root
-    width: 1160
-    height: 760
+    width: root.backend.presentation_mode === "anchored" ? 940 : 1160
+    height: root.backend.presentation_mode === "anchored" ? 680 : 760
     minimumWidth: 760
     minimumHeight: 520
     visible: root.backend.presentation_visible
     title: qsTr("Omarchy Chat")
-    color: "#17191f"
+    color: root.themeBackground
     property int presentationActivationCount: 0
+    property bool settingsVisible: false
+    readonly property color themeBackground: root.backend.omarchy_theme_available
+        ? root.backend.theme_background : "#17191f"
+    readonly property color themeSurface: Qt.darker(themeBackground, 1.18)
+    readonly property color themeSurfaceAlt: Qt.darker(themeBackground, 1.08)
+    readonly property color themeForeground: root.backend.omarchy_theme_available
+        ? root.backend.theme_foreground : "#f1f3f6"
+    readonly property color themeAccent: root.backend.omarchy_theme_available
+        ? root.backend.theme_accent : "#8ab4ff"
+    readonly property color themeMuted: root.backend.omarchy_theme_available
+        ? root.backend.theme_muted : "#aeb6c4"
+    readonly property color themeUrgent: root.backend.omarchy_theme_available
+        ? root.backend.theme_urgent : "#ff8b8b"
+
+    Settings {
+        id: savedSettings
+        property bool barClickRestoresFloating: false
+    }
+
+    Timer {
+        id: windowPresentationTimer
+        interval: 250
+        repeat: false
+        onTriggered: root.backend.applyWindowPresentation()
+    }
+
+    Timer {
+        interval: 2000
+        repeat: true
+        running: root.backend.omarchy_integration_enabled
+        onTriggered: root.backend.reloadOmarchyTheme()
+    }
+
+    palette.window: root.themeBackground
+    palette.windowText: root.themeForeground
+    palette.base: root.themeSurface
+    palette.alternateBase: root.themeSurfaceAlt
+    palette.text: root.themeForeground
+    palette.button: root.themeSurface
+    palette.buttonText: root.themeForeground
+    palette.highlight: root.themeAccent
+    palette.highlightedText: root.themeBackground
     onVisibleChanged: {
-        if (visible)
+        if (visible) {
             root.requestActivate()
+            windowPresentationTimer.restart()
+        }
     }
 
     Connections {
@@ -25,8 +70,10 @@ ApplicationWindow {
             if (root.visible) {
                 root.presentationActivationCount++
                 root.requestActivate()
+                windowPresentationTimer.restart()
             }
         }
+        function onPresentation_modeChanged() { windowPresentationTimer.restart() }
     }
 
     readonly property AppBackend backend: AppBackend {}
@@ -39,6 +86,7 @@ ApplicationWindow {
     property bool smokeMessageRequested: false
     property bool smokeRenameRequested: false
     property bool smokeSearchRequested: false
+    property bool smokeTitleSeeded: false
 
     property string pendingTemporaryConversationId: ""
     property string pendingConflictConversationId: ""
@@ -52,15 +100,67 @@ ApplicationWindow {
 
     Timer {
         interval: 100
-        running: Qt.application.arguments.includes("--smoke-presentation")
+        repeat: true
+        running: Qt.application.arguments.includes("--smoke-title-wrap")
         onTriggered: {
-            const initialSerial = root.backend.presentation_serial
-            const initialActivations = root.presentationActivationCount
-            root.backend.presentWindow()
-            root.backend.presentWindow()
-            if (root.visible && root.backend.presentation_serial === initialSerial + 2
-                    && root.presentationActivationCount === initialActivations + 2)
-                root.backend.reportPresentationSmoke()
+            if (!root.smokeTitleSeeded) {
+                root.backend.conversation_titles = [
+                    "An older Open WebUI conversation title that needs two lines"]
+                root.backend.conversation_ids = ["older-smoke-id"]
+                root.backend.conversation_sync_states = ["Synced"]
+                root.backend.active_conversation_id = ""
+                root.smokeTitleSeeded = true
+            }
+            const row = conversationList.itemAtIndex(0)
+            if (!row)
+                return
+            if (!row.titleTextTruncated && row.titleLineCount >= 2)
+                Qt.quit()
+        }
+    }
+
+    Timer {
+        interval: 100
+        repeat: true
+        running: Qt.application.arguments.includes("--smoke-defaults-configured")
+            || Qt.application.arguments.includes("--smoke-defaults-unconfigured")
+        onTriggered: {
+            const configured = Qt.application.arguments.includes("--smoke-defaults-configured")
+            root.backend.active_openwebui_instance_id = configured
+                ? "00000000-0000-4000-8000-000000000001" : ""
+            root.backend.web_search_available = true
+            const searchDefault = root.backend.prepareNewConversation()
+            searchToggle.checked = searchDefault
+            const expectedRoute = configured ? "Open WebUI" : "Direct"
+            if (root.backend.inference_route === expectedRoute
+                    && searchDefault === configured
+                    && searchToggle.checked === configured) {
+                Qt.quit()
+            }
+        }
+    }
+
+    Timer {
+        interval: 100
+        running: Qt.application.arguments.includes("--smoke-presentation")
+            || Qt.application.arguments.includes("--smoke-settings-write")
+            || Qt.application.arguments.includes("--smoke-settings-read")
+        onTriggered: {
+            if (Qt.application.arguments.includes("--smoke-settings-write")) {
+                root.toggleSettingsView()
+                root.setBarClickRestoresFloating(true)
+                root.backend.reportSettingsSmoke(settingsPanel.visible && !chatPanel.visible)
+            } else if (Qt.application.arguments.includes("--smoke-settings-read")) {
+                root.backend.reportSettingsSmoke(false)
+            } else {
+                const initialSerial = root.backend.presentation_serial
+                const initialActivations = root.presentationActivationCount
+                root.backend.presentWindow()
+                root.backend.presentWindow()
+                if (root.visible && root.backend.presentation_serial === initialSerial + 2
+                        && root.presentationActivationCount === initialActivations + 2)
+                    root.backend.reportPresentationSmoke()
+            }
             Qt.quit()
         }
     }
@@ -177,6 +277,15 @@ ApplicationWindow {
         }
     }
 
+    function toggleSettingsView() {
+        settingsVisible = !settingsVisible
+    }
+
+    function setBarClickRestoresFloating(enabled) {
+        savedSettings.barClickRestoresFloating = enabled
+        backend.bar_click_restores_floating = enabled
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -184,7 +293,7 @@ ApplicationWindow {
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 56
-            color: "#20232b"
+            color: root.themeSurface
 
             RowLayout {
                 anchors.fill: parent
@@ -192,7 +301,7 @@ ApplicationWindow {
                 anchors.rightMargin: 20
                 Label {
                     text: qsTr("Omarchy Chat")
-                    color: "#f1f3f6"
+                    color: root.themeForeground
                     font.pixelSize: 18
                     font.weight: Font.DemiBold
                 }
@@ -200,8 +309,20 @@ ApplicationWindow {
                 Label {
                     Layout.maximumWidth: 460
                     text: root.backend.status
-                    color: root.backend.status.startsWith("Error:") ? "#ff8b8b" : "#aeb6c4"
+                    color: root.backend.status.startsWith("Error:")
+                        ? root.themeUrgent : root.themeMuted
                     elide: Text.ElideRight
+                }
+                Button {
+                    id: settingsButton
+                    text: root.settingsVisible ? qsTr("Back") : qsTr("⚙ Settings")
+                    onClicked: root.toggleSettingsView()
+                }
+                Button {
+                    visible: root.backend.omarchy_integration_enabled
+                        && root.backend.presentation_mode === "anchored"
+                    text: qsTr("Pop out")
+                    onClicked: root.backend.popOutWindow()
                 }
             }
         }
@@ -214,20 +335,23 @@ ApplicationWindow {
             Rectangle {
                 Layout.preferredWidth: 300
                 Layout.fillHeight: true
-                color: "#1d2027"
+                color: root.themeSurfaceAlt
                 ColumnLayout {
                     anchors.fill: parent
                     anchors.margins: 16
                     Label {
                         text: qsTr("Conversations")
-                        color: "#f1f3f6"
+                        color: root.themeForeground
                         font.weight: Font.DemiBold
                     }
                     Button {
                         Layout.fillWidth: true
                         text: qsTr("＋  New conversation")
-                        enabled: !root.backend.busy
-                        onClicked: root.backend.createConversation(qsTr("New conversation"))
+                        enabled: !root.backend.busy && root.backend.openwebui_settings_loaded
+                        onClicked: {
+                            searchToggle.checked = root.backend.prepareNewConversation()
+                            root.backend.createConversation(qsTr("New conversation"))
+                        }
                     }
                     Button {
                         Layout.fillWidth: true
@@ -257,17 +381,22 @@ ApplicationWindow {
                         model: root.backend.conversation_titles
                         delegate: ItemDelegate {
                             required property int index
+                            property bool titleTextTruncated: titleTextLabel.truncated
+                            property int titleLineCount: titleTextLabel.lineCount
                             width: conversationList.width
                             contentItem: RowLayout {
                                 Label {
+                                    id: titleTextLabel
                                     Layout.fillWidth: true
                                     text: modelData
                                     elide: Text.ElideRight
+                                    wrapMode: Text.Wrap
+                                    maximumLineCount: 2
                                 }
                                 Label {
                                     text: root.backend.conversation_sync_states.length > index
                                         ? root.backend.conversation_sync_states[index] : ""
-                                    color: "#8993a3"
+                                    color: root.themeMuted
                                     font.pixelSize: 10
                                 }
                             }
@@ -300,7 +429,7 @@ ApplicationWindow {
                                     elide: Text.ElideRight
                                     maximumLineCount: 2
                                     wrapMode: Text.Wrap
-                                    color: "#aeb6c4"
+                                    color: root.themeMuted
                                     font.pixelSize: 11
                                 }
                             }
@@ -316,186 +445,17 @@ ApplicationWindow {
                             && root.backend.local_search_query === localSearchField.text
                             && root.backend.local_search_titles.length === 0
                         text: qsTr("No matching local history")
-                        color: "#aeb6c4"
-                    }
-                    GroupBox {
-                        Layout.fillWidth: true
-                        title: qsTr("Conversation privacy")
-                        ColumnLayout {
-                            anchors.fill: parent
-                            ComboBox {
-                                id: syncPolicySelector
-                                Layout.fillWidth: true
-                                model: [qsTr("Local Only"), qsTr("Synced"), qsTr("Temporary")]
-                                currentIndex: root.backend.sync_policy === "Synced" ? 1
-                                    : root.backend.sync_policy === "Temporary" ? 2 : 0
-                                enabled: root.backend.active_conversation_id.length > 0
-                                onActivated: {
-                                    if (currentText === "Temporary"
-                                            && root.backend.sync_policy !== "Temporary") {
-                                        root.pendingTemporaryConversationId =
-                                            root.backend.active_conversation_id
-                                        temporaryPolicyConfirmation.open()
-                                    } else {
-                                        root.backend.setConversationSyncPolicy(
-                                            root.backend.active_conversation_id, currentText)
-                                    }
-                                }
-                            }
-                            Label {
-                                Layout.fillWidth: true
-                                text: root.backend.sync_status
-                                color: "#aeb6c4"
-                                wrapMode: Text.Wrap
-                            }
-                            Button {
-                                Layout.fillWidth: true
-                                visible: root.backend.sync_status === "Conflict"
-                                    && root.backend.active_conversation_id.length > 0
-                                text: qsTr("Upload as new remote copy…")
-                                onClicked: {
-                                    root.pendingConflictConversationId =
-                                        root.backend.active_conversation_id
-                                    conflictRecoveryConfirmation.open()
-                                }
-                            }
-                        }
-                    }
-                    GroupBox {
-                        Layout.fillWidth: true
-                        title: qsTr("Inference provider")
-                        ColumnLayout {
-                            anchors.fill: parent
-                            TextField {
-                                id: providerNameInput
-                                Layout.fillWidth: true
-                                placeholderText: qsTr("Provider name")
-                                text: root.backend.provider_name
-                                onTextEdited: root.backend.provider_name = text
-                            }
-                            TextField {
-                                id: providerBaseUrlInput
-                                Layout.fillWidth: true
-                                placeholderText: qsTr("OpenAI-compatible base URL")
-                                text: root.backend.provider_base_url
-                                onTextEdited: root.backend.provider_base_url = text
-                            }
-                            TextField {
-                                id: modelInput
-                                Layout.fillWidth: true
-                                placeholderText: qsTr("Default model ID")
-                                text: root.backend.selected_model
-                                onTextEdited: root.backend.selected_model = text
-                            }
-                            ComboBox {
-                                Layout.fillWidth: true
-                                visible: root.backend.model_names.length > 0
-                                model: root.backend.model_names
-                                onActivated: {
-                                    modelInput.text = currentText
-                                    root.backend.selected_model = currentText
-                                }
-                            }
-                            TextField {
-                                id: apiKeyInput
-                                Layout.fillWidth: true
-                                placeholderText: qsTr("API key (stored in Secret Service)")
-                                echoMode: TextInput.Password
-                            }
-                            Button {
-                                Layout.fillWidth: true
-                                text: qsTr("Save and discover models")
-                                enabled: !root.backend.busy
-                                onClicked: {
-                                    root.backend.saveProviderProfile(
-                                        providerNameInput.text,
-                                        providerBaseUrlInput.text,
-                                        modelInput.text,
-                                        apiKeyInput.text)
-                                    apiKeyInput.clear()
-                                }
-                            }
-                        }
-                    }
-                    GroupBox {
-                        Layout.fillWidth: true
-                        title: qsTr("Open WebUI sync")
-                        ColumnLayout {
-                            anchors.fill: parent
-                            ComboBox {
-                                id: syncInstanceSelector
-                                Layout.fillWidth: true
-                                visible: root.backend.openwebui_instance_names.length > 0
-                                model: root.backend.openwebui_instance_names
-                                currentIndex: root.backend.openwebui_instance_ids.indexOf(
-                                    root.backend.active_openwebui_instance_id)
-                                onActivated: {
-                                    root.backend.active_openwebui_instance_id =
-                                        root.backend.openwebui_instance_ids[index]
-                                    root.backend.openwebui_instance_name = currentText
-                                    root.backend.openwebui_base_url =
-                                        root.backend.openwebui_instance_urls[index]
-                                    root.backend.refreshOpenWebUiCapabilities(
-                                        root.backend.active_openwebui_instance_id)
-                                    searchToggle.checked = false
-                                }
-                            }
-                            TextField {
-                                id: syncInstanceName
-                                Layout.fillWidth: true
-                                placeholderText: qsTr("Instance name")
-                                text: root.backend.openwebui_instance_name
-                                onTextEdited: root.backend.openwebui_instance_name = text
-                            }
-                            TextField {
-                                id: syncBaseUrl
-                                Layout.fillWidth: true
-                                placeholderText: qsTr("Open WebUI URL")
-                                text: root.backend.openwebui_base_url
-                                onTextEdited: root.backend.openwebui_base_url = text
-                            }
-                            ComboBox {
-                                id: syncAuthMode
-                                Layout.fillWidth: true
-                                model: [qsTr("API key"), qsTr("Password")]
-                            }
-                            TextField {
-                                id: syncEmail
-                                Layout.fillWidth: true
-                                visible: syncAuthMode.currentText === "Password"
-                                placeholderText: qsTr("Account email")
-                            }
-                            TextField {
-                                id: syncSecret
-                                Layout.fillWidth: true
-                                placeholderText: syncAuthMode.currentText === "Password"
-                                    ? qsTr("Account password (stored in Secret Service)")
-                                    : qsTr("API key (stored in Secret Service)")
-                                echoMode: TextInput.Password
-                            }
-                            Button {
-                                Layout.fillWidth: true
-                                text: qsTr("Save and connect")
-                                enabled: !root.backend.busy
-                                onClicked: {
-                                    root.backend.saveOpenWebUiInstance(
-                                        syncInstanceName.text,
-                                        syncBaseUrl.text,
-                                        syncAuthMode.currentText,
-                                        syncEmail.text,
-                                        syncSecret.text)
-                                    syncSecret.clear()
-                                }
-                            }
-                        }
+                        color: root.themeMuted
                     }
                 }
             }
 
             Rectangle {
+                id: chatPanel
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                color: "#17191f"
+                color: root.themeBackground
+                visible: !root.settingsVisible
                 ColumnLayout {
                     anchors.fill: parent
                     anchors.margins: 28
@@ -504,7 +464,7 @@ ApplicationWindow {
                     Label {
                         Layout.alignment: Qt.AlignHCenter
                         text: qsTr("Direct inference · Local-first history")
-                        color: "#aeb6c4"
+                        color: root.themeMuted
                         font.pixelSize: 16
                     }
 
@@ -524,9 +484,9 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 text: modelData
                                 textFormat: Text.RichText
-                                color: "#e7eaf0"
+                                color: root.themeForeground
                                 wrapMode: Text.Wrap
-                                linkColor: "#8ab4ff"
+                                linkColor: root.themeAccent
                                 onLinkActivated: function(link) {
                                     if (link.startsWith("https://") || link.startsWith("http://"))
                                         Qt.openUrlExternally(link)
@@ -534,7 +494,8 @@ ApplicationWindow {
                                 padding: 12
                                 background: Rectangle {
                                     radius: 8
-                                    color: index % 2 === 0 ? "#20232b" : "#1b1e24"
+                                    color: index % 2 === 0 ? root.themeSurface
+                                        : root.themeSurfaceAlt
                                 }
                             }
                             Button {
@@ -569,7 +530,7 @@ ApplicationWindow {
                         }
                         Label {
                             text: root.backend.branch_navigation_label
-                            color: "#aeb6c4"
+                            color: root.themeMuted
                         }
                         Button {
                             text: qsTr("›")
@@ -581,14 +542,14 @@ ApplicationWindow {
                     Label {
                         Layout.fillWidth: true
                         text: root.backend.status
-                        color: "#aeb6c4"
+                        color: root.themeMuted
                         visible: root.backend.message_lines.length === 0
                     }
 
                     Label {
                         Layout.fillWidth: true
                         text: root.backend.streaming_text
-                        color: "#f1f3f6"
+                        color: root.themeForeground
                         wrapMode: Text.Wrap
                         visible: root.backend.streaming_text.length > 0
                     }
@@ -631,7 +592,7 @@ ApplicationWindow {
                             text: inferenceRouteSelector.currentText === "Open WebUI"
                                 ? qsTr("Open WebUI inference requires a Synced conversation and selected model.")
                                 : qsTr("Search requires Synced policy and Open WebUI Web Search support.")
-                            color: "#8b93a3"
+                            color: root.themeMuted
                             visible: root.backend.active_conversation_id.length > 0
                                 && (inferenceRouteSelector.currentText === "Open WebUI"
                                     ? root.backend.sync_policy !== "Synced"
@@ -648,7 +609,7 @@ ApplicationWindow {
                             text: root.backend.attachment_names.length > 0
                                 ? qsTr("Attachments: ") + root.backend.attachment_names.join(", ")
                                 : root.backend.attachment_status
-                            color: "#aeb6c4"
+                            color: root.themeMuted
                             elide: Text.ElideMiddle
                         }
                         Button {
@@ -714,6 +675,231 @@ ApplicationWindow {
                     }
                 }
             }
+
+            Rectangle {
+                id: settingsPanel
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                visible: root.settingsVisible
+                color: root.themeBackground
+
+                ScrollView {
+                    id: settingsScroll
+                    anchors.fill: parent
+                    anchors.margins: 28
+                    clip: true
+
+                    ColumnLayout {
+                        width: settingsScroll.availableWidth
+                        spacing: 16
+
+                        Label {
+                            text: qsTr("Settings")
+                            color: root.themeForeground
+                            font.pixelSize: 22
+                            font.weight: Font.DemiBold
+                        }
+
+                        GroupBox {
+                            Layout.fillWidth: true
+                            title: qsTr("Omarchy integration")
+                            ColumnLayout {
+                                anchors.fill: parent
+                                CheckBox {
+                                    id: barClickRestoresFloatingCheckBox
+                                    Layout.fillWidth: true
+                                    text: qsTr("Bar icon returns a popped-out window to floating mode")
+                                    checked: savedSettings.barClickRestoresFloating
+                                    enabled: root.backend.omarchy_integration_enabled
+                                    onToggled: root.setBarClickRestoresFloating(checked)
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: root.backend.omarchy_integration_enabled
+                                        ? qsTr("Off: the bar hides/shows the normal window after Pop out. On: the bar returns it to the anchored floating view.")
+                                        : qsTr("Window controls are available when running in an Omarchy/Hyprland session.")
+                                    color: root.themeMuted
+                                    wrapMode: Text.Wrap
+                                }
+                            }
+                        }
+
+                        GroupBox {
+                            Layout.fillWidth: true
+                            title: qsTr("Conversation privacy")
+                            ColumnLayout {
+                                anchors.fill: parent
+                                ComboBox {
+                                    id: syncPolicySelector
+                                    Layout.fillWidth: true
+                                    model: [qsTr("Local Only"), qsTr("Synced"), qsTr("Temporary")]
+                                    currentIndex: root.backend.sync_policy === "Synced" ? 1
+                                        : root.backend.sync_policy === "Temporary" ? 2 : 0
+                                    enabled: root.backend.active_conversation_id.length > 0
+                                    onActivated: {
+                                        if (currentText === "Temporary"
+                                                && root.backend.sync_policy !== "Temporary") {
+                                            root.pendingTemporaryConversationId =
+                                                root.backend.active_conversation_id
+                                            temporaryPolicyConfirmation.open()
+                                        } else {
+                                            root.backend.setConversationSyncPolicy(
+                                                root.backend.active_conversation_id, currentText)
+                                        }
+                                    }
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: root.backend.sync_status
+                                    color: root.themeMuted
+                                    wrapMode: Text.Wrap
+                                }
+                                Button {
+                                    Layout.fillWidth: true
+                                    visible: root.backend.sync_status === "Conflict"
+                                        && root.backend.active_conversation_id.length > 0
+                                    text: qsTr("Upload as new remote copy…")
+                                    onClicked: {
+                                        root.pendingConflictConversationId =
+                                            root.backend.active_conversation_id
+                                        conflictRecoveryConfirmation.open()
+                                    }
+                                }
+                            }
+                        }
+
+                        GroupBox {
+                            Layout.fillWidth: true
+                            title: qsTr("Inference provider")
+                            ColumnLayout {
+                                anchors.fill: parent
+                                TextField {
+                                    id: providerNameInput
+                                    Layout.fillWidth: true
+                                    placeholderText: qsTr("Provider name")
+                                    text: root.backend.provider_name
+                                    onTextEdited: root.backend.provider_name = text
+                                }
+                                TextField {
+                                    id: providerBaseUrlInput
+                                    Layout.fillWidth: true
+                                    placeholderText: qsTr("OpenAI-compatible base URL")
+                                    text: root.backend.provider_base_url
+                                    onTextEdited: root.backend.provider_base_url = text
+                                }
+                                TextField {
+                                    id: modelInput
+                                    Layout.fillWidth: true
+                                    placeholderText: qsTr("Default model ID")
+                                    text: root.backend.selected_model
+                                    onTextEdited: root.backend.selected_model = text
+                                }
+                                ComboBox {
+                                    Layout.fillWidth: true
+                                    visible: root.backend.model_names.length > 0
+                                    model: root.backend.model_names
+                                    onActivated: {
+                                        modelInput.text = currentText
+                                        root.backend.selected_model = currentText
+                                    }
+                                }
+                                TextField {
+                                    id: apiKeyInput
+                                    Layout.fillWidth: true
+                                    placeholderText: qsTr("API key (stored in Secret Service)")
+                                    echoMode: TextInput.Password
+                                }
+                                Button {
+                                    Layout.fillWidth: true
+                                    text: qsTr("Save and discover models")
+                                    enabled: !root.backend.busy
+                                    onClicked: {
+                                        root.backend.saveProviderProfile(
+                                            providerNameInput.text,
+                                            providerBaseUrlInput.text,
+                                            modelInput.text,
+                                            apiKeyInput.text)
+                                        apiKeyInput.clear()
+                                    }
+                                }
+                            }
+                        }
+
+                        GroupBox {
+                            Layout.fillWidth: true
+                            title: qsTr("Open WebUI sync")
+                            ColumnLayout {
+                                anchors.fill: parent
+                                ComboBox {
+                                    id: syncInstanceSelector
+                                    Layout.fillWidth: true
+                                    visible: root.backend.openwebui_instance_names.length > 0
+                                    model: root.backend.openwebui_instance_names
+                                    currentIndex: root.backend.openwebui_instance_ids.indexOf(
+                                        root.backend.active_openwebui_instance_id)
+                                    onActivated: {
+                                        root.backend.active_openwebui_instance_id =
+                                            root.backend.openwebui_instance_ids[index]
+                                        root.backend.openwebui_instance_name = currentText
+                                        root.backend.openwebui_base_url =
+                                            root.backend.openwebui_instance_urls[index]
+                                        root.backend.refreshOpenWebUiCapabilities(
+                                            root.backend.active_openwebui_instance_id)
+                                        searchToggle.checked = false
+                                    }
+                                }
+                                TextField {
+                                    id: syncInstanceName
+                                    Layout.fillWidth: true
+                                    placeholderText: qsTr("Instance name")
+                                    text: root.backend.openwebui_instance_name
+                                    onTextEdited: root.backend.openwebui_instance_name = text
+                                }
+                                TextField {
+                                    id: syncBaseUrl
+                                    Layout.fillWidth: true
+                                    placeholderText: qsTr("Open WebUI URL")
+                                    text: root.backend.openwebui_base_url
+                                    onTextEdited: root.backend.openwebui_base_url = text
+                                }
+                                ComboBox {
+                                    id: syncAuthMode
+                                    Layout.fillWidth: true
+                                    model: [qsTr("API key"), qsTr("Password")]
+                                }
+                                TextField {
+                                    id: syncEmail
+                                    Layout.fillWidth: true
+                                    visible: syncAuthMode.currentText === "Password"
+                                    placeholderText: qsTr("Account email")
+                                }
+                                TextField {
+                                    id: syncSecret
+                                    Layout.fillWidth: true
+                                    placeholderText: syncAuthMode.currentText === "Password"
+                                        ? qsTr("Account password (stored in Secret Service)")
+                                        : qsTr("API key (stored in Secret Service)")
+                                    echoMode: TextInput.Password
+                                }
+                                Button {
+                                    Layout.fillWidth: true
+                                    text: qsTr("Save and connect")
+                                    enabled: !root.backend.busy
+                                    onClicked: {
+                                        root.backend.saveOpenWebUiInstance(
+                                            syncInstanceName.text,
+                                            syncBaseUrl.text,
+                                            syncAuthMode.currentText,
+                                            syncEmail.text,
+                                            syncSecret.text)
+                                        syncSecret.clear()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -753,6 +939,17 @@ ApplicationWindow {
     }
 
     Component.onCompleted: {
+        root.backend.bar_click_restores_floating =
+            savedSettings.barClickRestoresFloating
+        root.backend.reloadOmarchyTheme()
+
+        if (Qt.application.arguments.includes("--smoke-settings-write")
+                || Qt.application.arguments.includes("--smoke-settings-read")
+                || Qt.application.arguments.includes("--smoke-title-wrap")
+                || Qt.application.arguments.includes("--smoke-defaults-configured")
+                || Qt.application.arguments.includes("--smoke-defaults-unconfigured"))
+            return
+
         root.backend.startOmarchyIpc()
         if (Qt.application.arguments.includes("--smoke-presentation"))
             return

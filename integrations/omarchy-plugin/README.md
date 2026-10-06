@@ -21,12 +21,19 @@ The activation file assumes the installed native executable is named
 `omarchy-owui` and is available on `PATH`. For a development build, edit its
 `Exec=` line to the absolute path of the built executable.
 
-The plugin adds a bar button that toggles its small controls panel. In that
-panel, **Pop out to app window** calls the app-owned D-Bus `Present` method,
-raising the same standalone native window and preserving the existing chat
-state. **Hide app window** hides that window without stopping background work.
-The D-Bus activation file starts the native app on demand if it is not already
-running, including after the app window has been closed.
+The bar button directly toggles the full native chat window; there is no
+intermediate panel. The first bar presentation is floating and positioned near
+the bar icon. **Pop out** switches that same window to a regular compositor-
+managed window without replacing the conversation or stopping background work.
+After pop-out, the bar hides/shows the managed window by default. The app's
+Omarchy settings view can instead make the bar return it to anchored floating
+mode. The D-Bus activation file starts the app on demand with its Omarchy
+presentation mode enabled and the initial window hidden until the bar request
+is applied.
+
+Outside an Omarchy/Hyprland session, the app remains a regular Qt window. For
+development, set `OMARCHY_OWUI_PRESENTATION=omarchy` to force the Omarchy
+presentation path and `OMARCHY_OWUI_PRESENTATION=native` disables it.
 
 ## Optional global shortcut
 
@@ -46,6 +53,7 @@ The D-Bus contract is:
 - Bus name: `org.omarchy.OmarchyChat`
 - Object path: `/org/omarchy/OmarchyChat`
 - Interface: `org.omarchy.OmarchyChat1`
-- Methods: `Present() -> bool`, `Hide() -> bool`, `Toggle() -> bool`
+- Methods: `Present() -> bool`, `Hide() -> bool`, `Toggle() -> bool`,
+  `ToggleAt(i, i) -> bool`, `PopOut() -> bool`
 
 This plugin runs unsandboxed inside `omarchy-shell`; inspect it before enabling.

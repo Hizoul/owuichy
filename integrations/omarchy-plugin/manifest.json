@@ -4,15 +4,14 @@
   "name": "Omarchy Chat",
   "version": "0.1.0",
   "author": "Omarchy Chat contributors",
-  "description": "Thin Omarchy bar and panel controls for the native Omarchy Chat app.",
-  "kinds": ["bar-widget", "panel"],
+  "description": "Thin Omarchy bar control for the native Omarchy Chat app.",
+  "kinds": ["bar-widget"],
   "entryPoints": {
-    "barWidget": "BarWidget.qml",
-    "panel": "Panel.qml"
+    "barWidget": "BarWidget.qml"
   },
   "barWidget": {
     "displayName": "Omarchy Chat",
-    "description": "Open the Omarchy Chat controls and native window.",
+    "description": "Toggle the full Omarchy Chat window.",
     "category": "Apps",
     "allowMultiple": false,
     "defaultSection": "left"
