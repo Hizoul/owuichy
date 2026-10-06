@@ -90,6 +90,8 @@ pub enum AppCoreError {
     InvalidRegenerationSourceMessage(MessageId),
     #[error("Open WebUI remote read-back did not preserve the uploaded message identities")]
     RemoteMessageIdentityMismatch,
+    #[error("updating an existing Open WebUI chat is disabled until safe conditional writes are supported")]
+    UnsafeExistingChatUpdate,
     #[error("conversation changed while synchronization was in flight")]
     ConcurrentConversationEdit,
     #[error("choose an Open WebUI instance before setting this conversation to Synced")]
@@ -781,10 +783,7 @@ impl AppCore {
         )?;
         let client = self.openwebui_client_for_instance(&instance)?;
         let remote_chat_id = match conversation.remote_mappings.get(&instance_key) {
-            Some(remote_chat_id) => {
-                client.update_chat(remote_chat_id, &payload).await?;
-                remote_chat_id.clone()
-            }
+            Some(_) => return Err(AppCoreError::UnsafeExistingChatUpdate),
             None => {
                 let created = client.create_chat(&payload).await?;
                 created
@@ -1464,9 +1463,11 @@ fn sync_retry_delay_ms(attempt_count: i64) -> i64 {
 
 fn classify_sync_failure(error: &AppCoreError) -> (SyncFailureKind, String) {
     match error {
-        AppCoreError::RemoteMessageIdentityMismatch | AppCoreError::ConcurrentConversationEdit => (
+        AppCoreError::RemoteMessageIdentityMismatch
+        | AppCoreError::ConcurrentConversationEdit
+        | AppCoreError::UnsafeExistingChatUpdate => (
             SyncFailureKind::Conflict,
-            "Remote conversation changed".into(),
+            "Existing chat update blocked: safe conditional writes are unavailable".into(),
         ),
         AppCoreError::OpenWebUi(
             OpenWebUiError::RemoteMessageMissing(_)

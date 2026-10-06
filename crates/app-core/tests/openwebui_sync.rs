@@ -105,25 +105,17 @@ fn start_conflict_server() -> (String, JoinHandle<Vec<String>>) {
     let address = listener.local_addr().unwrap();
     let worker = thread::spawn(move || {
         let import_body = r#"{"id":"remote-chat-conflict","chat":{"title":"Conflict","history":{"currentId":"remote-message-1","messages":{"remote-message-1":{"id":"remote-message-1","parentId":null,"childrenIds":[],"role":"user","content":"Preserve me","timestamp":1700000000}}}}}"#;
-        let remote_deleted_body = r#"{"id":"remote-chat-conflict","chat":{"title":"Conflict","history":{"currentId":null,"messages":{}}}}"#;
         let mut requests = Vec::new();
-        for index in 0..3 {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
-            requests.push(read_request(&mut stream));
-            let (status, body) = match index {
-                0 => ("200 OK", import_body),
-                1 => ("200 OK", ""),
-                _ => ("200 OK", remote_deleted_body),
-            };
-            let response = format!(
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(), body
-            );
-            stream.write_all(response.as_bytes()).unwrap();
-        }
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        requests.push(read_request(&mut stream));
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            import_body.len(), import_body
+        );
+        stream.write_all(response.as_bytes()).unwrap();
         requests
     });
     (format!("http://{address}"), worker)
@@ -296,7 +288,7 @@ async fn transient_sync_failure_is_retried_later_without_losing_local_conversati
 
 #[tokio::test]
 #[ignore = "requires an unlocked session Secret Service"]
-async fn remote_message_deletion_marks_conflict_without_deleting_local_copy() {
+async fn existing_remote_chat_update_fails_closed_without_mutating_remote_or_local_history() {
     let (base_url, server) = start_conflict_server();
     let (mut app, _database_cleanup, _credential_cleanup, instance_id) =
         app_with_instance(&base_url);
@@ -316,15 +308,13 @@ async fn remote_message_deletion_marks_conflict_without_deleting_local_copy() {
     let requests = server.join().unwrap();
     let still_local = app.load_conversation(imported.id).unwrap().unwrap();
 
-    assert_eq!(requests.len(), 3);
+    assert_eq!(requests.len(), 1);
     assert!(requests[0].starts_with("GET /api/v1/chats/remote-chat-conflict "));
-    assert!(requests[1].starts_with("POST /api/v1/chats/remote-chat-conflict "));
-    assert!(requests[2].starts_with("GET /api/v1/chats/remote-chat-conflict "));
     assert_eq!(processed.id, queue_item.id);
     assert_eq!(processed.state, SyncQueueState::Conflict);
     assert_eq!(
         processed.last_error.as_deref(),
-        Some("Remote conversation changed")
+        Some("Existing chat update blocked: safe conditional writes are unavailable")
     );
     assert_eq!(still_local.messages.len(), 1);
     assert_eq!(

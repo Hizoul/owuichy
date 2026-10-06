@@ -43,6 +43,7 @@ Open WebUI's own web search is configured server-side. Search was requested thro
 - API route naming and request/response shapes are not a substitute for a compatibility matrix.
 - `history.currentId` and legacy variants such as `current_id` have both appeared in docs/examples; confirm accepted spelling per version and isolate normalization in this crate.
 - Chat update may merge partial history updates, but concurrent edits and deletion semantics need tests.
+- The documented `POST /api/v1/chats/{id}` update flow describes merging chat data; no documented ETag/`If-Match` or other conditional-write mechanism was established in this review. App-core therefore refuses all writes to an existing mapped chat and records a Conflict until a concurrency-safe contract is verified. A preflight GET alone would leave a race window. This blocks existing-chat sync and Open WebUI inference turns, since completion setup also needs to update the mapped chat with a placeholder; only initial remote chat creation remains available. No live write was attempted for this change.
 - External message injection may need both message arrays and the keyed history map, correct parent/child links, UUIDs, and lifecycle calls to render in the official frontend.
 - Authentication may involve API keys, bearer tokens, cookies/SSO or proxy headers; do not assume a single auth path.
 - Socket.IO/WebSocket events and reconnect behavior remain unverified.
