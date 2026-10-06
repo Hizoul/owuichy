@@ -1,4 +1,4 @@
-use conversation_model::{ContentBlock, MessageRole, SyncPolicy};
+use conversation_model::{ContentBlock, Conversation, MessageRole, SyncPolicy};
 use omarchy_owui_app_core::AppCore;
 use omarchy_owui_storage::SqliteRepository;
 use std::path::PathBuf;
@@ -90,4 +90,55 @@ fn local_search_finds_persisted_message_and_returns_readable_excerpt() {
     assert_eq!(results[0].conversation_id, conversation.id);
     assert_eq!(results[0].message_id, Some(message_id));
     assert!(results[0].excerpt.contains("indexable comet result"));
+}
+
+#[test]
+fn local_search_finds_archived_chat_beyond_recent_sidebar_limit() {
+    let path =
+        std::env::temp_dir().join(format!("omarchy-search-large-{}.sqlite3", Uuid::new_v4()));
+    let _cleanup = TemporaryDatabase(path.clone());
+    let (archived_id, archived_message_id) = {
+        let mut repository = SqliteRepository::open(&path).unwrap();
+        let mut archived = Conversation::new("Archived conversation");
+        let archived_message_id = archived
+            .append_message(
+                None,
+                MessageRole::User,
+                vec![ContentBlock::Text("uniquearchiveprobe".into())],
+                None,
+                None,
+            )
+            .unwrap();
+        archived.updated_at_ms = 1;
+        let archived_id = archived.id;
+        repository.save_conversation(&archived).unwrap();
+
+        for index in 0..205 {
+            let mut recent = Conversation::new(format!("Recent conversation {index}"));
+            recent
+                .append_message(
+                    None,
+                    MessageRole::User,
+                    vec![ContentBlock::Text(format!("ordinary message {index}"))],
+                    None,
+                    None,
+                )
+                .unwrap();
+            recent.updated_at_ms = index + 2;
+            repository.save_conversation(&recent).unwrap();
+        }
+        (archived_id, archived_message_id)
+    };
+
+    let app = AppCore::open(&path).unwrap();
+    let recent = app.list_conversations(200).unwrap();
+    assert_eq!(recent.len(), 200);
+    assert!(!recent
+        .iter()
+        .any(|conversation| conversation.id == archived_id));
+
+    let results = app.search_conversations("uniquearchiveprobe", 10).unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].conversation_id, archived_id);
+    assert_eq!(results[0].message_id, Some(archived_message_id));
 }
