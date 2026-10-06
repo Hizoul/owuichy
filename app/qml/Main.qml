@@ -384,6 +384,7 @@ ApplicationWindow {
                         model: root.backend.conversation_titles
                         delegate: ItemDelegate {
                             required property int index
+                            required property string modelData
                             property bool titleTextTruncated: titleTextLabel.truncated
                             property int titleLineCount: titleTextLabel.lineCount
                             width: conversationList.width
@@ -417,6 +418,7 @@ ApplicationWindow {
                         model: root.backend.local_search_titles
                         delegate: ItemDelegate {
                             required property int index
+                            required property string modelData
                             width: localSearchList.width
                             contentItem: ColumnLayout {
                                 spacing: 3
