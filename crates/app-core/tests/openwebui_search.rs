@@ -30,52 +30,54 @@ fn start_search_server() -> (String, JoinHandle<Vec<String>>) {
     let worker = thread::spawn(move || {
         let mut requests = Vec::new();
         let mut uploaded_chat = Value::Null;
-        for index in 0..12 {
+        for _ in 0..13 {
             let (mut stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(3)))
                 .unwrap();
             let request = read_request(&mut stream);
             let path = request.lines().next().unwrap_or_default().to_owned();
-            let (content_type, body) = match index {
-                0 => (
+            let (content_type, body) = if path.starts_with("GET /api/config ") {
+                (
                     "application/json",
                     r#"{"version":"0.11.4","features":{"web_search":true}}"#.to_owned(),
-                ),
-                1 => (
+                )
+            } else if path.starts_with("GET /api/models ") {
+                (
                     "application/json",
                     r#"{"data":[{"id":"search-model"}]}"#.to_owned(),
-                ),
-                2 => {
-                    let sent: Value =
-                        serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
-                    uploaded_chat = sent["chat"].clone();
-                    let assistant_remote_id =
-                        uploaded_chat["history"]["currentId"].as_str().unwrap();
-                    assert_eq!(
-                        uploaded_chat["history"]["messages"][assistant_remote_id]["done"],
-                        false
-                    );
-                    assert_eq!(
-                        uploaded_chat["history"]["messages"][assistant_remote_id]["modelIdx"],
-                        0
-                    );
-                    (
-                        "application/json",
-                        r#"{"id":"remote-search-chat"}"#.to_owned(),
-                    )
-                }
-                3 => (
+                )
+            } else if path.starts_with("POST /api/v1/chats/new ") {
+                let sent: Value =
+                    serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+                uploaded_chat = sent["chat"].clone();
+                let assistant_remote_id = uploaded_chat["history"]["currentId"].as_str().unwrap();
+                assert_eq!(
+                    uploaded_chat["history"]["messages"][assistant_remote_id]["done"],
+                    false
+                );
+                assert_eq!(
+                    uploaded_chat["history"]["messages"][assistant_remote_id]["modelIdx"],
+                    0
+                );
+                (
+                    "application/json",
+                    r#"{"id":"remote-search-chat"}"#.to_owned(),
+                )
+            } else if path.starts_with("GET /api/v1/chats/remote-search-chat ") {
+                (
                     "application/json",
                     json!({"id":"remote-search-chat","chat":uploaded_chat}).to_string(),
-                ),
-                4 => (
-                    "application/json",
-                    json!({"id":"remote-search-chat","chat":uploaded_chat}).to_string(),
-                ),
-                5 => {
-                    let completion: Value =
-                        serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+                )
+            } else if path.starts_with("POST /api/v1/chats/remote-search-chat ") {
+                let sent: Value =
+                    serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+                uploaded_chat = sent["chat"].clone();
+                ("application/json", r#"{"updated":true}"#.to_owned())
+            } else if path.starts_with("POST /api/chat/completions ") {
+                let completion: Value =
+                    serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+                if completion["features"]["web_search"] == true {
                     let assistant_id = completion["id"].as_str().unwrap().to_owned();
                     let tool_output = json!({"results":[{"title":"Tool source","link":"https://example.test/tool","snippet":"Tool snippet"}]}).to_string();
                     uploaded_chat["history"]["messages"][&assistant_id]["content"] =
@@ -95,20 +97,7 @@ fn start_search_server() -> (String, JoinHandle<Vec<String>>) {
                         )
                         .to_owned(),
                     )
-                }
-                7 => {
-                    let sent: Value =
-                        serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
-                    uploaded_chat = sent["chat"].clone();
-                    ("application/json", r#"{"updated":true}"#.to_owned())
-                }
-                8 | 9 => (
-                    "application/json",
-                    json!({"id":"remote-search-chat","chat":uploaded_chat}).to_string(),
-                ),
-                10 => {
-                    let completion: Value =
-                        serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+                } else {
                     assert_eq!(completion["features"]["web_search"], false);
                     let assistant_id = completion["id"].as_str().unwrap();
                     uploaded_chat["history"]["messages"][assistant_id]["content"] =
@@ -123,10 +112,8 @@ fn start_search_server() -> (String, JoinHandle<Vec<String>>) {
                         .to_owned(),
                     )
                 }
-                _ => (
-                    "application/json",
-                    json!({"id":"remote-search-chat","chat":uploaded_chat}).to_string(),
-                ),
+            } else {
+                panic!("unexpected mock request: {path}");
             };
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -360,19 +347,28 @@ async fn synced_turn_uploads_before_streaming_search_through_openwebui() {
     );
 
     let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 13);
     assert!(requests[2].starts_with("POST /api/v1/chats/new "));
     assert!(requests[3].starts_with("GET /api/v1/chats/remote-search-chat "));
+    let completion_requests = requests
+        .iter()
+        .filter(|request| request.starts_with("POST /api/chat/completions "))
+        .collect::<Vec<_>>();
+    assert_eq!(completion_requests.len(), 2);
     let completion: Value =
-        serde_json::from_str(requests[5].split("\r\n\r\n").nth(1).unwrap()).unwrap();
-    assert!(requests[5].starts_with("POST /api/chat/completions "));
+        serde_json::from_str(completion_requests[0].split("\r\n\r\n").nth(1).unwrap()).unwrap();
     assert_eq!(completion["features"]["web_search"], true);
     assert_eq!(completion["chat_id"], "remote-search-chat");
     assert_eq!(completion["model"], "search-model");
     assert_eq!(completion["messages"][0]["content"], "find recent news");
-    assert!(requests[7].starts_with("POST /api/v1/chats/remote-search-chat "));
+    let update_index = requests
+        .iter()
+        .position(|request| request.starts_with("POST /api/v1/chats/remote-search-chat "))
+        .unwrap();
+    assert!(requests[update_index - 1].starts_with("GET /api/v1/chats/remote-search-chat "));
+    assert!(requests[update_index + 1].starts_with("GET /api/v1/chats/remote-search-chat "));
     let ordinary_completion: Value =
-        serde_json::from_str(requests[10].split("\r\n\r\n").nth(1).unwrap()).unwrap();
-    assert!(requests[10].starts_with("POST /api/chat/completions "));
+        serde_json::from_str(completion_requests[1].split("\r\n\r\n").nth(1).unwrap()).unwrap();
     assert_eq!(ordinary_completion["features"]["web_search"], false);
     assert_eq!(ordinary_completion["chat_id"], "remote-search-chat");
     assert_eq!(ordinary_completion["model"], "search-model");

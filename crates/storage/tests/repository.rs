@@ -289,6 +289,33 @@ fn conversation_survives_database_reopen() {
 }
 
 #[test]
+fn common_sync_base_survives_database_reopen_and_is_instance_scoped() {
+    let path = std::env::temp_dir().join(format!("omarchy-owui-base-{}.sqlite3", Uuid::new_v4()));
+    let _cleanup = TemporaryDatabase(path.clone());
+    let conversation_id = Conversation::new("Base").id;
+    {
+        let mut repository = SqliteRepository::open(&path).unwrap();
+        repository
+            .save_sync_base("instance-a", conversation_id, r#"{"revision":1}"#, 100)
+            .unwrap();
+    }
+    let repository = SqliteRepository::open(&path).unwrap();
+
+    assert_eq!(
+        repository
+            .load_sync_base("instance-a", conversation_id)
+            .unwrap(),
+        Some((r#"{"revision":1}"#.to_owned(), 100))
+    );
+    assert_eq!(
+        repository
+            .load_sync_base("instance-b", conversation_id)
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
 fn updates_streamed_message_content_without_duplicate_rows() {
     let mut conversation = Conversation::new("Streaming update");
     let user = conversation

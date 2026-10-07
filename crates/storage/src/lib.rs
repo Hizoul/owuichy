@@ -293,6 +293,13 @@ impl SqliteRepository {
                 lease_until_ms INTEGER,
                 UNIQUE (backend, object_type, object_id, operation)
             );
+            CREATE TABLE IF NOT EXISTS sync_bases (
+                backend TEXT NOT NULL,
+                conversation_id TEXT NOT NULL,
+                snapshot_json TEXT NOT NULL,
+                observed_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (backend, conversation_id)
+            );
             CREATE INDEX IF NOT EXISTS sync_queue_due
                 ON sync_queue(backend, state, next_attempt_at_ms, created_at_ms);
             CREATE INDEX IF NOT EXISTS sync_queue_by_object
@@ -414,9 +421,52 @@ impl SqliteRepository {
             "DELETE FROM sync_queue WHERE object_type = 'conversation' AND object_id = ?1",
             params![id_text],
         )?;
+        transaction.execute(
+            "DELETE FROM sync_bases WHERE conversation_id = ?1",
+            params![id_text],
+        )?;
         transaction.execute("DELETE FROM conversations WHERE id = ?1", params![id_text])?;
         transaction.commit()?;
         Ok(())
+    }
+
+    pub fn save_sync_base(
+        &mut self,
+        backend: &str,
+        conversation_id: ConversationId,
+        snapshot_json: &str,
+        observed_at_ms: i64,
+    ) -> Result<(), StorageError> {
+        self.connection.execute(
+            "INSERT INTO sync_bases (backend, conversation_id, snapshot_json, observed_at_ms)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (backend, conversation_id) DO UPDATE SET
+                snapshot_json = excluded.snapshot_json,
+                observed_at_ms = excluded.observed_at_ms",
+            params![
+                backend,
+                conversation_id.to_string(),
+                snapshot_json,
+                observed_at_ms
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_sync_base(
+        &self,
+        backend: &str,
+        conversation_id: ConversationId,
+    ) -> Result<Option<(String, i64)>, StorageError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT snapshot_json, observed_at_ms FROM sync_bases
+                 WHERE backend = ?1 AND conversation_id = ?2",
+                params![backend, conversation_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
     }
 
     pub fn load_conversation(

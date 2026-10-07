@@ -1,3 +1,4 @@
+use conversation_model::{Conversation, SyncPolicy};
 use omarchy_owui_storage::{SqliteRepository, SyncObjectType, SyncOperation, SyncQueueState};
 use uuid::Uuid;
 
@@ -121,6 +122,45 @@ fn stale_worker_cannot_complete_a_newer_generation_and_conflict_can_be_requeued(
     assert_eq!(requeued.state, SyncQueueState::Pending);
     assert_eq!(requeued.attempt_count, 0);
     assert!(requeued.last_error.is_none());
+}
+
+#[test]
+fn ordinary_conversation_edit_does_not_clear_a_sync_conflict() {
+    let mut repository = SqliteRepository::open_in_memory().unwrap();
+    let mut conversation = Conversation::new("Before conflict");
+    conversation.sync_policy = SyncPolicy::Synced;
+    conversation.sync_instance_id = Some("instance-a".into());
+    let queued = repository
+        .save_conversation_and_enqueue_sync(&conversation, "instance-a", 0)
+        .unwrap();
+    let claimed = repository
+        .claim_next_sync("instance-a", 0, 100)
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.id, queued.id);
+    assert!(repository
+        .mark_sync_conflict(&claimed, "remote object changed")
+        .unwrap());
+
+    conversation.title = "Edited while conflicted".into();
+    let updated = repository
+        .save_conversation_and_enqueue_sync(&conversation, "instance-a", 1)
+        .unwrap();
+
+    assert_eq!(updated.state, SyncQueueState::Conflict);
+    assert_eq!(updated.last_error.as_deref(), Some("remote object changed"));
+    assert!(repository
+        .claim_next_sync("instance-a", 2, 100)
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        repository
+            .load_conversation(conversation.id)
+            .unwrap()
+            .unwrap()
+            .title,
+        "Edited while conflicted"
+    );
 }
 
 #[test]

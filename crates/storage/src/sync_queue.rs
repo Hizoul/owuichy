@@ -167,6 +167,7 @@ fn enqueue_sync_in_transaction(
     object_id: &str,
     operation: SyncOperation,
     now_ms: i64,
+    preserve_conflict: bool,
 ) -> Result<SyncQueueItem, StorageError> {
     transaction.execute(
         "INSERT INTO sync_queue (
@@ -174,10 +175,19 @@ fn enqueue_sync_in_transaction(
             attempt_count, next_attempt_at_ms, state, generation
         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?6, 'pending', 1)
         ON CONFLICT (backend, object_type, object_id, operation) DO UPDATE SET
-            attempt_count = 0,
+            attempt_count = CASE
+                WHEN ?7 AND sync_queue.state = 'conflict' THEN sync_queue.attempt_count
+                ELSE 0
+            END,
             next_attempt_at_ms = excluded.next_attempt_at_ms,
-            last_error = NULL,
-            state = 'pending',
+            last_error = CASE
+                WHEN ?7 AND sync_queue.state = 'conflict' THEN sync_queue.last_error
+                ELSE NULL
+            END,
+            state = CASE
+                WHEN ?7 AND sync_queue.state = 'conflict' THEN 'conflict'
+                ELSE 'pending'
+            END,
             generation = sync_queue.generation + 1,
             lease_until_ms = NULL",
         params![
@@ -187,6 +197,7 @@ fn enqueue_sync_in_transaction(
             object_id,
             operation.as_str(),
             now_ms,
+            preserve_conflict,
         ],
     )?;
     let raw = transaction.query_row(
@@ -231,6 +242,7 @@ impl SqliteRepository {
             object_id,
             operation,
             now_ms,
+            false,
         )?;
         transaction.commit()?;
         Ok(item)
@@ -257,6 +269,34 @@ impl SqliteRepository {
             &conversation.id.to_string(),
             SyncOperation::Upsert,
             now_ms,
+            true,
+        )?;
+        transaction.commit()?;
+        Ok(item)
+    }
+
+    pub fn save_conversation_and_resolve_sync_conflict(
+        &mut self,
+        conversation: &Conversation,
+        backend: &str,
+        now_ms: i64,
+    ) -> Result<SyncQueueItem, StorageError> {
+        if conversation.sync_policy != conversation_model::SyncPolicy::Synced {
+            return Err(StorageError::SyncPolicyDoesNotAllowUpload);
+        }
+        if conversation.sync_instance_id.as_deref() != Some(backend) {
+            return Err(StorageError::SyncInstanceMismatch);
+        }
+        let transaction = self.connection.transaction()?;
+        save_conversation_in_transaction(&transaction, conversation)?;
+        let item = enqueue_sync_in_transaction(
+            &transaction,
+            backend,
+            SyncObjectType::Conversation,
+            &conversation.id.to_string(),
+            SyncOperation::Upsert,
+            now_ms,
+            false,
         )?;
         transaction.commit()?;
         Ok(item)

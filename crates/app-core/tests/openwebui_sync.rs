@@ -2,7 +2,7 @@ use conversation_model::{ContentBlock, MessageRole, SyncPolicy};
 use omarchy_owui_app_core::AppCore;
 use omarchy_owui_openwebui_protocol::OpenWebUiAuth;
 use omarchy_owui_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
-use omarchy_owui_storage::SyncQueueState;
+use omarchy_owui_storage::{SqliteRepository, SyncQueueState};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -62,23 +62,28 @@ fn start_upload_server() -> (String, JoinHandle<Vec<String>>) {
     (format!("http://{address}"), worker)
 }
 
-fn start_import_server() -> (String, JoinHandle<String>) {
+fn start_import_server() -> (String, JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let worker = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
-        let request = read_request(&mut stream);
-        let body = r#"{"id":"remote-chat-imported","chat":{"title":"Imported","history":{"currentId":"remote-message-1","messages":{"remote-message-1":{"id":"remote-message-1","parentId":null,"childrenIds":[],"role":"user","content":"Remote question","timestamp":1700000000}}}}}"#;
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        );
-        stream.write_all(response.as_bytes()).unwrap();
-        request
+        let bodies = [
+            r#"{"id":"remote-chat-imported","chat":{"title":"Imported","history":{"currentId":"remote-message-1","messages":{"remote-message-1":{"id":"remote-message-1","parentId":null,"childrenIds":[],"role":"user","content":"Remote question","timestamp":1700000000}}}}}"#,
+            r#"{"id":"remote-chat-imported","chat":{"title":"Imported","history":{"currentId":"remote-message-1","messages":{"remote-message-1":{"id":"remote-message-1","parentId":null,"childrenIds":[],"role":"user","content":"Remote question refreshed","timestamp":1700000000}}}}}"#,
+        ];
+        let mut requests = Vec::new();
+        for body in bodies {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            requests.push(read_request(&mut stream));
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(), body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+        requests
     });
     (format!("http://{address}"), worker)
 }
@@ -102,20 +107,71 @@ fn start_unavailable_server() -> (String, JoinHandle<String>) {
 
 fn start_conflict_server() -> (String, JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
     let address = listener.local_addr().unwrap();
     let worker = thread::spawn(move || {
         let import_body = r#"{"id":"remote-chat-conflict","chat":{"title":"Conflict","history":{"currentId":"remote-message-1","messages":{"remote-message-1":{"id":"remote-message-1","parentId":null,"childrenIds":[],"role":"user","content":"Preserve me","timestamp":1700000000}}}}}"#;
+        let changed_body = r#"{"id":"remote-chat-conflict","chat":{"title":"Remote rename","history":{"currentId":"remote-message-2","messages":{"remote-message-1":{"id":"remote-message-1","parentId":null,"childrenIds":["remote-message-2","remote-message-3"],"role":"user","content":"Externally edited base","timestamp":1700000000},"remote-message-2":{"id":"remote-message-2","parentId":"remote-message-1","childrenIds":[],"role":"assistant","content":"External continuation","timestamp":1700000001},"remote-message-3":{"id":"remote-message-3","parentId":"remote-message-1","childrenIds":[],"role":"assistant","content":"Alternative branch","timestamp":1700000002}}}}}"#;
         let mut requests = Vec::new();
-        let (mut stream, _) = listener.accept().unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
-        requests.push(read_request(&mut stream));
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            import_body.len(), import_body
-        );
-        stream.write_all(response.as_bytes()).unwrap();
+        for body in [import_body, changed_body] {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let (mut stream, _) = loop {
+                match listener.accept() {
+                    Ok(connection) => break connection,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        if std::time::Instant::now() >= deadline {
+                            return requests;
+                        }
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("mock listener failed: {error}"),
+                }
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            requests.push(read_request(&mut stream));
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(), body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+        requests
+    });
+    (format!("http://{address}"), worker)
+}
+
+fn start_existing_update_server() -> (String, JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let worker = thread::spawn(move || {
+        let body = r#"{"id":"remote-chat-existing","chat":{"title":"Existing","history":{"currentId":"remote-message-1","messages":{"remote-message-1":{"id":"remote-message-1","parentId":null,"childrenIds":[],"role":"user","content":"Keep this","timestamp":1700000000}}}}}"#;
+        let mut requests = Vec::new();
+        let mut updated_chat = Value::Null;
+        for index in 0..4 {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let request = read_request(&mut stream);
+            if index == 2 {
+                let request_body: Value =
+                    serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+                updated_chat = request_body["chat"].clone();
+            }
+            let response_body = match index {
+                0 | 1 => body.to_owned(),
+                2 => String::new(),
+                _ => json!({"id":"remote-chat-existing","chat":updated_chat}).to_string(),
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                response_body.len(), response_body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            requests.push(request);
+        }
         requests
     });
     (format!("http://{address}"), worker)
@@ -201,8 +257,13 @@ async fn uploads_local_chat_and_persists_mappings_after_remote_readback() {
         .unwrap();
     let requests = server.join().unwrap();
     let stored = app.load_conversation(conversation.id).unwrap().unwrap();
+    let base = SqliteRepository::open(&_database_cleanup.0)
+        .unwrap()
+        .load_sync_base(&instance_id.to_string(), conversation.id)
+        .unwrap();
 
     assert_eq!(processed.state, SyncQueueState::Completed);
+    assert!(base.is_some());
 
     assert_eq!(requests.len(), 2);
     assert!(requests[0].starts_with("POST /api/v1/chats/new "));
@@ -229,14 +290,32 @@ async fn imports_remote_chat_and_persists_instance_scoped_mappings() {
         .import_openwebui_chat(instance_id, "remote-chat-imported")
         .await
         .unwrap();
-    let request = server.join().unwrap();
+    let refreshed = app
+        .import_openwebui_chat(instance_id, "remote-chat-imported")
+        .await
+        .unwrap();
+    let requests = server.join().unwrap();
     let stored = app
         .load_conversation_by_remote_mapping(instance_id, "remote-chat-imported")
         .unwrap()
         .unwrap();
+    let base = SqliteRepository::open(&_database_cleanup.0)
+        .unwrap()
+        .load_sync_base(&instance_id.to_string(), imported.id)
+        .unwrap();
 
-    assert!(request.starts_with("GET /api/v1/chats/remote-chat-imported "));
+    assert_eq!(requests.len(), 2);
+    assert!(requests
+        .iter()
+        .all(|request| request.starts_with("GET /api/v1/chats/remote-chat-imported ")));
+    let (base_json, _) = base.unwrap();
+    let base_value: Value = serde_json::from_str(&base_json).unwrap();
+    assert_eq!(
+        base_value["chat"]["history"]["messages"]["remote-message-1"]["content"],
+        "Remote question refreshed"
+    );
     assert_eq!(stored.id, imported.id);
+    assert_eq!(refreshed.id, imported.id);
     assert_eq!(
         stored.messages[0].remote_mappings[&instance_id.to_string()],
         "remote-message-1"
@@ -288,12 +367,75 @@ async fn transient_sync_failure_is_retried_later_without_losing_local_conversati
 
 #[tokio::test]
 #[ignore = "requires an unlocked session Secret Service"]
-async fn existing_remote_chat_update_fails_closed_without_mutating_remote_or_local_history() {
+async fn remote_append_edit_rename_and_branch_since_common_base_creates_conflict() {
     let (base_url, server) = start_conflict_server();
     let (mut app, _database_cleanup, _credential_cleanup, instance_id) =
         app_with_instance(&base_url);
-    let imported = app
+    let mut imported = app
         .import_openwebui_chat(instance_id, "remote-chat-conflict")
+        .await
+        .unwrap();
+    let local_parent = imported.active_message_id;
+    let local_message_id = app
+        .append_message(
+            &mut imported,
+            local_parent,
+            MessageRole::User,
+            vec![ContentBlock::Text("Unsynced local work".into())],
+            None,
+            None,
+        )
+        .unwrap();
+    let queue_item = app
+        .openwebui_sync_status(instance_id, imported.id)
+        .unwrap()
+        .unwrap();
+
+    let processed = app
+        .process_next_openwebui_sync(instance_id, 30_000)
+        .await
+        .unwrap()
+        .unwrap();
+    let requests = server.join().unwrap();
+    let still_local = app.load_conversation(imported.id).unwrap().unwrap();
+
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].starts_with("GET /api/v1/chats/remote-chat-conflict "));
+    assert!(requests[1].starts_with("GET /api/v1/chats/remote-chat-conflict "));
+    assert_eq!(processed.id, queue_item.id);
+    assert_eq!(processed.state, SyncQueueState::Conflict);
+    assert_eq!(
+        processed.last_error.as_deref(),
+        Some("Remote chat changed or has no saved base; re-import or review before retrying")
+    );
+    assert_eq!(still_local.messages.len(), 2);
+    assert!(still_local
+        .messages
+        .iter()
+        .any(|message| message.id == local_message_id
+            && message.content_blocks == vec![ContentBlock::Text("Unsynced local work".into())]));
+    let recovery_item = app
+        .upload_conflict_as_new_remote(instance_id, imported.id)
+        .unwrap();
+    let recovered_local = app.load_conversation(imported.id).unwrap().unwrap();
+    assert_eq!(recovery_item.state, SyncQueueState::Pending);
+    assert!(recovery_item.generation > processed.generation);
+    assert!(recovered_local.remote_mappings.is_empty());
+    assert!(recovered_local
+        .messages
+        .iter()
+        .all(|message| message.remote_mappings.is_empty()));
+    assert_eq!(recovered_local.messages.len(), 2);
+}
+
+#[tokio::test]
+#[ignore = "requires an unlocked session Secret Service"]
+async fn unchanged_remote_snapshot_allows_best_effort_update_and_refreshes_base() {
+    let (base_url, server) = start_existing_update_server();
+    let (mut app, database_cleanup, _credential_cleanup, instance_id) =
+        app_with_instance(&base_url);
+    let imported = app
+        .import_openwebui_chat(instance_id, "remote-chat-existing")
         .await
         .unwrap();
     let queue_item = app
@@ -306,31 +448,29 @@ async fn existing_remote_chat_update_fails_closed_without_mutating_remote_or_loc
         .unwrap()
         .unwrap();
     let requests = server.join().unwrap();
-    let still_local = app.load_conversation(imported.id).unwrap().unwrap();
-
-    assert_eq!(requests.len(), 1);
-    assert!(requests[0].starts_with("GET /api/v1/chats/remote-chat-conflict "));
-    assert_eq!(processed.id, queue_item.id);
-    assert_eq!(processed.state, SyncQueueState::Conflict);
-    assert_eq!(
-        processed.last_error.as_deref(),
-        Some("Existing chat update blocked: safe conditional writes are unavailable")
-    );
-    assert_eq!(still_local.messages.len(), 1);
-    assert_eq!(
-        still_local.messages[0].content_blocks,
-        imported.messages[0].content_blocks
-    );
-    let recovery_item = app
-        .upload_conflict_as_new_remote(instance_id, imported.id)
+    let stored = app.load_conversation(imported.id).unwrap().unwrap();
+    let base = SqliteRepository::open(&database_cleanup.0)
+        .unwrap()
+        .load_sync_base(&instance_id.to_string(), imported.id)
+        .unwrap()
         .unwrap();
-    let recovered_local = app.load_conversation(imported.id).unwrap().unwrap();
-    assert_eq!(recovery_item.state, SyncQueueState::Pending);
-    assert!(recovery_item.generation > processed.generation);
-    assert!(recovered_local.remote_mappings.is_empty());
-    assert!(recovered_local
-        .messages
-        .iter()
-        .all(|message| message.remote_mappings.is_empty()));
-    assert_eq!(recovered_local.messages.len(), 1);
+
+    assert_eq!(processed.id, queue_item.id);
+    assert_eq!(processed.state, SyncQueueState::Completed);
+    assert_eq!(requests.len(), 4);
+    assert!(requests[0].starts_with("GET /api/v1/chats/remote-chat-existing "));
+    assert!(requests[1].starts_with("GET /api/v1/chats/remote-chat-existing "));
+    assert!(requests[2].starts_with("POST /api/v1/chats/remote-chat-existing "));
+    assert!(requests[3].starts_with("GET /api/v1/chats/remote-chat-existing "));
+    assert_eq!(
+        stored.remote_mappings[&instance_id.to_string()],
+        "remote-chat-existing"
+    );
+    let base_json: Value = serde_json::from_str(&base.0).unwrap();
+    assert_eq!(base_json["id"], "remote-chat-existing");
+    assert_eq!(
+        base_json["chat"]["history"]["currentId"],
+        "remote-message-1"
+    );
+    assert!(stored.active_message_id.is_some());
 }

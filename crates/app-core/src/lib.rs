@@ -67,6 +67,8 @@ pub enum AppCoreError {
     Provider(#[from] ProviderError),
     #[error(transparent)]
     OpenWebUi(#[from] OpenWebUiError),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
     #[error("provider profile {0} was not found")]
     ProviderProfileNotFound(Uuid),
     #[error("provider profile {0} has no default model")]
@@ -90,8 +92,8 @@ pub enum AppCoreError {
     InvalidRegenerationSourceMessage(MessageId),
     #[error("Open WebUI remote read-back did not preserve the uploaded message identities")]
     RemoteMessageIdentityMismatch,
-    #[error("updating an existing Open WebUI chat is disabled until safe conditional writes are supported")]
-    UnsafeExistingChatUpdate,
+    #[error("remote chat changed or has no saved base; re-import or review before retrying")]
+    RemoteChatDiverged,
     #[error("conversation changed while synchronization was in flight")]
     ConcurrentConversationEdit,
     #[error("choose an Open WebUI instance before setting this conversation to Synced")]
@@ -671,6 +673,12 @@ impl AppCore {
             .load_conversation_by_remote_mapping(&instance_id.to_string(), remote_chat_id)?;
         let conversation = from_openwebui_chat(&remote_chat, &instance_id.to_string(), existing)?;
         self.repository.save_conversation(&conversation)?;
+        self.repository.save_sync_base(
+            &instance_id.to_string(),
+            conversation.id,
+            &remote_chat.to_string(),
+            now_ms(),
+        )?;
         Ok(conversation)
     }
 
@@ -782,8 +790,25 @@ impl AppCore {
             &local_to_remote,
         )?;
         let client = self.openwebui_client_for_instance(&instance)?;
+        let existing_remote_chat_id = conversation.remote_mappings.get(&instance_key).cloned();
+        if let Some(remote_chat_id) = &existing_remote_chat_id {
+            let Some((base_json, _)) = self
+                .repository
+                .load_sync_base(&instance_key, conversation_id)?
+            else {
+                return Err(AppCoreError::RemoteChatDiverged);
+            };
+            let base: Value = serde_json::from_str(&base_json)?;
+            let current_remote = client.get_chat(remote_chat_id).await?;
+            if current_remote != base {
+                return Err(AppCoreError::RemoteChatDiverged);
+            }
+        }
         let remote_chat_id = match conversation.remote_mappings.get(&instance_key) {
-            Some(_) => return Err(AppCoreError::UnsafeExistingChatUpdate),
+            Some(remote_chat_id) => {
+                client.update_chat(remote_chat_id, &payload).await?;
+                remote_chat_id.clone()
+            }
             None => {
                 let created = client.create_chat(&payload).await?;
                 created
@@ -869,6 +894,12 @@ impl AppCore {
             return Err(AppCoreError::ConcurrentConversationEdit);
         }
         self.repository.save_conversation(&synchronized)?;
+        self.repository.save_sync_base(
+            &instance_key,
+            conversation.id,
+            &remote_chat.to_string(),
+            now_ms(),
+        )?;
         Ok(synchronized)
     }
 
@@ -1284,7 +1315,7 @@ impl AppCore {
             message.remote_mappings.remove(&instance_key);
         }
         self.repository
-            .save_conversation_and_enqueue_sync(&conversation, &instance_key, now_ms())
+            .save_conversation_and_resolve_sync_conflict(&conversation, &instance_key, now_ms())
             .map_err(AppCoreError::from)
     }
 
@@ -1463,11 +1494,13 @@ fn sync_retry_delay_ms(attempt_count: i64) -> i64 {
 
 fn classify_sync_failure(error: &AppCoreError) -> (SyncFailureKind, String) {
     match error {
-        AppCoreError::RemoteMessageIdentityMismatch
-        | AppCoreError::ConcurrentConversationEdit
-        | AppCoreError::UnsafeExistingChatUpdate => (
+        AppCoreError::RemoteMessageIdentityMismatch | AppCoreError::ConcurrentConversationEdit => (
             SyncFailureKind::Conflict,
-            "Existing chat update blocked: safe conditional writes are unavailable".into(),
+            "Remote conversation conflict".into(),
+        ),
+        AppCoreError::RemoteChatDiverged => (
+            SyncFailureKind::Conflict,
+            "Remote chat changed or has no saved base; re-import or review before retrying".into(),
         ),
         AppCoreError::OpenWebUi(
             OpenWebUiError::RemoteMessageMissing(_)
