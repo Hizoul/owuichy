@@ -18,6 +18,8 @@ The defining principle is:
 
 Hermes Desktop is the development agent/environment used to build this project. Hermes itself is not an architectural dependency.
 
+**Approved initial-release clarification (2026-10-06):** the routing philosophy below describes explicit Direct/Hybrid behavior, not an unconditional setup default. With Open WebUI configured, new chats default to Open WebUI inference, Synced policy and Search when available; without it, Direct and Local Only. Direct remains independently selectable, inference and sync remain orthogonal, and a Search turn does not permanently change an explicitly Direct conversation. The approved decisions and ordered release gates in `ROADMAP.md` also require lossless separate reasoning, recoverable incoming-deletion trash, keyboard-first controls and incremental history browsing. Native folder/pin/tag management is deferred; preserving their existing remote metadata is not.
+
 ---
 
 # 1. Hard Technical Constraints

@@ -84,6 +84,8 @@ pub enum OpenWebUiError {
     CurrentMessageNotLeaf(String),
     #[error("previously mapped Open WebUI message {0} is missing from history")]
     RemoteMessageMissing(String),
+    #[error("Open WebUI readback changed uploaded content, tree or preserved metadata")]
+    ChatReadbackMismatch,
 }
 
 pub enum OpenWebUiAuth {
@@ -762,6 +764,218 @@ pub fn to_openwebui_chat(
     }))
 }
 
+/// Overlay native-owned fields on the verified, instance-scoped remote snapshot.
+/// Outer metadata is server-owned and is deliberately absent from update requests.
+pub fn preserve_openwebui_chat_metadata(
+    payload: &mut Value,
+    base: &Value,
+) -> Result<(), OpenWebUiError> {
+    let base_chat = base.get("chat").ok_or(OpenWebUiError::MissingChatHistory)?;
+    let base_history = base_chat
+        .get("history")
+        .and_then(Value::as_object)
+        .ok_or(OpenWebUiError::MissingChatHistory)?;
+    let base_messages = base_history
+        .get("messages")
+        .and_then(Value::as_object)
+        .ok_or(OpenWebUiError::MissingChatHistory)?;
+    let generated_messages = payload["chat"]["history"]["messages"]
+        .as_object_mut()
+        .ok_or(OpenWebUiError::MissingChatHistory)?;
+    for (id, generated) in generated_messages.iter_mut() {
+        let Some(original) = base_messages.get(id).and_then(Value::as_object) else {
+            continue;
+        };
+        let mut merged = original.clone();
+        let same_model = generated.get("model") == original.get("model");
+        let same_sources = extract_search_sources(generated)
+            == extract_search_sources(&Value::Object(original.clone()));
+        // These server-owned fields are represented canonically in local content or
+        // unscoped importer extensions. Never let that representation overwrite the
+        // opaque value from this exact instance's verified snapshot.
+        let mut wire_update = generated.as_object().unwrap().clone();
+        wire_update.remove("output");
+        if same_sources {
+            wire_update.remove("sources");
+        }
+        if same_model {
+            for key in ["modelName", "modelIdx"] {
+                wire_update.remove(key);
+            }
+        }
+        for (key, value) in wire_update {
+            merged.insert(key.clone(), value.clone());
+        }
+        *generated = Value::Object(merged);
+    }
+    // Keep the legacy projection consistent with the authoritative full history.
+    let flat = payload["chat"]["messages"]
+        .as_array()
+        .ok_or(OpenWebUiError::MissingChatHistory)?
+        .iter()
+        .map(|message| {
+            payload["chat"]["history"]["messages"][message["id"].as_str().unwrap_or_default()]
+                .clone()
+        })
+        .collect::<Vec<_>>();
+    payload["chat"]["messages"] = json!(flat);
+    for (key, value) in base_history {
+        if !matches!(key.as_str(), "messages" | "currentId" | "current_id") {
+            payload["chat"]["history"][key] = value.clone();
+        }
+    }
+    let base_chat = base_chat
+        .as_object()
+        .ok_or(OpenWebUiError::MissingChatHistory)?;
+    for (key, value) in base_chat {
+        if !matches!(key.as_str(), "title" | "messages" | "history" | "models") {
+            payload["chat"][key] = value.clone();
+        }
+    }
+    if let Some(models) = base_chat.get("models").and_then(Value::as_array) {
+        let mut models = models.clone();
+        for model in payload["chat"]["models"].as_array().into_iter().flatten() {
+            if model.as_str().is_some_and(|model| !model.is_empty()) && !models.contains(model) {
+                models.push(model.clone());
+            }
+        }
+        payload["chat"]["models"] = json!(models);
+    }
+    // Never send defaults that could clear folders, pins, tags or future server fields.
+    payload
+        .as_object_mut()
+        .ok_or(OpenWebUiError::MissingChatHistory)?
+        .retain(|key, _| key == "chat");
+    Ok(())
+}
+
+/// Validate write semantics before importing remote state or advancing the base.
+/// Server-added fields and child ordering are allowed; loss or rewrites are not.
+pub fn validate_openwebui_chat_readback(
+    payload: &Value,
+    remote_chat_id: &str,
+    readback: &Value,
+    base: Option<&Value>,
+) -> Result<(), OpenWebUiError> {
+    let mismatch = || OpenWebUiError::ChatReadbackMismatch;
+    if readback.get("id").and_then(Value::as_str) != Some(remote_chat_id) {
+        return Err(mismatch());
+    }
+    let expected = payload
+        .get("chat")
+        .and_then(Value::as_object)
+        .ok_or_else(mismatch)?;
+    let actual = readback
+        .get("chat")
+        .and_then(Value::as_object)
+        .ok_or_else(mismatch)?;
+    let expected_title = expected
+        .get("title")
+        .and_then(Value::as_str)
+        .ok_or_else(mismatch)?;
+    let actual_title = actual
+        .get("title")
+        .and_then(Value::as_str)
+        .ok_or_else(mismatch)?;
+    let root_title = readback.get("title").and_then(Value::as_str);
+    if expected_title == "New conversation" {
+        if actual_title != expected_title && root_title != Some(actual_title) {
+            return Err(mismatch());
+        }
+    } else if actual_title != expected_title
+        || root_title.is_some_and(|title| title != expected_title)
+    {
+        return Err(mismatch());
+    }
+    for (key, value) in expected {
+        // history is authoritative; the legacy messages projection is not a second tree.
+        if !matches!(key.as_str(), "title" | "history" | "messages")
+            && actual.get(key) != Some(value)
+        {
+            return Err(mismatch());
+        }
+    }
+    let expected_history = expected
+        .get("history")
+        .and_then(Value::as_object)
+        .ok_or_else(mismatch)?;
+    let actual_history = actual
+        .get("history")
+        .and_then(Value::as_object)
+        .ok_or_else(mismatch)?;
+    if let Some(current) = readback
+        .get("current_message_id")
+        .filter(|value| !value.is_null())
+    {
+        if Some(current) != expected_history.get("currentId") {
+            return Err(mismatch());
+        }
+    }
+    for (key, value) in expected_history {
+        if key != "messages" && actual_history.get(key) != Some(value) {
+            return Err(mismatch());
+        }
+    }
+    let expected_messages = expected_history
+        .get("messages")
+        .and_then(Value::as_object)
+        .ok_or_else(mismatch)?;
+    let actual_messages = actual_history
+        .get("messages")
+        .and_then(Value::as_object)
+        .ok_or_else(mismatch)?;
+    if expected_messages.len() != actual_messages.len() {
+        return Err(mismatch());
+    }
+    for (id, message) in expected_messages {
+        let actual_message = actual_messages
+            .get(id)
+            .and_then(Value::as_object)
+            .ok_or_else(mismatch)?;
+        for (key, value) in message.as_object().ok_or_else(mismatch)? {
+            let actual_value = actual_message.get(key).ok_or_else(mismatch)?;
+            if key == "childrenIds" {
+                let expected_children = value.as_array().ok_or_else(mismatch)?;
+                let actual_children = actual_value.as_array().ok_or_else(mismatch)?;
+                let expected_ids = expected_children
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<HashSet<_>>();
+                let actual_ids = actual_children
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<HashSet<_>>();
+                if expected_ids != actual_ids
+                    || expected_ids.len() != expected_children.len()
+                    || actual_ids.len() != actual_children.len()
+                {
+                    return Err(mismatch());
+                }
+            } else if value != actual_value {
+                return Err(mismatch());
+            }
+        }
+    }
+    if let Some(base) = base.and_then(Value::as_object) {
+        for (key, value) in base {
+            // These are lifecycle/observation fields, not opaque metadata.
+            if !matches!(
+                key.as_str(),
+                "chat"
+                    | "title"
+                    | "updated_at"
+                    | "last_read_at"
+                    | "current_message_id"
+                    | "context_usage"
+            ) && readback.get(key) != Some(value)
+            {
+                return Err(mismatch());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn task_completion_stream(
     client: Client,
     base_url: Url,
@@ -1207,6 +1421,9 @@ pub fn from_openwebui_chat(
             .map(|message| message.metadata.clone())
             .unwrap_or_default();
         let mut wire_extensions = Map::new();
+        if let Some(done) = wire.get("done").and_then(Value::as_bool) {
+            metadata.insert("openwebui.incomplete".to_owned(), (!done).to_string());
+        }
         if let Some(fields) = wire.as_object() {
             for key in ["sources", "output"] {
                 if let Some(value) = fields.get(key) {
@@ -1259,13 +1476,27 @@ pub fn from_openwebui_chat(
                 .into_iter()
                 .map(ContentBlock::Source),
         );
+        let existing_model = conversation
+            .messages
+            .iter()
+            .find(|message| message.id == local_id)
+            .and_then(|message| {
+                (role == MessageRole::User || wire.get("model").and_then(Value::as_str).is_none())
+                    .then(|| message.model.clone())
+                    .flatten()
+            });
         imported_messages.push(conversation_model::Message {
             id: local_id,
             parent_id,
             role,
             timestamp_ms,
-            provider: None,
-            model: wire.get("model").and_then(Value::as_str).map(str::to_owned),
+            provider: conversation
+                .messages
+                .iter()
+                .find(|message| message.id == local_id)
+                .and_then(|message| message.provider.clone()),
+            model: existing_model
+                .or_else(|| wire.get("model").and_then(Value::as_str).map(str::to_owned)),
             content_blocks,
             metadata,
             remote_mappings: remote_mappings.into_iter().collect(),

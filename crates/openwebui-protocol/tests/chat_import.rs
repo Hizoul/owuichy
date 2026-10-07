@@ -229,6 +229,82 @@ fn imports_generated_root_title_when_chat_payload_keeps_new_conversation_placeho
 }
 
 #[test]
+fn readback_preserves_local_provider_and_route_provenance_on_inactive_branches() {
+    let mut imported = from_openwebui_chat(&remote_chat(), "instance-1", None).unwrap();
+    let inactive = imported
+        .messages
+        .iter_mut()
+        .find(|message| message.remote_mappings["instance-1"] == "remote-assistant-a")
+        .unwrap();
+    inactive.provider = Some("direct-provider-profile".into());
+    inactive
+        .metadata
+        .insert("inference.route".into(), "direct".into());
+    let id = inactive.id;
+    let reimported = from_openwebui_chat(&remote_chat(), "instance-1", Some(imported)).unwrap();
+    let inactive = reimported
+        .messages
+        .iter()
+        .find(|message| message.id == id)
+        .unwrap();
+
+    assert_eq!(
+        inactive.provider.as_deref(),
+        Some("direct-provider-profile")
+    );
+    assert_eq!(inactive.metadata["inference.route"], "direct");
+    assert_eq!(inactive.model.as_deref(), Some("model-a"));
+}
+
+#[test]
+fn readback_preserves_local_user_model_when_wire_omits_it() {
+    let mut imported = from_openwebui_chat(&remote_chat(), "instance-1", None).unwrap();
+    let user = imported
+        .messages
+        .iter_mut()
+        .find(|message| message.role == MessageRole::User)
+        .unwrap();
+    user.model = Some("direct-turn-model".into());
+    let id = user.id;
+    let reimported = from_openwebui_chat(&remote_chat(), "instance-1", Some(imported)).unwrap();
+    assert_eq!(
+        reimported
+            .messages
+            .iter()
+            .find(|message| message.id == id)
+            .unwrap()
+            .model
+            .as_deref(),
+        Some("direct-turn-model")
+    );
+}
+
+#[test]
+fn readback_keeps_user_model_when_server_adds_a_different_model() {
+    let mut remote = remote_chat();
+    let mut imported = from_openwebui_chat(&remote, "instance-1", None).unwrap();
+    let user = imported
+        .messages
+        .iter_mut()
+        .find(|message| message.role == MessageRole::User)
+        .unwrap();
+    user.model = Some("direct-turn-model".into());
+    let id = user.id;
+    remote["chat"]["history"]["messages"]["remote-user"]["model"] = json!("server-added-model");
+    let reimported = from_openwebui_chat(&remote, "instance-1", Some(imported)).unwrap();
+    assert_eq!(
+        reimported
+            .messages
+            .iter()
+            .find(|message| message.id == id)
+            .unwrap()
+            .model
+            .as_deref(),
+        Some("direct-turn-model")
+    );
+}
+
+#[test]
 fn import_rejects_missing_parent_instead_of_flattening_the_tree() {
     let mut remote = remote_chat();
     remote["chat"]["history"]["messages"]["remote-assistant-a"]["parentId"] =
@@ -251,5 +327,22 @@ fn reimport_reports_remote_message_deletion_without_dropping_local_data() {
 
     assert!(
         matches!(error, OpenWebUiError::RemoteMessageMissing(id) if id == "remote-assistant-a")
+    );
+}
+
+#[test]
+fn exporting_an_imported_incomplete_assistant_does_not_mark_it_done() {
+    let mut remote = remote_chat();
+    remote["chat"]["history"]["messages"]["remote-assistant-a"]["done"] = json!(false);
+    let imported = from_openwebui_chat(&remote, "instance-1", None).unwrap();
+    let mappings = imported
+        .messages
+        .iter()
+        .map(|message| (message.id, message.remote_mappings["instance-1"].clone()))
+        .collect();
+    let exported = to_openwebui_chat(&imported, "model", &mappings).unwrap();
+    assert_eq!(
+        exported["chat"]["history"]["messages"]["remote-assistant-a"]["done"],
+        false
     );
 }

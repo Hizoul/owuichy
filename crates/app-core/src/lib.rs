@@ -3,9 +3,9 @@ use conversation_model::{
     ModelError, SyncPolicy, TextAttachment,
 };
 use omarchy_owui_openwebui_protocol::{
-    from_openwebui_chat, openwebui_chat_title, to_openwebui_chat, OpenWebUiAuth,
-    OpenWebUiCapabilities, OpenWebUiClient, OpenWebUiCompletionRequest, OpenWebUiCompletionStream,
-    OpenWebUiError,
+    from_openwebui_chat, openwebui_chat_title, preserve_openwebui_chat_metadata, to_openwebui_chat,
+    validate_openwebui_chat_readback, OpenWebUiAuth, OpenWebUiCapabilities, OpenWebUiClient,
+    OpenWebUiCompletionRequest, OpenWebUiCompletionStream, OpenWebUiError,
 };
 use omarchy_owui_provider_openai::{
     ChatStream, ModelInfo, OpenAICompatibleProvider, ProviderError,
@@ -779,7 +779,7 @@ impl AppCore {
                 )
             })
             .collect::<std::collections::HashMap<_, _>>();
-        let payload = to_openwebui_chat(
+        let mut payload = to_openwebui_chat(
             &conversation,
             conversation
                 .messages
@@ -791,6 +791,7 @@ impl AppCore {
         )?;
         let client = self.openwebui_client_for_instance(&instance)?;
         let existing_remote_chat_id = conversation.remote_mappings.get(&instance_key).cloned();
+        let mut preserved_base = None;
         if let Some(remote_chat_id) = &existing_remote_chat_id {
             let Some((base_json, _)) = self
                 .repository
@@ -803,6 +804,8 @@ impl AppCore {
             if current_remote != base {
                 return Err(AppCoreError::RemoteChatDiverged);
             }
+            preserve_openwebui_chat_metadata(&mut payload, &base)?;
+            preserved_base = Some(base);
         }
         let remote_chat_id = match conversation.remote_mappings.get(&instance_key) {
             Some(remote_chat_id) => {
@@ -858,6 +861,12 @@ impl AppCore {
         {
             return Err(AppCoreError::ConcurrentConversationEdit);
         }
+        validate_openwebui_chat_readback(
+            &payload,
+            &remote_chat_id,
+            &remote_chat,
+            preserved_base.as_ref(),
+        )?;
         let synchronized =
             from_openwebui_chat(&remote_chat, &instance_key, Some(conversation.clone()))?;
         let original_ids = conversation
@@ -1503,7 +1512,8 @@ fn classify_sync_failure(error: &AppCoreError) -> (SyncFailureKind, String) {
             "Remote chat changed or has no saved base; re-import or review before retrying".into(),
         ),
         AppCoreError::OpenWebUi(
-            OpenWebUiError::RemoteMessageMissing(_)
+            OpenWebUiError::ChatReadbackMismatch
+            | OpenWebUiError::RemoteMessageMissing(_)
             | OpenWebUiError::UnknownRemoteParent { .. }
             | OpenWebUiError::CyclicRemoteTree
             | OpenWebUiError::CurrentMessageNotLeaf(_),

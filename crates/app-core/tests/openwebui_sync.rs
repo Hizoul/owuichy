@@ -209,6 +209,82 @@ fn read_request(stream: &mut TcpStream) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+fn metadata_chat() -> Value {
+    json!({
+        "id": "metadata-chat",
+        "meta": {"tags": ["keep-tag"], "custom": {"opaque": true}},
+        "pinned": true,
+        "folder_id": "keep-folder",
+        "archived": true,
+        "share_id": "keep-share",
+        "chat": {
+            "title": "Metadata fixture",
+            "models": ["remote-model", "another-model"],
+            "params": {"temperature": 0.4},
+            "files": [{"id": "remote-file", "name": "reference.txt"}],
+            "vendor_chat": {"retain": [1, 2]},
+            "history": {
+                "currentId": "answer",
+                "vendor_history": {"keep": true},
+                "messages": {
+                    "question": {
+                        "id": "question", "parentId": null,
+                        "childrenIds": ["answer", "alternative"], "role": "user",
+                        "content": "Preserve the whole tree", "timestamp": 1700000000,
+                        "files": [{"id": "message-file"}]
+                    },
+                    "answer": {
+                        "id": "answer", "parentId": "question", "childrenIds": [],
+                        "role": "assistant", "content": "Active answer", "timestamp": 1700000001,
+                        "model": "remote-model", "modelName": "Remote display name", "modelIdx": 1,
+                        "done": true, "annotation": {"rating": 1}, "usage": {"tokens": 12},
+                        "sources": [{"title": "Reference", "url": "https://example.test/ref", "snippet": "Evidence", "extra": {"keep": true}}]
+                    },
+                    "alternative": {
+                        "id": "alternative", "parentId": "question", "childrenIds": [],
+                        "role": "assistant", "content": "Inactive answer", "timestamp": 1700000002,
+                        "model": "another-model", "done": true, "vendor_message": {"keep": true}
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn start_metadata_server(tamper: Option<fn(&mut Value)>) -> (String, JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let worker = thread::spawn(move || {
+        let base = metadata_chat();
+        let mut readback = base.clone();
+        let mut requests = Vec::new();
+        for index in 0..4 {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let request = read_request(&mut stream);
+            if index == 2 {
+                let payload: Value =
+                    serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+                readback["chat"] = payload["chat"].clone();
+                if let Some(tamper) = tamper {
+                    tamper(&mut readback);
+                }
+            }
+            let body = match index {
+                0 | 1 => base.to_string(),
+                2 => String::new(),
+                _ => readback.to_string(),
+            };
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+            requests.push(request);
+        }
+        requests
+    });
+    (format!("http://{address}"), worker)
+}
+
 fn app_with_instance(base_url: &str) -> (AppCore, TemporaryDatabase, CredentialCleanup, Uuid) {
     let path =
         std::env::temp_dir().join(format!("omarchy-openwebui-sync-{}.sqlite3", Uuid::new_v4()));
@@ -473,4 +549,90 @@ async fn unchanged_remote_snapshot_allows_best_effort_update_and_refreshes_base(
         "remote-message-1"
     );
     assert!(stored.active_message_id.is_some());
+}
+
+#[tokio::test]
+#[ignore = "requires an unlocked session Secret Service"]
+async fn mapped_update_preserves_remote_metadata_on_every_branch_after_reopen() {
+    let (base_url, server) = start_metadata_server(None);
+    let (mut app, database_cleanup, _credential_cleanup, instance_id) =
+        app_with_instance(&base_url);
+    let imported = app
+        .import_openwebui_chat(instance_id, "metadata-chat")
+        .await
+        .unwrap();
+    drop(app);
+    let mut app = AppCore::open(&database_cleanup.0).unwrap();
+    app.rename_conversation(imported.id, "Local rename")
+        .unwrap();
+    let processed = app
+        .process_next_openwebui_sync(instance_id, 30_000)
+        .await
+        .unwrap()
+        .unwrap();
+    let requests = server.join().unwrap();
+    let payload: Value =
+        serde_json::from_str(requests[2].split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    let base = metadata_chat();
+
+    assert_eq!(processed.state, SyncQueueState::Completed);
+    assert_eq!(payload["chat"]["params"], base["chat"]["params"]);
+    assert_eq!(payload["chat"]["files"], base["chat"]["files"]);
+    assert_eq!(payload["chat"]["vendor_chat"], base["chat"]["vendor_chat"]);
+    assert_eq!(payload["chat"]["models"], base["chat"]["models"]);
+    assert_eq!(payload["chat"]["history"], base["chat"]["history"]);
+    assert_eq!(payload["chat"]["title"], "Local rename");
+    for key in ["meta", "pinned", "folder_id", "archived", "share_id", "id"] {
+        assert!(
+            payload.get(key).is_none(),
+            "do not replay server-owned outer field {key}"
+        );
+    }
+    let repository = SqliteRepository::open(&database_cleanup.0).unwrap();
+    let (saved, _) = repository
+        .load_sync_base(&instance_id.to_string(), imported.id)
+        .unwrap()
+        .unwrap();
+    let saved: Value = serde_json::from_str(&saved).unwrap();
+    for key in ["meta", "pinned", "folder_id", "archived", "share_id"] {
+        assert_eq!(saved[key], base[key]);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires an unlocked session Secret Service"]
+async fn same_ids_with_changed_readback_content_conflicts_without_advancing_base() {
+    let (base_url, server) = start_metadata_server(Some(|remote| {
+        remote["chat"]["history"]["messages"]["alternative"]["content"] =
+            json!("Unexpected rewrite");
+    }));
+    let (mut app, database_cleanup, _credential_cleanup, instance_id) =
+        app_with_instance(&base_url);
+    let imported = app
+        .import_openwebui_chat(instance_id, "metadata-chat")
+        .await
+        .unwrap();
+    app.rename_conversation(imported.id, "Keep local rename")
+        .unwrap();
+    let processed = app
+        .process_next_openwebui_sync(instance_id, 30_000)
+        .await
+        .unwrap()
+        .unwrap();
+    let requests = server.join().unwrap();
+
+    assert_eq!(requests.len(), 4);
+    assert_eq!(processed.state, SyncQueueState::Conflict);
+    let stored = app.load_conversation(imported.id).unwrap().unwrap();
+    assert_eq!(stored.title, "Keep local rename");
+    assert_eq!(stored.messages, imported.messages);
+    let (base, _) = SqliteRepository::open(&database_cleanup.0)
+        .unwrap()
+        .load_sync_base(&instance_id.to_string(), imported.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&base).unwrap(),
+        metadata_chat()
+    );
 }
