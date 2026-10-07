@@ -343,13 +343,17 @@ async fn live_upload_reads_back_exact_chat_then_deletes_only_its_probe() {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     let generated_title = generated_title.expect("Open WebUI should generate a chat title");
-    assert_eq!(
-        app.refresh_openwebui_conversation_title(instance.id, local_id)
-            .await
-            .unwrap()
-            .as_deref(),
-        Some(generated_title.as_str())
-    );
+    let title_before_refresh = app.load_conversation(local_id).unwrap().unwrap().title;
+    let refreshed_title = app
+        .refresh_openwebui_conversation_title(instance.id, local_id)
+        .await
+        .unwrap();
+    if title_before_refresh == "New conversation" {
+        assert_eq!(refreshed_title.as_deref(), Some(generated_title.as_str()));
+    } else {
+        assert_eq!(title_before_refresh, generated_title);
+        assert_eq!(refreshed_title, None);
+    }
     assert_eq!(
         app.load_conversation(local_id).unwrap().unwrap().title,
         generated_title
