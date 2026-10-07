@@ -218,6 +218,27 @@ fn mapped_overlay_rejects_duplicate_segments_with_ambiguous_opaque_identity() {
 }
 
 #[test]
+fn mapped_overlay_rejects_ambiguous_signatures_across_different_part_segmentations() {
+    let (mut payload, mut base) = fixture();
+    base["chat"]["history"]["messages"]["active"]["content"] = json!("abc\nabc");
+    base["chat"]["history"]["messages"]["active"]["output"] = json!([
+        {"type":"message", "id":"old-message-0", "vendor_segment":"first",
+         "content":[{"type":"output_text", "text":"ab"}, {"type":"output_text", "text":"c"}]},
+        {"type":"message", "id":"old-message-1", "vendor_segment":"second",
+         "content":[{"type":"output_text", "text":"a"}, {"type":"output_text", "text":"bc"}]}
+    ]);
+    payload["chat"]["history"]["messages"]["active"]["content"] = json!("abc\nabc");
+    payload["chat"]["history"]["messages"]["active"]["output"] = json!([
+        {"type":"message", "id":"new-message-0",
+         "content":[{"type":"output_text", "text":"a"}, {"type":"output_text", "text":"bc"}]},
+        {"type":"message", "id":"new-message-1",
+         "content":[{"type":"output_text", "text":"ab"}, {"type":"output_text", "text":"c"}]}
+    ]);
+
+    assert!(preserve_openwebui_chat_metadata(&mut payload, &base).is_err());
+}
+
+#[test]
 fn mapped_overlay_rejects_same_count_changed_segments_with_opaque_metadata() {
     let (mut payload, mut base) = fixture();
     base["chat"]["history"]["messages"]["active"]["output"] = json!([
