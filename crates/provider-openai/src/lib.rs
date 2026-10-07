@@ -361,4 +361,74 @@ mod tests {
             "Summarize\n\n[Attachment: notes.md]\n# details"
         );
     }
+
+    #[test]
+    fn direct_prompt_uses_active_branch_with_reasoning_bearing_answer() {
+        let mut conversation = Conversation::new("Reasoning continuation");
+        let question = conversation
+            .append_message(
+                None,
+                MessageRole::User,
+                vec![ContentBlock::Text("What is 17 × 23?".into())],
+                None,
+                None,
+            )
+            .unwrap();
+        let reasoning_answer = conversation
+            .append_message(
+                Some(question),
+                MessageRole::Assistant,
+                vec![
+                    ContentBlock::Reasoning("Private intermediate reasoning".into()),
+                    ContentBlock::Text("391".into()),
+                ],
+                Some("openwebui".into()),
+                Some("nemotron-3-nano:30b".into()),
+            )
+            .unwrap();
+        let followup = conversation
+            .append_message(
+                Some(reasoning_answer),
+                MessageRole::User,
+                vec![ContentBlock::Text("Add one to that result.".into())],
+                None,
+                None,
+            )
+            .unwrap();
+        let active_answer = conversation
+            .append_message(
+                Some(followup),
+                MessageRole::Assistant,
+                vec![ContentBlock::Text("392".into())],
+                Some("openai-compatible".into()),
+                Some("nemotron-3-nano:30b-cloud".into()),
+            )
+            .unwrap();
+        conversation
+            .append_message(
+                Some(reasoning_answer),
+                MessageRole::User,
+                vec![ContentBlock::Text("Use another branch.".into())],
+                None,
+                None,
+            )
+            .unwrap();
+        conversation.active_message_id = Some(active_answer);
+
+        let messages = active_branch(&conversation).unwrap();
+
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[0].role, "user");
+        assert_eq!(messages[0].content, "What is 17 × 23?");
+        assert_eq!(messages[1].role, "assistant");
+        assert_eq!(messages[1].content, "391");
+        assert_eq!(messages[2].content, "Add one to that result.");
+        assert_eq!(messages[3].content, "392");
+        assert!(messages
+            .iter()
+            .all(|message| !message.content.contains("Private intermediate reasoning")));
+        assert!(messages
+            .iter()
+            .all(|message| !message.content.contains("Use another branch.")));
+    }
 }
