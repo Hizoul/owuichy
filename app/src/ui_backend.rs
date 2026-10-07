@@ -2370,6 +2370,11 @@ impl qobject::AppBackend {
                             format_generation_failure_status(
                                 &error,
                                 failure_state_saved == Some(true),
+                                Some(if use_openwebui {
+                                    GenerationRoute::OpenWebUi
+                                } else {
+                                    GenerationRoute::Direct
+                                }),
                             ),
                         ));
                         if !regenerate_enabled {
@@ -2881,14 +2886,53 @@ fn format_turn_error(error: &str) -> String {
     format!("Error: {guidance}.")
 }
 
-fn format_generation_failure_status(error: &str, state_persisted: bool) -> String {
-    let mut status = format_turn_error(error);
+fn format_generation_failure_status(
+    error: &str,
+    state_persisted: bool,
+    route: Option<GenerationRoute>,
+) -> String {
+    let mut status = match route {
+        Some(GenerationRoute::Direct) => format_turn_error(error),
+        Some(GenerationRoute::OpenWebUi) => format_openwebui_turn_error(error),
+        None => "Error: The generation route is unknown. A remote task may still be running. Check Open WebUI history before retrying.".to_owned(),
+    };
     if !state_persisted {
         status.push_str(
             " The generation state could not be confirmed on disk. Close and reopen the app to reconcile it; no prompt was replayed.",
         );
     }
     status
+}
+
+fn format_openwebui_turn_error(error: &str) -> String {
+    let error = error.to_ascii_lowercase();
+    let guidance = if error.contains("http 401")
+        || error.contains("http 403")
+        || error.contains("credential")
+    {
+        "the selected service rejected authentication. Check the saved credentials"
+    } else if error.contains("http 404") {
+        "the selected model or endpoint was not found. Check the model and URL"
+    } else if error.contains("http 429") || error.contains("rate limit") {
+        "the service rate-limited this request. Wait briefly"
+    } else if error.contains("http 409") || error.contains("http 412") || error.contains("conflict")
+    {
+        "a remote conflict occurred. Resolve the conflict before retrying"
+    } else if error.contains("active task") || error.contains("taskstillactive") {
+        "the remote task may still be running. Check its status"
+    } else if error.contains("connection")
+        || error.contains("timeout")
+        || error.contains("timed out")
+        || error.contains("unreachable")
+        || error.contains("error sending request")
+    {
+        "the service is unreachable. Check your connection"
+    } else {
+        "the request failed. Check the selected model and local history"
+    };
+    format!(
+        "Error: {guidance}. Open WebUI task status may be unknown. Check Open WebUI history before retrying."
+    )
 }
 
 fn generation_state_is_terminal(state: Option<GenerationState>) -> bool {
@@ -3855,10 +3899,36 @@ red = "#ff4455"
 
     #[test]
     fn warns_when_generation_failure_state_was_not_persisted() {
-        let status = super::format_generation_failure_status("HTTP 500", false);
+        let status = super::format_generation_failure_status(
+            "HTTP 500",
+            false,
+            Some(GenerationRoute::Direct),
+        );
         assert!(status.contains("request failed"));
+        assert!(status.contains("Edit & Resubmit"));
         assert!(status.contains("Close and reopen the app"));
         assert!(status.contains("no prompt was replayed"));
+    }
+
+    #[test]
+    fn openwebui_failure_status_checks_remote_history_before_retrying() {
+        let status = super::format_generation_failure_status(
+            "error sending request: connection timed out",
+            true,
+            Some(GenerationRoute::OpenWebUi),
+        );
+
+        assert!(status.contains("Check Open WebUI history before retrying"));
+        assert!(!status.contains("Edit & Resubmit"));
+    }
+
+    #[test]
+    fn unknown_route_failure_status_checks_remote_history_before_retrying() {
+        let status = super::format_generation_failure_status("HTTP 500", true, None);
+
+        assert!(status.contains("route is unknown"));
+        assert!(status.contains("Check Open WebUI history before retrying"));
+        assert!(!status.contains("Edit & Resubmit"));
     }
 
     #[test]
