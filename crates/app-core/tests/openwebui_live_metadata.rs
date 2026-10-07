@@ -242,9 +242,10 @@ async fn live_mapped_update_preserves_pin_folder_tags_and_branch_metadata() {
             &mut local,
             Some(next_user),
             MessageRole::Assistant,
-            vec![ContentBlock::Text(
-                "Synthetic direct-route fixture answer".into(),
-            )],
+            vec![
+                ContentBlock::Reasoning("Synthetic private reasoning fixture".into()),
+                ContentBlock::Text("Synthetic direct-route fixture answer".into()),
+            ],
             Some("synthetic-direct-profile".into()),
             Some(model.into()),
         )
@@ -293,6 +294,15 @@ async fn live_mapped_update_preserves_pin_folder_tags_and_branch_metadata() {
         after["chat"]["history"]["currentId"],
         next_answer.to_string()
     );
+    assert_eq!(
+        after["chat"]["history"]["messages"][next_answer.to_string()]["output"][0]["type"],
+        "reasoning"
+    );
+    assert_eq!(
+        after["chat"]["history"]["messages"][next_answer.to_string()]["output"][0]["content"][0]
+            ["text"],
+        "Synthetic private reasoning fixture"
+    );
     let tags = probe
         .json(Method::GET, &format!("/api/v1/chats/{chat_id}/tags"), None)
         .await;
@@ -314,6 +324,15 @@ async fn live_mapped_update_preserves_pin_folder_tags_and_branch_metadata() {
         );
         assert_eq!(message.model.as_deref(), Some(model));
     }
+    assert!(stored
+        .messages
+        .iter()
+        .find(|message| message.id == next_answer)
+        .unwrap()
+        .content_blocks
+        .contains(&ContentBlock::Reasoning(
+            "Synthetic private reasoning fixture".into()
+        )));
     assert_eq!(
         stored
             .messages

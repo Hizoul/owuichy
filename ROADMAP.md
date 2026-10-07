@@ -74,17 +74,18 @@ Work in the order below. Each section contains multiple bounded, runnable slices
 - The separate full `openwebui_live_sync` test passed again with the strengthened validator, exercising generated titles, Search/ordinary continuation, rename, cancellation and probe cleanup. After review fixes, workspace tests, rustfmt, Clippy (`-D warnings`), release build, native offscreen smoke, explicit ignored sync/search/race suites and both disposable live probes passed. The second independent review found no blocking issues. Qt/GCC header and Gold linker warnings remain environmental.
 - This slice does not establish lossless reasoning, automatic remote discovery/deletion, kill/restart recovery, cross-version compatibility or official-client/Omarchy visual acceptance. Next: section 2's versioned lossless-reasoning research/fixtures.
 
-### 2. Complete lossless content round-trips — Not started
+### 2. Complete lossless content round-trips — In progress
 
 **Deliverables**
-- Research and fixture the supported Open WebUI reasoning representation; implement export/import without losing separate reasoning and final-answer blocks.
+- **Protocol discovery (2026-10-07):** the supported v0.11.4 backend middleware stores model reasoning in `message.output` entries with `type: reasoning`; reasoning text is in `content` entries with `type: output_text`. It also emits a separate `type: message` output item. This is distinct from the chat message's top-level final `content`; the backend reprocesses output items when preparing prior messages for model context. The exact versioned source is `backend/open_webui/utils/middleware.py` at tag `v0.11.4`.
+- Implement export/import without losing separate reasoning and final-answer blocks. **Partial local implementation:** import recognizes structured v0.11.4 reasoning output; export emits separate reasoning/message output items; mapped-update overlays preserve target-instance tool output while replacing canonical reasoning/message items; active-branch Open WebUI completion context carries the same structured output representation.
 - Preserve local provider/route provenance through remote readback, as well as sources, text attachments and full branching.
 - Update protocol documentation and the compatibility matrix with the exact tested server version and unsupported shapes.
 
 **Acceptance**
-- Reasoning on active and inactive branches no longer produces an unsupported-content queue Error.
-- Protocol fixtures and an app-core mixed-route test preserve text, reasoning, sources, stable local/remote identities, parent links and active ancestry.
-- A disposable live reasoning-bearing Hybrid conversation survives upload, readback, remote continuation and another Direct turn; native and official-client rendering are verified separately.
+- Reasoning on active and inactive branches no longer produces an unsupported-content queue Error. Protocol importer/exporter, readback-overlay, and active-branch-context tests pass; a disposable v0.11.4 mapped update/readback with synthetic reasoning passed. Real generated reasoning through Open WebUI and a subsequent Direct turn are not yet verified.
+- Protocol fixtures cover reasoning on active and inactive branches, output-item metadata preservation, and incomplete `in_progress` status; the Open WebUI request-context test covers separate reasoning serialization. Disposable synthetic mapped readback passes, but real generated reasoning, remote continuation and a subsequent Direct turn remain unverified.
+- A disposable live reasoning-bearing Hybrid conversation survives upload, readback, remote continuation and another Direct turn; native and official-client rendering are verified separately. **Still open.**
 
 ### 3. Recover interrupted generation and ambiguous remote operations — Not started
 

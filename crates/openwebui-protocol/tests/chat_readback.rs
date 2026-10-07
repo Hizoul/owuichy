@@ -94,6 +94,108 @@ fn mapped_overlay_uses_target_instance_opaque_fields_not_another_instances_impor
 }
 
 #[test]
+fn rejects_structured_message_output_that_disagrees_with_top_level_content() {
+    let (mut payload, mut remote) = fixture();
+    remote["chat"]["history"]["messages"]["active"]["output"] = json!([
+        {"type":"message", "content":[{"type":"output_text", "text":"Different answer"}]}
+    ]);
+    preserve_openwebui_chat_metadata(&mut payload, &remote).unwrap();
+
+    assert!(matches!(
+        validate_openwebui_chat_readback(&payload, "chat", &remote, Some(&remote)),
+        Err(OpenWebUiError::ChatReadbackMismatch)
+    ));
+}
+
+#[test]
+fn mapped_overlay_merges_every_output_text_part_by_position() {
+    let (mut payload, mut base) = fixture();
+    base["chat"]["history"]["messages"]["active"]["output"] = json!([
+        {"type":"reasoning", "id":"reasoning-old", "status":"completed", "content":[
+            {"type":"output_text", "text":"Old first", "vendor":"first"},
+            {"type":"output_text", "text":"Old second", "vendor":"second"}
+        ]}
+    ]);
+    payload["chat"]["history"]["messages"]["active"]["output"] = json!([
+        {"type":"reasoning", "id":"reasoning-new", "status":"completed", "content":[
+            {"type":"output_text", "text":"New first"},
+            {"type":"output_text", "text":"New second"}
+        ]}
+    ]);
+
+    preserve_openwebui_chat_metadata(&mut payload, &base).unwrap();
+    let content = payload["chat"]["history"]["messages"]["active"]["output"][0]["content"]
+        .as_array()
+        .unwrap();
+    assert_eq!(content[0]["text"], "New first");
+    assert_eq!(content[0]["vendor"], "first");
+    assert_eq!(content[1]["text"], "New second");
+    assert_eq!(content[1]["vendor"], "second");
+}
+
+#[test]
+fn mapped_overlay_keeps_interleaved_output_order_and_target_tools() {
+    let (mut payload, mut base) = fixture();
+    base["chat"]["history"]["messages"]["active"]["output"] = json!([
+        {"type":"function_call", "call_id":"tool-before"},
+        {"type":"message", "id":"old-message", "content":[{"type":"output_text", "text":"Old"}]},
+        {"type":"function_call_output", "call_id":"tool-after", "output":"kept"},
+        {"type":"reasoning", "id":"old-reasoning", "content":[{"type":"output_text", "text":"Old thought"}]}
+    ]);
+    payload["chat"]["history"]["messages"]["active"]["output"] = json!([
+        {"type":"message", "id":"new-message-0", "content":[{"type":"output_text", "text":"Before"}]},
+        {"type":"reasoning", "id":"new-reasoning", "content":[{"type":"output_text", "text":"Thought"}]},
+        {"type":"message", "id":"new-message-1", "content":[{"type":"output_text", "text":"After"}]}
+    ]);
+
+    preserve_openwebui_chat_metadata(&mut payload, &base).unwrap();
+    let output = payload["chat"]["history"]["messages"]["active"]["output"]
+        .as_array()
+        .unwrap();
+    assert_eq!(output[0]["call_id"], "tool-before");
+    assert_eq!(output[1]["content"][0]["text"], "Before");
+    assert_eq!(output[2]["content"][0]["text"], "Thought");
+    assert_eq!(output[3]["content"][0]["text"], "After");
+    assert_eq!(output[4]["call_id"], "tool-after");
+}
+
+#[test]
+fn mapped_overlay_replaces_reasoning_but_retains_target_instance_tool_output() {
+    let (mut payload, mut base) = fixture();
+    base["chat"]["history"]["messages"]["active"]["output"] = json!([
+        {"type":"function_call", "name":"search_web", "call_id":"tool-a", "status":"completed"},
+        {"type":"reasoning", "id":"old-reasoning", "status":"completed",
+         "reasoning_details":[{"type":"vendor_reasoning", "value":"retain"}],
+         "content":[{"type":"output_text", "text":"Old thought", "vendor_annotation":"retain"}]}
+    ]);
+    payload["chat"]["history"]["messages"]["active"]["output"] = json!([
+        {"type":"reasoning", "id":"new-reasoning", "status":"completed",
+         "content":[{"type":"output_text", "text":"New thought"}]},
+        {"type":"message", "id":"new-message", "status":"completed",
+         "content":[{"type":"output_text", "text":"Active answer"}]}
+    ]);
+
+    preserve_openwebui_chat_metadata(&mut payload, &base).unwrap();
+    let output = payload["chat"]["history"]["messages"]["active"]["output"]
+        .as_array()
+        .unwrap();
+    assert!(output.iter().any(|item| item["call_id"] == "tool-a"));
+    assert!(output
+        .iter()
+        .any(|item| item.pointer("/content/0/text") == Some(&json!("New thought"))));
+    assert!(!output
+        .iter()
+        .any(|item| item.pointer("/content/0/text") == Some(&json!("Old thought"))));
+    let reasoning = output
+        .iter()
+        .find(|item| item["type"] == "reasoning")
+        .unwrap();
+    assert_eq!(reasoning["id"], "old-reasoning");
+    assert_eq!(reasoning["reasoning_details"][0]["value"], "retain");
+    assert_eq!(reasoning["content"][0]["vendor_annotation"], "retain");
+}
+
+#[test]
 fn validates_explicit_nested_title_not_just_the_effective_root_title() {
     let (payload, base) = fixture();
     let mut readback = base.clone();

@@ -2735,35 +2735,116 @@ fn branch_navigation_display(state: Option<BranchNavigationState>) -> (bool, boo
     )
 }
 
+fn push_openwebui_context_segment(
+    segments: &mut Vec<(bool, String)>,
+    is_reasoning: bool,
+    text: &str,
+) {
+    if let Some((last_is_reasoning, last_text)) = segments.last_mut() {
+        if *last_is_reasoning == is_reasoning {
+            last_text.push_str(text);
+            return;
+        }
+    }
+    segments.push((is_reasoning, text.to_owned()));
+}
+
 fn active_branch_openwebui_messages(conversation: &Conversation) -> Vec<Value> {
     active_branch_messages(conversation)
         .into_iter()
-        .filter_map(|message| {
-            let role = match message.role {
+        .filter_map(|source_message| {
+            let role = match source_message.role {
                 MessageRole::System => "system",
                 MessageRole::User => "user",
                 MessageRole::Assistant => "assistant",
             };
             let mut content = String::new();
-            for block in &message.content_blocks {
+            let mut segments = Vec::new();
+            for block in &source_message.content_blocks {
                 match block {
-                    ContentBlock::Text(text) => content.push_str(text),
+                    ContentBlock::Text(text) => {
+                        content.push_str(text);
+                        push_openwebui_context_segment(&mut segments, false, text);
+                    }
+                    ContentBlock::Reasoning(text) => {
+                        push_openwebui_context_segment(&mut segments, true, text);
+                    }
                     ContentBlock::Attachment(attachment) => {
+                        let mut attachment_text = String::new();
                         if !content.is_empty() {
                             content.push_str("\n\n");
+                            attachment_text.push_str("\n\n");
                         }
                         content.push_str("[Attachment: ");
+                        attachment_text.push_str("[Attachment: ");
                         content.push_str(&attachment.name);
+                        attachment_text.push_str(&attachment.name);
                         content.push_str("]\n");
+                        attachment_text.push_str("]\n");
                         content.push_str(&attachment.contents);
+                        attachment_text.push_str(&attachment.contents);
+                        push_openwebui_context_segment(&mut segments, false, &attachment_text);
                     }
-                    ContentBlock::Reasoning(_) | ContentBlock::Source(_) => {}
+                    ContentBlock::Source(_) => {}
                 }
             }
-            if role == "assistant" && content.trim().is_empty() {
+            let has_reasoning = segments
+                .iter()
+                .any(|(is_reasoning, text)| *is_reasoning && !text.is_empty());
+            if role == "assistant" && content.trim().is_empty() && !has_reasoning {
                 None
             } else {
-                Some(json!({"role": role, "content": content}))
+                let output_message_id = source_message.id.to_string();
+                let mut message = json!({"role": role, "content": content});
+                if role == "assistant" && has_reasoning {
+                    if !segments.iter().any(|(is_reasoning, _)| !is_reasoning) {
+                        segments.push((false, String::new()));
+                    }
+                    let incomplete = source_message
+                        .metadata
+                        .get("openwebui.incomplete")
+                        .is_some_and(|value| value == "true");
+                    let status = if incomplete {
+                        "in_progress"
+                    } else {
+                        "completed"
+                    };
+                    let output = segments
+                        .iter()
+                        .enumerate()
+                        .map(|(index, (is_reasoning, text))| {
+                            let (kind, id) = if *is_reasoning {
+                                (
+                                    "reasoning",
+                                    format!("reasoning_{output_message_id}_{index}"),
+                                )
+                            } else {
+                                ("message", format!("message_{output_message_id}_{index}"))
+                            };
+                            let mut item = json!({
+                                "type": kind,
+                                "id": id,
+                                "status": status,
+                                "content": [{"type": "output_text", "text": text}]
+                            });
+                            if *is_reasoning {
+                                item["start_tag"] = json!("<think>");
+                                item["end_tag"] = json!("</think>");
+                                item["attributes"] = json!({"type": "reasoning_content"});
+                                item["summary"] = Value::Null;
+                            }
+                            item
+                        })
+                        .collect::<Vec<_>>();
+                    message["content"] = json!(segments
+                        .iter()
+                        .filter(|(is_reasoning, text)| !is_reasoning && !text.trim().is_empty())
+                        .map(|(_, text)| text.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n"));
+                    message["output"] = json!(output);
+                }
+                Some(message)
             }
         })
         .collect()
@@ -3071,7 +3152,10 @@ red = "#ff4455"
             .append_message(
                 Some(user),
                 MessageRole::Assistant,
-                vec![ContentBlock::Text("selected answer".into())],
+                vec![
+                    ContentBlock::Reasoning("prior thought".into()),
+                    ContentBlock::Text("selected answer".into()),
+                ],
                 None,
                 None,
             )
@@ -3100,6 +3184,89 @@ red = "#ff4455"
         assert_eq!(request_messages.len(), 2);
         assert_eq!(request_messages[0]["content"], "question");
         assert_eq!(request_messages[1]["content"], "selected answer");
+        assert_eq!(request_messages[1]["output"][0]["type"], "reasoning");
+        assert_eq!(
+            request_messages[1]["output"][0]["content"][0]["text"],
+            "prior thought"
+        );
+    }
+
+    #[test]
+    fn openwebui_context_includes_reasoning_only_assistant_messages() {
+        use super::active_branch_openwebui_messages;
+        use conversation_model::{ContentBlock, Conversation, MessageRole};
+
+        let mut conversation = Conversation::new("reasoning-only context");
+        let user = conversation
+            .append_message(
+                None,
+                MessageRole::User,
+                vec![ContentBlock::Text("Question".into())],
+                None,
+                None,
+            )
+            .unwrap();
+        let assistant = conversation
+            .append_message(
+                Some(user),
+                MessageRole::Assistant,
+                vec![ContentBlock::Reasoning("Reasoning without answer".into())],
+                None,
+                Some("test-model".into()),
+            )
+            .unwrap();
+        conversation
+            .messages
+            .iter_mut()
+            .find(|message| message.id == assistant)
+            .unwrap()
+            .metadata
+            .insert("openwebui.incomplete".into(), "true".into());
+
+        let messages = active_branch_openwebui_messages(&conversation);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1]["role"], "assistant");
+        assert_eq!(
+            messages[1]["output"][0]["content"][0]["text"],
+            "Reasoning without answer"
+        );
+        assert_eq!(messages[1]["output"][0]["status"], "in_progress");
+    }
+
+    #[test]
+    fn openwebui_context_preserves_interleaved_reasoning_order() {
+        use super::active_branch_openwebui_messages;
+        use conversation_model::{ContentBlock, Conversation, MessageRole};
+
+        let mut conversation = Conversation::new("ordered context");
+        let user = conversation
+            .append_message(
+                None,
+                MessageRole::User,
+                vec![ContentBlock::Text("Question".into())],
+                None,
+                None,
+            )
+            .unwrap();
+        conversation
+            .append_message(
+                Some(user),
+                MessageRole::Assistant,
+                vec![
+                    ContentBlock::Text("Before".into()),
+                    ContentBlock::Reasoning("Middle thought".into()),
+                    ContentBlock::Text("After".into()),
+                ],
+                None,
+                Some("test-model".into()),
+            )
+            .unwrap();
+
+        let messages = active_branch_openwebui_messages(&conversation);
+        assert_eq!(messages[1]["content"], "Before\nAfter");
+        assert_eq!(messages[1]["output"][0]["type"], "message");
+        assert_eq!(messages[1]["output"][1]["type"], "reasoning");
+        assert_eq!(messages[1]["output"][2]["type"], "message");
     }
 
     #[test]

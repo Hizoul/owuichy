@@ -46,6 +46,42 @@ fn remote_chat() -> serde_json::Value {
 }
 
 #[test]
+fn imports_reasoning_from_an_inactive_assistant_branch() {
+    let mut remote = remote_chat();
+    remote["chat"]["history"]["messages"]["remote-assistant-a"]["output"] = json!([
+        {
+            "type":"reasoning",
+            "id":"r_inactive",
+            "status":"completed",
+            "content":[{"type":"output_text", "text":"Inactive branch reasoning."}]
+        },
+        {
+            "type":"message",
+            "id":"msg_inactive",
+            "status":"completed",
+            "content":[{"type":"output_text", "text":"Answer A"}]
+        }
+    ]);
+
+    let imported = from_openwebui_chat(&remote, "instance-1", None).unwrap();
+    let inactive = imported
+        .messages
+        .iter()
+        .find(|message| {
+            message
+                .remote_mappings
+                .get("instance-1")
+                .map(String::as_str)
+                == Some("remote-assistant-a")
+        })
+        .unwrap();
+    assert!(inactive.content_blocks.contains(&ContentBlock::Reasoning(
+        "Inactive branch reasoning.".into()
+    )));
+    assert_ne!(imported.active_message_id, Some(inactive.id));
+}
+
+#[test]
 fn imports_complete_tree_with_stable_local_ids_and_active_tip() {
     let imported = from_openwebui_chat(&remote_chat(), "instance-1", None).unwrap();
     assert_eq!(imported.sync_policy, SyncPolicy::Synced);
@@ -301,6 +337,78 @@ fn readback_keeps_user_model_when_server_adds_a_different_model() {
             .model
             .as_deref(),
         Some("direct-turn-model")
+    );
+}
+
+#[test]
+fn imports_openwebui_structured_reasoning_output_as_a_separate_content_block() {
+    let mut remote = remote_chat();
+    let assistant = &mut remote["chat"]["history"]["messages"]["remote-assistant-b"];
+    assistant["output"] = json!([
+        {
+            "type":"reasoning",
+            "id":"r_test",
+            "status":"completed",
+            "content":[{"type":"output_text", "text":"Check the premises."}]
+        },
+        {
+            "type":"message",
+            "id":"msg_test",
+            "status":"completed",
+            "content":[{"type":"output_text", "text":"Answer B"}]
+        }
+    ]);
+
+    let imported = from_openwebui_chat(&remote, "instance-1", None).unwrap();
+    let assistant = imported
+        .messages
+        .iter()
+        .find(|message| {
+            message
+                .remote_mappings
+                .get("instance-1")
+                .map(String::as_str)
+                == Some("remote-assistant-b")
+        })
+        .unwrap();
+    assert!(assistant
+        .content_blocks
+        .contains(&ContentBlock::Reasoning("Check the premises.".to_owned())));
+    assert!(assistant
+        .content_blocks
+        .contains(&ContentBlock::Text("Answer B".to_owned())));
+}
+
+#[test]
+fn imports_interleaved_reasoning_and_message_output_in_wire_order() {
+    let mut remote = remote_chat();
+    let assistant = &mut remote["chat"]["history"]["messages"]["remote-assistant-b"];
+    assistant["content"] = json!("Before\nAfter");
+    assistant["output"] = json!([
+        {"type":"message", "content":[{"type":"output_text", "text":"Before"}]},
+        {"type":"reasoning", "content":[{"type":"output_text", "text":"Middle thought"}]},
+        {"type":"message", "content":[{"type":"output_text", "text":"After"}]}
+    ]);
+
+    let imported = from_openwebui_chat(&remote, "instance-1", None).unwrap();
+    let assistant = imported
+        .messages
+        .iter()
+        .find(|message| {
+            message
+                .remote_mappings
+                .get("instance-1")
+                .map(String::as_str)
+                == Some("remote-assistant-b")
+        })
+        .unwrap();
+    assert_eq!(
+        &assistant.content_blocks[..3],
+        &[
+            ContentBlock::Text("Before".into()),
+            ContentBlock::Reasoning("Middle thought".into()),
+            ContentBlock::Text("After".into()),
+        ]
     );
 }
 

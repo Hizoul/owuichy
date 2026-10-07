@@ -632,6 +632,20 @@ fn bool_at_paths(value: &Value, paths: &[&[&str]]) -> Option<bool> {
     })
 }
 
+fn push_openwebui_output_segment(
+    segments: &mut Vec<(bool, String)>,
+    is_reasoning: bool,
+    text: &str,
+) {
+    if let Some((last_is_reasoning, last_text)) = segments.last_mut() {
+        if *last_is_reasoning == is_reasoning {
+            last_text.push_str(text);
+            return;
+        }
+    }
+    segments.push((is_reasoning, text.to_owned()));
+}
+
 pub fn to_openwebui_chat(
     conversation: &Conversation,
     model: &str,
@@ -682,24 +696,39 @@ pub fn to_openwebui_chat(
             .map(|candidate| wire_ids[&candidate.id].clone())
             .collect::<Vec<_>>();
         let mut text = String::new();
+        let mut reasoning = String::new();
+        let mut output_segments = Vec::new();
         let mut sources = Vec::new();
         for block in &message.content_blocks {
             match block {
-                ContentBlock::Text(value) => text.push_str(value),
-                ContentBlock::Reasoning(_) => return Err(OpenWebUiError::UnsupportedReasoning),
+                ContentBlock::Text(value) => {
+                    text.push_str(value);
+                    push_openwebui_output_segment(&mut output_segments, false, value);
+                }
+                ContentBlock::Reasoning(value) => {
+                    reasoning.push_str(value);
+                    push_openwebui_output_segment(&mut output_segments, true, value);
+                }
                 ContentBlock::Source(source) => sources.push(json!({
                     "title": source.title,
                     "url": source.url,
                     "snippet": source.snippet,
                 })),
                 ContentBlock::Attachment(attachment) => {
+                    let mut attachment_text = String::new();
                     if !text.is_empty() {
                         text.push_str("\n\n");
+                        attachment_text.push_str("\n\n");
                     }
                     text.push_str("[Attachment: ");
+                    attachment_text.push_str("[Attachment: ");
                     text.push_str(&attachment.name);
+                    attachment_text.push_str(&attachment.name);
                     text.push_str("]\n");
+                    attachment_text.push_str("]\n");
                     text.push_str(&attachment.contents);
+                    attachment_text.push_str(&attachment.contents);
+                    push_openwebui_output_segment(&mut output_segments, false, &attachment_text);
                 }
             }
         }
@@ -729,11 +758,77 @@ pub fn to_openwebui_chat(
                 .get("openwebui.incomplete")
                 .is_some_and(|value| value == "true");
             wire["done"] = json!(!incomplete);
+            let has_imported_structured_output = message
+                .metadata
+                .get("openwebui.wire_extensions")
+                .and_then(|extensions| serde_json::from_str::<Value>(extensions).ok())
+                .and_then(|extensions| extensions.get("output").cloned())
+                .and_then(|output| output.as_array().cloned())
+                .is_some_and(|output| {
+                    output.iter().any(|item| {
+                        matches!(
+                            item.get("type").and_then(Value::as_str),
+                            Some("reasoning" | "message")
+                        )
+                    })
+                });
+            let has_reasoning = !reasoning.is_empty();
+            if has_reasoning || has_imported_structured_output {
+                let output_status = if incomplete {
+                    "in_progress"
+                } else {
+                    "completed"
+                };
+                let mut output_segments = output_segments;
+                if has_reasoning
+                    && !output_segments
+                        .iter()
+                        .any(|(is_reasoning, _)| !is_reasoning)
+                {
+                    output_segments.push((false, String::new()));
+                }
+                let output = output_segments
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (is_reasoning, segment))| {
+                        let (kind, id) = if *is_reasoning {
+                            ("reasoning", format!("reasoning_{remote_id}_{index}"))
+                        } else {
+                            ("message", format!("message_{remote_id}_{index}"))
+                        };
+                        let mut item = json!({
+                            "type": kind,
+                            "id": id,
+                            "status": output_status,
+                            "content": [{"type": "output_text", "text": segment}]
+                        });
+                        if *is_reasoning {
+                            item["start_tag"] = json!("<think>");
+                            item["end_tag"] = json!("</think>");
+                            item["attributes"] = json!({"type": "reasoning_content"});
+                            item["summary"] = Value::Null;
+                        }
+                        item
+                    })
+                    .collect::<Vec<_>>();
+                text = output_segments
+                    .iter()
+                    .filter(|(is_reasoning, _)| !is_reasoning)
+                    .map(|(_, segment)| segment.as_str())
+                    .filter(|segment| !segment.trim().is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                wire["content"] = json!(text);
+                wire["output"] = json!(output);
+            }
         }
         if let Some(extensions) = message.metadata.get("openwebui.wire_extensions") {
             let extensions: Value = serde_json::from_str(extensions)?;
             if let Some(extensions) = extensions.as_object() {
                 for (key, value) in extensions {
+                    if key == "output" {
+                        continue;
+                    }
                     if !wire
                         .as_object()
                         .is_some_and(|object| object.contains_key(key))
@@ -762,6 +857,58 @@ pub fn to_openwebui_chat(
         "pinned": false,
         "folder_id": null,
     }))
+}
+
+fn merge_openwebui_output_item(original: &Value, update: &Value) -> Value {
+    let Some(original_fields) = original.as_object() else {
+        return update.clone();
+    };
+    let Some(update_fields) = update.as_object() else {
+        return update.clone();
+    };
+    let mut merged = original_fields.clone();
+    for (key, value) in update_fields {
+        if key == "id" {
+            continue;
+        }
+        if key == "content" {
+            let update_text = value
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|part| part.get("type").and_then(Value::as_str) == Some("output_text"))
+                .collect::<Vec<_>>();
+            if update_text.is_empty() {
+                merged.insert(key.clone(), value.clone());
+                continue;
+            }
+            let mut content = Vec::new();
+            let mut text_index = 0;
+            for part in original
+                .get("content")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if part.get("type").and_then(Value::as_str) == Some("output_text") {
+                    if let Some(replacement) = update_text.get(text_index) {
+                        content.push(merge_openwebui_output_item(part, replacement));
+                        text_index += 1;
+                    }
+                } else {
+                    content.push(part.clone());
+                }
+            }
+            while let Some(replacement) = update_text.get(text_index) {
+                content.push((*replacement).clone());
+                text_index += 1;
+            }
+            merged.insert(key.clone(), json!(content));
+        } else {
+            merged.insert(key.clone(), value.clone());
+        }
+    }
+    Value::Object(merged)
 }
 
 /// Overlay native-owned fields on the verified, instance-scoped remote snapshot.
@@ -805,6 +952,62 @@ pub fn preserve_openwebui_chat_metadata(
         }
         for (key, value) in wire_update {
             merged.insert(key.clone(), value.clone());
+        }
+        if let Some(generated_output) = generated.get("output").and_then(Value::as_array) {
+            let original_output = original
+                .get("output")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+            let mut originals_by_kind = HashMap::<&str, Vec<&Value>>::new();
+            for item in &original_output {
+                if let Some(kind @ ("reasoning" | "message")) =
+                    item.get("type").and_then(Value::as_str)
+                {
+                    originals_by_kind.entry(kind).or_default().push(item);
+                }
+            }
+            let mut kind_indexes = HashMap::<&str, usize>::new();
+            let updated_output = generated_output
+                .iter()
+                .filter(|item| {
+                    item.get("type")
+                        .and_then(Value::as_str)
+                        .is_some_and(|kind| matches!(kind, "reasoning" | "message"))
+                })
+                .map(|update| {
+                    let kind = update["type"].as_str().unwrap();
+                    let index = kind_indexes.entry(kind).or_default();
+                    let original = originals_by_kind
+                        .get(kind)
+                        .and_then(|items| items.get(*index));
+                    *index += 1;
+                    original.map_or_else(
+                        || update.clone(),
+                        |original| merge_openwebui_output_item(original, update),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let mut output = Vec::new();
+            let mut inserted = false;
+            for item in original_output {
+                if matches!(
+                    item.get("type").and_then(Value::as_str),
+                    Some("reasoning" | "message")
+                ) {
+                    if !inserted {
+                        output.extend(updated_output.iter().cloned());
+                        inserted = true;
+                    }
+                } else {
+                    output.push(item.clone());
+                }
+            }
+            if !inserted {
+                output.extend(updated_output);
+            }
+            merged.insert("output".to_owned(), json!(output));
         }
         *generated = Value::Object(merged);
     }
@@ -924,6 +1127,12 @@ pub fn validate_openwebui_chat_readback(
         .get("messages")
         .and_then(Value::as_object)
         .ok_or_else(mismatch)?;
+    if expected_messages
+        .values()
+        .any(|message| !openwebui_output_matches_content(message))
+    {
+        return Err(mismatch());
+    }
     if expected_messages.len() != actual_messages.len() {
         return Err(mismatch());
     }
@@ -1231,6 +1440,67 @@ fn extract_search_sources(message: &Value) -> Vec<Source> {
     sources
 }
 
+fn extract_openwebui_output_blocks(message: &Value) -> Option<Vec<ContentBlock>> {
+    let output = message.get("output")?.as_array()?;
+    let mut blocks = Vec::new();
+    for item in output {
+        let kind = item.get("type").and_then(Value::as_str);
+        let block: fn(String) -> ContentBlock = match kind {
+            Some("reasoning") => ContentBlock::Reasoning,
+            Some("message") => ContentBlock::Text,
+            _ => continue,
+        };
+        let Some(content) = item.get("content").and_then(Value::as_array) else {
+            continue;
+        };
+        let text = content
+            .iter()
+            .filter(|part| part.get("type").and_then(Value::as_str) == Some("output_text"))
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .collect::<String>();
+        if !text.is_empty() {
+            blocks.push(block(text));
+        }
+    }
+    (!blocks.is_empty()).then_some(blocks)
+}
+
+fn openwebui_output_matches_content(message: &Value) -> bool {
+    let Some(output) = message.get("output").and_then(Value::as_array) else {
+        return true;
+    };
+    let message_items = output
+        .iter()
+        .filter(|item| item.get("type").and_then(Value::as_str) == Some("message"))
+        .collect::<Vec<_>>();
+    if message_items.is_empty() {
+        return true;
+    }
+    let mut projected = Vec::with_capacity(message_items.len());
+    for item in message_items {
+        let Some(parts) = item.get("content").and_then(Value::as_array) else {
+            return false;
+        };
+        let mut text = String::new();
+        for part in parts {
+            if part.get("type").and_then(Value::as_str) == Some("output_text") {
+                let Some(part_text) = part.get("text").and_then(Value::as_str) else {
+                    return false;
+                };
+                text.push_str(part_text);
+            }
+        }
+        projected.push(text);
+    }
+    let projected = projected
+        .into_iter()
+        .filter(|text| !text.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    projected.is_empty()
+        || message.get("content").and_then(Value::as_str) == Some(projected.as_str())
+}
+
 pub fn from_openwebui_chat(
     response: &Value,
     instance_id: &str,
@@ -1401,6 +1671,9 @@ pub fn from_openwebui_chat(
             .get("content")
             .and_then(Value::as_str)
             .ok_or_else(|| OpenWebUiError::UnsupportedMessageContent(remote_id.clone()))?;
+        if role == MessageRole::Assistant && !openwebui_output_matches_content(wire) {
+            return Err(OpenWebUiError::UnsupportedMessageContent(remote_id.clone()));
+        }
         let timestamp_seconds = wire
             .get("timestamp")
             .and_then(|timestamp| {
@@ -1465,7 +1738,17 @@ pub fn from_openwebui_chat(
                 imported_text = prefix.to_owned();
             }
         }
-        let mut content_blocks = vec![ContentBlock::Text(imported_text)];
+        let mut content_blocks = if role == MessageRole::Assistant {
+            extract_openwebui_output_blocks(wire).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let has_text = content_blocks
+            .iter()
+            .any(|block| matches!(block, ContentBlock::Text(_)));
+        if content_blocks.is_empty() || (!has_text && !imported_text.is_empty()) {
+            content_blocks.push(ContentBlock::Text(imported_text));
+        }
         content_blocks.extend(
             existing_attachments
                 .into_iter()
