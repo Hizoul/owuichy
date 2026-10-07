@@ -112,8 +112,8 @@ fn mapped_overlay_merges_every_output_text_part_by_position() {
     let (mut payload, mut base) = fixture();
     base["chat"]["history"]["messages"]["active"]["output"] = json!([
         {"type":"reasoning", "id":"reasoning-old", "status":"completed", "content":[
-            {"type":"output_text", "text":"Old first", "vendor":"first"},
-            {"type":"output_text", "text":"Old second", "vendor":"second"}
+            {"type":"output_text", "text":"Old first"},
+            {"type":"output_text", "text":"Old second"}
         ]}
     ]);
     payload["chat"]["history"]["messages"]["active"]["output"] = json!([
@@ -128,9 +128,7 @@ fn mapped_overlay_merges_every_output_text_part_by_position() {
         .as_array()
         .unwrap();
     assert_eq!(content[0]["text"], "New first");
-    assert_eq!(content[0]["vendor"], "first");
     assert_eq!(content[1]["text"], "New second");
-    assert_eq!(content[1]["vendor"], "second");
 }
 
 #[test]
@@ -157,6 +155,122 @@ fn mapped_overlay_keeps_interleaved_output_order_and_target_tools() {
     assert_eq!(output[2]["content"][0]["text"], "Thought");
     assert_eq!(output[3]["content"][0]["text"], "After");
     assert_eq!(output[4]["call_id"], "tool-after");
+}
+
+#[test]
+fn mapped_overlay_rejects_ambiguous_segment_changes_with_opaque_fields() {
+    let (mut payload, mut base) = fixture();
+    base["chat"]["history"]["messages"]["active"]["output"] = json!([
+        {"type":"message", "id":"old-message-0", "vendor_segment":"first",
+         "content":[{"type":"output_text", "text":"First old"}]},
+        {"type":"message", "id":"old-message-1", "vendor_segment":"second",
+         "content":[{"type":"output_text", "text":"Second old"}]}
+    ]);
+    payload["chat"]["history"]["messages"]["active"]["output"] = json!([
+        {"type":"message", "id":"new-message-0", "content":[{"type":"output_text", "text":"Inserted"}]},
+        {"type":"message", "id":"new-message-1", "content":[{"type":"output_text", "text":"First new"}]},
+        {"type":"message", "id":"new-message-2", "content":[{"type":"output_text", "text":"Second new"}]}
+    ]);
+
+    assert!(preserve_openwebui_chat_metadata(&mut payload, &base).is_err());
+}
+
+#[test]
+fn mapped_overlay_matches_opaque_fields_to_unique_unchanged_segments() {
+    let (mut payload, mut base) = fixture();
+    base["chat"]["history"]["messages"]["active"]["output"] = json!([
+        {"type":"message", "id":"old-message-0", "vendor_segment":"first",
+         "content":[{"type":"output_text", "text":"First"}]},
+        {"type":"message", "id":"old-message-1", "vendor_segment":"second",
+         "content":[{"type":"output_text", "text":"Second"}]}
+    ]);
+    payload["chat"]["history"]["messages"]["active"]["output"] = json!([
+        {"type":"message", "id":"new-message-0", "content":[{"type":"output_text", "text":"Inserted"}]},
+        {"type":"message", "id":"new-message-1", "content":[{"type":"output_text", "text":"First"}]},
+        {"type":"message", "id":"new-message-2", "content":[{"type":"output_text", "text":"Second"}]}
+    ]);
+
+    preserve_openwebui_chat_metadata(&mut payload, &base).unwrap();
+    let output = payload["chat"]["history"]["messages"]["active"]["output"]
+        .as_array()
+        .unwrap();
+    assert_eq!(output[0]["content"][0]["text"], "Inserted");
+    assert!(output[0].get("vendor_segment").is_none());
+    assert_eq!(output[1]["vendor_segment"], "first");
+    assert_eq!(output[2]["vendor_segment"], "second");
+}
+
+#[test]
+fn mapped_overlay_rejects_duplicate_segments_with_ambiguous_opaque_identity() {
+    let (mut payload, mut base) = fixture();
+    base["chat"]["history"]["messages"]["active"]["output"] = json!([
+        {"type":"message", "id":"old-message-0", "vendor_segment":"first",
+         "content":[{"type":"output_text", "text":"Repeated"}]},
+        {"type":"message", "id":"old-message-1", "vendor_segment":"second",
+         "content":[{"type":"output_text", "text":"Repeated"}]}
+    ]);
+    payload["chat"]["history"]["messages"]["active"]["output"] = json!([
+        {"type":"message", "id":"new-message-0", "content":[{"type":"output_text", "text":"Repeated"}]},
+        {"type":"message", "id":"new-message-1", "content":[{"type":"output_text", "text":"Repeated"}]}
+    ]);
+
+    assert!(preserve_openwebui_chat_metadata(&mut payload, &base).is_err());
+}
+
+#[test]
+fn mapped_overlay_rejects_same_count_changed_segments_with_opaque_metadata() {
+    let (mut payload, mut base) = fixture();
+    base["chat"]["history"]["messages"]["active"]["output"] = json!([
+        {"type":"message", "id":"old-message-0", "vendor_segment":"first",
+         "content":[{"type":"output_text", "text":"First old"}]},
+        {"type":"message", "id":"old-message-1", "vendor_segment":"second",
+         "content":[{"type":"output_text", "text":"Second old"}]}
+    ]);
+    payload["chat"]["history"]["messages"]["active"]["content"] = json!("First new\nSecond new");
+    payload["chat"]["history"]["messages"]["active"]["output"] = json!([
+        {"type":"message", "id":"new-message-0", "content":[{"type":"output_text", "text":"First new"}]},
+        {"type":"message", "id":"new-message-1", "content":[{"type":"output_text", "text":"Second new"}]}
+    ]);
+
+    assert!(preserve_openwebui_chat_metadata(&mut payload, &base).is_err());
+}
+
+#[test]
+fn mapped_overlay_rejects_reordered_text_parts_with_opaque_part_metadata() {
+    let (mut payload, mut base) = fixture();
+    base["chat"]["history"]["messages"]["active"]["output"] = json!([
+        {"type":"message", "id":"stable-message", "content":[
+            {"type":"output_text", "text":"Alpha", "vendor_part":"first"},
+            {"type":"output_text", "text":"Beta", "vendor_part":"second"}
+        ]}
+    ]);
+    payload["chat"]["history"]["messages"]["active"]["content"] = json!("BetaAlpha");
+    payload["chat"]["history"]["messages"]["active"]["output"] = json!([
+        {"type":"message", "id":"stable-message", "content":[
+            {"type":"output_text", "text":"Beta"},
+            {"type":"output_text", "text":"Alpha"}
+        ]}
+    ]);
+
+    assert!(preserve_openwebui_chat_metadata(&mut payload, &base).is_err());
+}
+
+#[test]
+fn mapped_overlay_rejects_stale_text_bearing_extension_parts() {
+    let (mut payload, mut base) = fixture();
+    base["chat"]["history"]["messages"]["active"]["output"] = json!([
+        {"type":"reasoning", "id":"reasoning-old", "content":[
+            {"type":"output_text", "text":"Old"},
+            {"type":"vendor_text", "text":"stale projection"}
+        ]}
+    ]);
+    payload["chat"]["history"]["messages"]["active"]["output"] = json!([
+        {"type":"reasoning", "id":"reasoning-new", "content":[
+            {"type":"output_text", "text":"New"}
+        ]}
+    ]);
+
+    assert!(preserve_openwebui_chat_metadata(&mut payload, &base).is_err());
 }
 
 #[test]

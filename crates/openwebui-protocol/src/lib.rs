@@ -69,6 +69,12 @@ pub enum OpenWebUiError {
     InvalidTimestamp(String),
     #[error("Open WebUI message {0} has unsupported or missing content")]
     UnsupportedMessageContent(String),
+    #[error("Open WebUI message {0} has structured output that disagrees with its content")]
+    InconsistentMessageOutput(String),
+    #[error("Open WebUI message {0} uses unsupported structured output content")]
+    UnsupportedMessageOutput(String),
+    #[error("Open WebUI output metadata cannot be merged without changing its association")]
+    UnsafeOutputMerge,
     #[error("Open WebUI message {0} has unsupported role {1}")]
     UnsupportedMessageRole(String, String),
     #[error("Open WebUI message {message_id} references unknown parent {parent_id}")]
@@ -859,6 +865,209 @@ pub fn to_openwebui_chat(
     }))
 }
 
+fn output_item_merge_is_safe(original: &Value, update: &Value) -> bool {
+    let original_parts = original
+        .get("content")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let updated_parts = update
+        .get("content")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let original_text_parts = original_parts
+        .iter()
+        .filter(|part| part.get("type").and_then(Value::as_str) == Some("output_text"))
+        .collect::<Vec<_>>();
+    let updated_text_parts = updated_parts
+        .iter()
+        .filter(|part| part.get("type").and_then(Value::as_str) == Some("output_text"))
+        .collect::<Vec<_>>();
+    let updated_text_count = updated_text_parts.len();
+    let has_opaque_text_parts = original_text_parts.iter().any(|part| {
+        part.as_object().is_some_and(|fields| {
+            fields
+                .keys()
+                .any(|key| !matches!(key.as_str(), "type" | "text"))
+        })
+    });
+    if has_opaque_text_parts && original_text_parts.len() > 1 {
+        if original_text_parts.len() != updated_text_parts.len() {
+            return false;
+        }
+        let mut signatures = HashSet::new();
+        for (original, updated) in original_text_parts.iter().zip(&updated_text_parts) {
+            let Some(text) = original.get("text").and_then(Value::as_str) else {
+                return false;
+            };
+            if updated.get("text").and_then(Value::as_str) != Some(text)
+                || !signatures.insert(text.to_owned())
+            {
+                return false;
+            }
+        }
+    }
+    let has_non_text_parts = original_parts
+        .iter()
+        .any(|part| part.get("type").and_then(Value::as_str) != Some("output_text"));
+    if original_text_parts.len() != updated_text_count
+        && (has_non_text_parts
+            || original_text_parts.iter().any(|part| {
+                part.as_object().is_some_and(|fields| {
+                    fields
+                        .keys()
+                        .any(|key| !matches!(key.as_str(), "type" | "text"))
+                })
+            }))
+    {
+        return false;
+    }
+    for part in original_parts
+        .iter()
+        .filter(|part| part.get("type").and_then(Value::as_str) != Some("output_text"))
+    {
+        if part.get("text").is_some() && !updated_parts.contains(part) {
+            return false;
+        }
+    }
+    true
+}
+
+fn canonical_openwebui_output_items(items: &[Value]) -> Vec<&Value> {
+    items
+        .iter()
+        .filter(|item| {
+            item.get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| matches!(kind, "reasoning" | "message"))
+        })
+        .collect()
+}
+
+fn output_item_has_opaque_metadata(item: &Value) -> bool {
+    item.as_object().is_some_and(|fields| {
+        fields.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "type"
+                    | "id"
+                    | "status"
+                    | "content"
+                    | "role"
+                    | "start_tag"
+                    | "end_tag"
+                    | "attributes"
+                    | "summary"
+            )
+        })
+    }) || item
+        .get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|part| {
+            part.as_object().is_some_and(|fields| {
+                fields
+                    .keys()
+                    .any(|key| !matches!(key.as_str(), "type" | "text"))
+            })
+        })
+}
+
+fn output_item_text_signature(item: &Value) -> Option<String> {
+    let parts = item.get("content")?.as_array()?;
+    let mut signature = String::new();
+    for part in parts {
+        match part.get("text") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(text)) => signature.push_str(text),
+            Some(_) => return None,
+        }
+    }
+    Some(signature)
+}
+
+fn corresponding_original_output_index(
+    originals: &[&Value],
+    updates: &[&Value],
+    update_index: usize,
+) -> Option<usize> {
+    let update = *updates.get(update_index)?;
+    if let Some(id) = update.get("id").and_then(Value::as_str) {
+        let matches = originals
+            .iter()
+            .enumerate()
+            .filter(|(_, original)| original.get("id").and_then(Value::as_str) == Some(id))
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        if matches.len() == 1 {
+            return matches.first().copied();
+        }
+    }
+    if let Some(signature) = output_item_text_signature(update) {
+        let original_matches = originals
+            .iter()
+            .enumerate()
+            .filter(|(_, original)| output_item_text_signature(original) == Some(signature.clone()))
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        let update_matches = updates
+            .iter()
+            .filter(|item| output_item_text_signature(item) == Some(signature.clone()))
+            .count();
+        if original_matches.len() == 1 && update_matches == 1 {
+            return original_matches.first().copied();
+        }
+        if (original_matches.len() > 1 || update_matches > 1)
+            && original_matches
+                .iter()
+                .any(|index| output_item_has_opaque_metadata(originals[*index]))
+        {
+            return None;
+        }
+    }
+    if originals.len() == 1 && updates.len() == 1 {
+        return Some(0);
+    }
+    (originals.len() == updates.len()
+        && originals
+            .iter()
+            .all(|original| !output_item_has_opaque_metadata(original)))
+    .then_some(update_index)
+}
+
+fn output_merge_is_safe(original: &[Value], update: &[Value]) -> bool {
+    for kind in ["reasoning", "message"] {
+        let originals = canonical_openwebui_output_items(original)
+            .into_iter()
+            .filter(|item| item.get("type").and_then(Value::as_str) == Some(kind))
+            .collect::<Vec<_>>();
+        let updates = canonical_openwebui_output_items(update)
+            .into_iter()
+            .filter(|item| item.get("type").and_then(Value::as_str) == Some(kind))
+            .collect::<Vec<_>>();
+        let mut matched = HashSet::new();
+        for update_index in 0..updates.len() {
+            if let Some(original_index) =
+                corresponding_original_output_index(&originals, &updates, update_index)
+            {
+                if !matched.insert(original_index)
+                    || !output_item_merge_is_safe(originals[original_index], updates[update_index])
+                {
+                    return false;
+                }
+            }
+        }
+        if originals.iter().enumerate().any(|(index, original)| {
+            output_item_has_opaque_metadata(original) && !matched.contains(&index)
+        }) {
+            return false;
+        }
+    }
+    true
+}
+
 fn merge_openwebui_output_item(original: &Value, update: &Value) -> Value {
     let Some(original_fields) = original.as_object() else {
         return update.clone();
@@ -957,15 +1166,25 @@ pub fn preserve_openwebui_chat_metadata(
             let original_output = original
                 .get("output")
                 .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>();
+                .cloned()
+                .unwrap_or_default();
+            if !output_merge_is_safe(&original_output, generated_output) {
+                return Err(OpenWebUiError::UnsafeOutputMerge);
+            }
             let mut originals_by_kind = HashMap::<&str, Vec<&Value>>::new();
             for item in &original_output {
                 if let Some(kind @ ("reasoning" | "message")) =
                     item.get("type").and_then(Value::as_str)
                 {
                     originals_by_kind.entry(kind).or_default().push(item);
+                }
+            }
+            let mut updates_by_kind = HashMap::<&str, Vec<&Value>>::new();
+            for item in generated_output {
+                if let Some(kind @ ("reasoning" | "message")) =
+                    item.get("type").and_then(Value::as_str)
+                {
+                    updates_by_kind.entry(kind).or_default().push(item);
                 }
             }
             let mut kind_indexes = HashMap::<&str, usize>::new();
@@ -979,9 +1198,16 @@ pub fn preserve_openwebui_chat_metadata(
                 .map(|update| {
                     let kind = update["type"].as_str().unwrap();
                     let index = kind_indexes.entry(kind).or_default();
-                    let original = originals_by_kind
-                        .get(kind)
-                        .and_then(|items| items.get(*index));
+                    let original = originals_by_kind.get(kind).and_then(|originals| {
+                        updates_by_kind.get(kind).and_then(|updates| {
+                            let original_index =
+                                corresponding_original_output_index(originals, updates, *index)?;
+                            let current = updates.get(*index)?;
+                            (current == &update)
+                                .then_some(original_index)
+                                .and_then(|original_index| originals.get(original_index))
+                        })
+                    });
                     *index += 1;
                     original.map_or_else(
                         || update.clone(),
@@ -1443,31 +1669,46 @@ fn extract_search_sources(message: &Value) -> Vec<Source> {
 fn extract_openwebui_output_blocks(message: &Value) -> Option<Vec<ContentBlock>> {
     let output = message.get("output")?.as_array()?;
     let mut blocks = Vec::new();
+    let mut previous_visible_item_was_message = false;
     for item in output {
         let kind = item.get("type").and_then(Value::as_str);
-        let block: fn(String) -> ContentBlock = match kind {
-            Some("reasoning") => ContentBlock::Reasoning,
-            Some("message") => ContentBlock::Text,
+        match kind {
+            Some("reasoning" | "message") => {}
             _ => continue,
-        };
+        }
         let Some(content) = item.get("content").and_then(Value::as_array) else {
             continue;
         };
         let text = content
             .iter()
-            .filter(|part| part.get("type").and_then(Value::as_str) == Some("output_text"))
+            .filter(|part| {
+                kind != Some("message")
+                    || part.get("type").and_then(Value::as_str) == Some("output_text")
+            })
             .filter_map(|part| part.get("text").and_then(Value::as_str))
             .collect::<String>();
-        if !text.is_empty() {
-            blocks.push(block(text));
+        if !text.trim().is_empty() {
+            if kind == Some("message") {
+                let mut text = text;
+                if previous_visible_item_was_message {
+                    text.insert(0, '\n');
+                }
+                blocks.push(ContentBlock::Text(text));
+                previous_visible_item_was_message = true;
+            } else {
+                blocks.push(ContentBlock::Reasoning(text));
+                previous_visible_item_was_message = false;
+            }
         }
     }
     (!blocks.is_empty()).then_some(blocks)
 }
 
 fn openwebui_output_matches_content(message: &Value) -> bool {
-    let Some(output) = message.get("output").and_then(Value::as_array) else {
-        return true;
+    let output = match message.get("output") {
+        None | Some(Value::Null) => return true,
+        Some(Value::Array(output)) => output,
+        Some(_) => return false,
     };
     let message_items = output
         .iter()
@@ -1488,17 +1729,46 @@ fn openwebui_output_matches_content(message: &Value) -> bool {
                     return false;
                 };
                 text.push_str(part_text);
+            } else {
+                match part.get("text") {
+                    None | Some(Value::Null) => {}
+                    Some(Value::String(part_text)) => text.push_str(part_text),
+                    Some(_) => return false,
+                }
             }
         }
-        projected.push(text);
+        if !text.trim().is_empty() {
+            projected.push(text);
+        }
     }
-    let projected = projected
-        .into_iter()
-        .filter(|text| !text.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
+    let projected = projected.join("\n");
     projected.is_empty()
         || message.get("content").and_then(Value::as_str) == Some(projected.as_str())
+}
+
+fn openwebui_output_has_supported_message_parts(message: &Value) -> bool {
+    let output = match message.get("output") {
+        None | Some(Value::Null) => return true,
+        Some(Value::Array(output)) => output,
+        Some(_) => return false,
+    };
+    output.iter().all(|item| {
+        let Some(kind) = item.get("type").and_then(Value::as_str) else {
+            return false;
+        };
+        kind != "message"
+            || item
+                .get("content")
+                .and_then(Value::as_array)
+                .is_some_and(|parts| {
+                    parts.iter().all(|part| {
+                        let Some(part_kind) = part.get("type").and_then(Value::as_str) else {
+                            return false;
+                        };
+                        part.get("text").is_none_or(Value::is_null) || part_kind == "output_text"
+                    })
+                })
+    })
 }
 
 pub fn from_openwebui_chat(
@@ -1671,8 +1941,13 @@ pub fn from_openwebui_chat(
             .get("content")
             .and_then(Value::as_str)
             .ok_or_else(|| OpenWebUiError::UnsupportedMessageContent(remote_id.clone()))?;
-        if role == MessageRole::Assistant && !openwebui_output_matches_content(wire) {
-            return Err(OpenWebUiError::UnsupportedMessageContent(remote_id.clone()));
+        if role == MessageRole::Assistant {
+            if !openwebui_output_matches_content(wire) {
+                return Err(OpenWebUiError::InconsistentMessageOutput(remote_id.clone()));
+            }
+            if !openwebui_output_has_supported_message_parts(wire) {
+                return Err(OpenWebUiError::UnsupportedMessageOutput(remote_id.clone()));
+            }
         }
         let timestamp_seconds = wire
             .get("timestamp")

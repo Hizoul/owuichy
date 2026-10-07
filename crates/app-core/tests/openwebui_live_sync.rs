@@ -654,18 +654,12 @@ async fn live_upload_reads_back_exact_chat_then_deletes_only_its_probe() {
     .unwrap();
 
     client.delete_chat(&remote_chat_id).await.unwrap();
-    match client.get_chat(&remote_chat_id).await {
-        Err(OpenWebUiError::HttpStatus {
-            status: 401 | 404, ..
-        }) => cleanup.chat_id = None,
+    match client.delete_chat(&remote_chat_id).await {
+        Err(OpenWebUiError::HttpStatus { status: 404, .. }) => cleanup.chat_id = None,
         Err(OpenWebUiError::HttpStatus { status, .. }) => {
-            panic!("deleted disposable chat returned HTTP {status} on readback")
+            panic!("repeat delete of disposable chat returned HTTP {status}")
         }
-        Err(error) => panic!("deleted disposable chat readback failed: {error}"),
-        Ok(value) => panic!(
-            "deleted disposable chat remained readable (empty={}, chat_missing={})",
-            value.as_object().is_some_and(|object| object.is_empty()),
-            value.get("chat").is_none_or(serde_json::Value::is_null)
-        ),
+        Err(error) => panic!("repeat delete could not verify disposable chat absence: {error}"),
+        Ok(()) => panic!("repeat delete succeeded; disposable chat absence was not confirmed"),
     }
 }

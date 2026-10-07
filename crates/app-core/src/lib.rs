@@ -1513,6 +1513,9 @@ fn classify_sync_failure(error: &AppCoreError) -> (SyncFailureKind, String) {
         ),
         AppCoreError::OpenWebUi(
             OpenWebUiError::ChatReadbackMismatch
+            | OpenWebUiError::InconsistentMessageOutput(_)
+            | OpenWebUiError::UnsupportedMessageOutput(_)
+            | OpenWebUiError::UnsafeOutputMerge
             | OpenWebUiError::RemoteMessageMissing(_)
             | OpenWebUiError::UnknownRemoteParent { .. }
             | OpenWebUiError::CyclicRemoteTree
@@ -1541,5 +1544,22 @@ fn classify_sync_failure(error: &AppCoreError) -> (SyncFailureKind, String) {
             )
         }
         _ => (SyncFailureKind::Permanent, "Synchronization failed".into()),
+    }
+}
+
+#[cfg(test)]
+mod sync_failure_tests {
+    use super::*;
+
+    #[test]
+    fn ambiguous_or_inconsistent_output_is_a_conflict_not_a_retry() {
+        for error in [
+            OpenWebUiError::UnsafeOutputMerge,
+            OpenWebUiError::InconsistentMessageOutput("message-1".into()),
+            OpenWebUiError::UnsupportedMessageOutput("message-2".into()),
+        ] {
+            let (kind, _) = classify_sync_failure(&AppCoreError::OpenWebUi(error));
+            assert!(matches!(kind, SyncFailureKind::Conflict));
+        }
     }
 }

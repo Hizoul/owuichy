@@ -1,4 +1,4 @@
-use omarchy_owui_openwebui_protocol::{OpenWebUiAuth, OpenWebUiClient};
+use omarchy_owui_openwebui_protocol::{OpenWebUiAuth, OpenWebUiClient, OpenWebUiError};
 use omarchy_owui_secret_storage::SecretValue;
 use serde_json::json;
 use std::io::{Read, Write};
@@ -26,6 +26,24 @@ fn start_server() -> (String, JoinHandle<Vec<String>>) {
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 response_body.len(),
                 response_body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+        requests
+    });
+    (format!("http://{address}"), worker)
+}
+
+fn start_delete_status_server() -> (String, JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let worker = thread::spawn(move || {
+        let mut requests = Vec::new();
+        for (status, reason) in [(200, "OK"), (404, "Not Found")] {
+            let (mut stream, _) = listener.accept().unwrap();
+            requests.push(read_request(&mut stream));
+            let response = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             );
             stream.write_all(response.as_bytes()).unwrap();
         }
@@ -102,4 +120,24 @@ async fn creates_reads_back_and_updates_a_chat_with_authenticated_rest_calls() {
             .to_ascii_lowercase()
             .contains("authorization: bearer synthetic-api-key"));
     }
+}
+
+#[tokio::test]
+async fn delete_chat_distinguishes_absence_from_success() {
+    let (base_url, server) = start_delete_status_server();
+    let client = OpenWebUiClient::new(
+        &base_url,
+        OpenWebUiAuth::ApiKey(SecretValue::new("synthetic-api-key")),
+    )
+    .unwrap();
+
+    client.delete_chat("remote-chat-1").await.unwrap();
+    assert!(matches!(
+        client.delete_chat("remote-chat-1").await,
+        Err(OpenWebUiError::HttpStatus { status: 404, .. })
+    ));
+    let requests = server.join().unwrap();
+    assert!(requests
+        .iter()
+        .all(|request| request.starts_with("DELETE /api/v1/chats/remote-chat-1 ")));
 }

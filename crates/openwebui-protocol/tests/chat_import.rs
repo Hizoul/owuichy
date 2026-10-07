@@ -82,6 +82,178 @@ fn imports_reasoning_from_an_inactive_assistant_branch() {
 }
 
 #[test]
+fn imports_all_message_text_parts_in_order_and_rejects_divergent_projection() {
+    let mut remote = remote_chat();
+    {
+        let answer = &mut remote["chat"]["history"]["messages"]["remote-assistant-b"];
+        answer["content"] = json!("Hello world\nFinal answer");
+        answer["sources"] = json!([]);
+        answer["output"] = json!([
+            {"type":"message", "content":[
+                {"type":"output_text", "text":"Hello "},
+                {"type":"output_text", "text":"world"}
+            ]},
+            {"type":"reasoning", "content":[
+                {"type":"output_text", "text":"Private reasoning"}
+            ]},
+            {"type":"message", "content":[
+                {"type":"output_text", "text":"Final answer"}
+            ]}
+        ]);
+    }
+
+    let imported = from_openwebui_chat(&remote, "instance-1", None).unwrap();
+    let imported_answer = imported
+        .messages
+        .iter()
+        .find(|message| message.remote_mappings["instance-1"] == "remote-assistant-b")
+        .unwrap();
+    assert_eq!(
+        imported_answer.content_blocks,
+        vec![
+            ContentBlock::Text("Hello world".into()),
+            ContentBlock::Reasoning("Private reasoning".into()),
+            ContentBlock::Text("Final answer".into()),
+        ]
+    );
+
+    remote["chat"]["history"]["messages"]["remote-assistant-b"]["content"] =
+        json!("Hello world\nFinal answer plus unrepresented text");
+    assert!(from_openwebui_chat(&remote, "instance-1", None).is_err());
+}
+
+#[test]
+fn rejects_text_from_unsupported_message_output_part_types() {
+    let mut remote = remote_chat();
+    let answer = &mut remote["chat"]["history"]["messages"]["remote-assistant-b"];
+    answer["content"] = json!("Legacy text");
+    answer["sources"] = json!([]);
+    answer["output"] = json!([
+        {"type":"message", "content":[
+            {"type":"vendor_text", "text":"Legacy text"}
+        ]}
+    ]);
+
+    assert!(from_openwebui_chat(&remote, "instance-1", None).is_err());
+}
+
+#[test]
+fn rejects_non_array_structured_output() {
+    let mut remote = remote_chat();
+    remote["chat"]["history"]["messages"]["remote-assistant-b"]["sources"] = json!([]);
+    remote["chat"]["history"]["messages"]["remote-assistant-b"]["output"] =
+        json!({"type":"message", "content":[]});
+
+    assert!(from_openwebui_chat(&remote, "instance-1", None).is_err());
+}
+
+#[test]
+fn rejects_malformed_structured_output_items() {
+    for malformed_item in [json!("not-an-output-item"), json!({}), json!({"type": 7})] {
+        let mut remote = remote_chat();
+        let answer = &mut remote["chat"]["history"]["messages"]["remote-assistant-b"];
+        answer["sources"] = json!([]);
+        answer["output"] = json!([malformed_item]);
+
+        assert!(from_openwebui_chat(&remote, "instance-1", None).is_err());
+    }
+}
+
+#[test]
+fn rejects_message_output_text_parts_without_string_text() {
+    let mut remote = remote_chat();
+    remote["chat"]["history"]["messages"]["remote-assistant-b"]["sources"] = json!([]);
+    remote["chat"]["history"]["messages"]["remote-assistant-b"]["output"] = json!([
+        {"type":"message", "content":[{"type":"output_text"}]}
+    ]);
+
+    assert!(from_openwebui_chat(&remote, "instance-1", None).is_err());
+}
+
+#[test]
+fn rejects_malformed_message_output_parts() {
+    for malformed_part in [json!("not-a-content-part"), json!({}), json!({"type": 7})] {
+        let mut remote = remote_chat();
+        let answer = &mut remote["chat"]["history"]["messages"]["remote-assistant-b"];
+        answer["sources"] = json!([]);
+        answer["output"] = json!([{"type":"message", "content":[malformed_part]}]);
+
+        assert!(from_openwebui_chat(&remote, "instance-1", None).is_err());
+    }
+}
+
+#[test]
+fn reasoning_only_or_empty_message_output_falls_back_to_top_level_content() {
+    let mut remote = remote_chat();
+    let answer = &mut remote["chat"]["history"]["messages"]["remote-assistant-b"];
+    answer["sources"] = json!([]);
+    answer["output"] = json!([
+        {"type":"reasoning", "content":[{"type":"output_text", "text":"Thinking"}]},
+        {"type":"message", "content":[]}
+    ]);
+
+    let imported = from_openwebui_chat(&remote, "instance-1", None).unwrap();
+    let imported_answer = imported
+        .messages
+        .iter()
+        .find(|message| message.remote_mappings["instance-1"] == "remote-assistant-b")
+        .unwrap();
+    assert_eq!(
+        imported_answer.content_blocks,
+        vec![
+            ContentBlock::Reasoning("Thinking".into()),
+            ContentBlock::Text("Answer B".into()),
+        ]
+    );
+}
+
+#[test]
+fn preserves_openwebui_separator_between_adjacent_message_items() {
+    let mut remote = remote_chat();
+    let answer = &mut remote["chat"]["history"]["messages"]["remote-assistant-b"];
+    answer["sources"] = json!([]);
+    answer["content"] = json!("First part\nSecond");
+    answer["output"] = json!([
+        {"type":"message", "content":[
+            {"type":"output_text", "text":"First "},
+            {"type":"output_text", "text":"part"}
+        ]},
+        {"type":"message", "content":[
+            {"type":"output_text", "text":"Second"}
+        ]}
+    ]);
+
+    let imported = from_openwebui_chat(&remote, "instance-1", None).unwrap();
+    let remote_ids = imported
+        .messages
+        .iter()
+        .map(|message| (message.id, message.remote_mappings["instance-1"].clone()))
+        .collect::<HashMap<_, _>>();
+    let exported = to_openwebui_chat(&imported, "test-model", &remote_ids).unwrap();
+    assert_eq!(
+        exported.pointer("/chat/history/messages/remote-assistant-b/content"),
+        Some(&json!("First part\nSecond"))
+    );
+    let output_texts = exported
+        .pointer("/chat/history/messages/remote-assistant-b/output")
+        .and_then(serde_json::Value::as_array)
+        .unwrap()
+        .iter()
+        .filter(|item| item["type"] == "message")
+        .map(|item| {
+            item["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|part| part["text"].as_str())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(output_texts, vec!["First part\nSecond"]);
+    assert_eq!(output_texts.join("\n"), "First part\nSecond");
+}
+
+#[test]
 fn imports_complete_tree_with_stable_local_ids_and_active_tip() {
     let imported = from_openwebui_chat(&remote_chat(), "instance-1", None).unwrap();
     assert_eq!(imported.sync_policy, SyncPolicy::Synced);
