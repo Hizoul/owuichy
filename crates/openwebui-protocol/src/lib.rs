@@ -1,5 +1,6 @@
 use conversation_model::{
-    ContentBlock, Conversation, MessageId, MessageRole, Source, SyncPolicy, TextAttachment,
+    ContentBlock, Conversation, GenerationState, MessageId, MessageRole, Source, SyncPolicy,
+    TextAttachment,
 };
 use futures_util::{Stream, StreamExt};
 use omarchy_owui_secret_storage::SecretValue;
@@ -762,7 +763,15 @@ pub fn to_openwebui_chat(
             let incomplete = message
                 .metadata
                 .get("openwebui.incomplete")
-                .is_some_and(|value| value == "true");
+                .is_some_and(|value| value == "true")
+                || matches!(
+                    message.generation_state(),
+                    Some(
+                        GenerationState::Running
+                            | GenerationState::Interrupted
+                            | GenerationState::Failed
+                    )
+                );
             wire["done"] = json!(!incomplete);
             let has_imported_structured_output = message
                 .metadata

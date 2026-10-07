@@ -1,7 +1,7 @@
 use crate::markdown::{escape_html_text, is_safe_external_link, render_markdown};
 use conversation_model::{
-    BranchNavigationState, ContentBlock, Conversation, ConversationId, Message, MessageId,
-    MessageRole, SyncPolicy, TextAttachment,
+    BranchNavigationState, ContentBlock, Conversation, ConversationId, GenerationRoute,
+    GenerationState, Message, MessageId, MessageRole, SyncPolicy, TextAttachment,
 };
 use core::pin::Pin;
 use cxx_qt::Threading;
@@ -742,7 +742,10 @@ impl qobject::AppBackend {
         thread::spawn(move || {
             let loaded = (|| {
                 let path = database_file()?;
-                let app = AppCore::open(path).map_err(|error| error.to_string())?;
+                let mut app = AppCore::open(path).map_err(|error| error.to_string())?;
+                let recovered_generations = app
+                    .recover_stale_generations(generation_owner_is_alive)
+                    .map_err(|error| error.to_string())?;
                 let conversations = app
                     .list_conversations(200)
                     .map_err(|error| error.to_string())?;
@@ -779,19 +782,21 @@ impl qobject::AppBackend {
                     states,
                     profiles.into_iter().next(),
                     title_refresh_targets,
+                    recovered_generations,
                 ))
             })();
 
-            let (app, titles, ids, states, profile, title_refresh_targets) = match loaded {
-                Ok(loaded) => loaded,
-                Err(error) => {
-                    let _ = qt_thread.queue(move |mut backend| {
-                        backend.as_mut().set_busy(false);
-                        backend.as_mut().set_status(QString::from(error.as_str()));
-                    });
-                    return;
-                }
-            };
+            let (app, titles, ids, states, profile, title_refresh_targets, recovered_generations) =
+                match loaded {
+                    Ok(loaded) => loaded,
+                    Err(error) => {
+                        let _ = qt_thread.queue(move |mut backend| {
+                            backend.as_mut().set_busy(false);
+                            backend.as_mut().set_status(QString::from(error.as_str()));
+                        });
+                        return;
+                    }
+                };
 
             let profile_for_ui = profile.clone();
             let _ = qt_thread.queue(move |mut backend| {
@@ -803,6 +808,12 @@ impl qobject::AppBackend {
                 backend
                     .as_mut()
                     .set_conversation_sync_states(to_qstring_list(states));
+                let recovery_note = (recovered_generations > 0).then(|| {
+                    format!(
+                        "{} interrupted response(s) recovered; partial output preserved. No prompt was replayed.",
+                        recovered_generations
+                    )
+                });
                 if let Some(profile) = profile_for_ui {
                     let profile_id = profile.id.to_string();
                     let default_model = profile.default_model.unwrap_or_default();
@@ -820,11 +831,25 @@ impl qobject::AppBackend {
                         .set_active_profile_id(QString::from(profile_id.as_str()));
                     backend
                         .as_mut()
-                        .set_status(QString::from("Local history ready; discovering models…"));
+                        .set_status(QString::from(
+                            recovery_note
+                                .map(|note| format!("{note} Discovering models…"))
+                                .unwrap_or_else(|| {
+                                    "Local history ready; discovering models…".to_owned()
+                                })
+                                .as_str(),
+                        ));
                 } else {
                     backend
                         .as_mut()
-                        .set_status(QString::from("Local history ready; configure a provider"));
+                        .set_status(QString::from(
+                            recovery_note
+                                .map(|note| format!("{note} Configure a provider."))
+                                .unwrap_or_else(|| {
+                                    "Local history ready; configure a provider".to_owned()
+                                })
+                                .as_str(),
+                        ));
                 }
             });
 
@@ -1914,6 +1939,7 @@ impl qobject::AppBackend {
         thread::spawn(move || {
             let mut cancel_receiver = cancel_receiver;
             let mut persisted_user_message_id = None;
+            let mut persisted_assistant_message_id = None;
             let result = (|| {
                 let conversation_uuid =
                     Uuid::parse_str(&conversation_id).map_err(|error| error.to_string())?;
@@ -2007,6 +2033,7 @@ impl qobject::AppBackend {
                         .enable_all()
                         .build()
                         .map_err(|error| error.to_string())?;
+                    let generation_owner = current_generation_owner()?;
                     let assistant_message_id = app
                         .append_openwebui_assistant_placeholder(
                             &mut conversation,
@@ -2015,6 +2042,24 @@ impl qobject::AppBackend {
                             remote_assistant_id,
                         )
                         .map_err(|error| error.to_string())?;
+                    app.start_generation(
+                        &mut conversation,
+                        assistant_message_id,
+                        GenerationRoute::OpenWebUi,
+                        &generation_owner,
+                    )
+                    .map_err(|error| error.to_string())?;
+                    persisted_assistant_message_id = Some(assistant_message_id);
+                    let started_lines = render_active_branch(&conversation);
+                    let started_roles = active_branch_roles(&conversation);
+                    let _ = qt_thread.queue(move |mut backend| {
+                        backend
+                            .as_mut()
+                            .set_message_lines(to_qstring_list(started_lines));
+                        backend
+                            .as_mut()
+                            .set_message_roles(to_qstring_list(started_roles));
+                    });
                     let request_messages = active_branch_openwebui_messages(&conversation);
                     let stream_result = if search_enabled {
                         runtime.block_on(app.start_openwebui_search(
@@ -2098,6 +2143,16 @@ impl qobject::AppBackend {
                     )
                     .map_err(|error| error.to_string())?;
                     let snapshot = conversation_list_snapshot(&app)?;
+                    app.finish_generation(
+                        &mut conversation,
+                        assistant_message_id,
+                        if cancelled {
+                            GenerationState::Cancelled
+                        } else {
+                            GenerationState::Completed
+                        },
+                    )
+                    .map_err(|error| error.to_string())?;
                     return Ok::<_, String>((
                         render_active_branch(&conversation),
                         active_branch_roles(&conversation),
@@ -2124,9 +2179,8 @@ impl qobject::AppBackend {
                     .enable_all()
                     .build()
                     .map_err(|error| error.to_string())?;
-                let mut stream = runtime
-                    .block_on(app.stream_chat(profile_uuid, &model, &conversation))
-                    .map_err(|error| error.to_string())?;
+                let generation_owner = current_generation_owner()?;
+                let request_conversation = conversation.clone();
                 let assistant_message_id = app
                     .append_message(
                         &mut conversation,
@@ -2134,8 +2188,29 @@ impl qobject::AppBackend {
                         MessageRole::Assistant,
                         vec![ContentBlock::Text(String::new())],
                         Some("openai-compatible".into()),
-                        Some(model),
+                        Some(model.clone()),
                     )
+                    .map_err(|error| error.to_string())?;
+                app.start_generation(
+                    &mut conversation,
+                    assistant_message_id,
+                    GenerationRoute::Direct,
+                    &generation_owner,
+                )
+                .map_err(|error| error.to_string())?;
+                persisted_assistant_message_id = Some(assistant_message_id);
+                let started_lines = render_active_branch(&conversation);
+                let started_roles = active_branch_roles(&conversation);
+                let _ = qt_thread.queue(move |mut backend| {
+                    backend
+                        .as_mut()
+                        .set_message_lines(to_qstring_list(started_lines));
+                    backend
+                        .as_mut()
+                        .set_message_roles(to_qstring_list(started_roles));
+                });
+                let mut stream = runtime
+                    .block_on(app.stream_chat(profile_uuid, &model, &request_conversation))
                     .map_err(|error| error.to_string())?;
                 let mut content = String::new();
                 let mut reasoning = String::new();
@@ -2181,6 +2256,16 @@ impl qobject::AppBackend {
                     Ok::<(), String>(())
                 })?;
 
+                app.finish_generation(
+                    &mut conversation,
+                    assistant_message_id,
+                    if cancelled {
+                        GenerationState::Cancelled
+                    } else {
+                        GenerationState::Completed
+                    },
+                )
+                .map_err(|error| error.to_string())?;
                 let snapshot = conversation_list_snapshot(&app)?;
                 Ok::<_, String>((
                     render_active_branch(&conversation),
@@ -2194,6 +2279,42 @@ impl qobject::AppBackend {
                 *active = None;
             }
             let smoke_test = std::env::var_os("OMARCHY_OWUI_SMOKE_TEST").is_some();
+            let mut failure_state_saved = None;
+            let error_snapshot = if result.is_err() {
+                persisted_assistant_message_id.and_then(|assistant_id| {
+                    let conversation_uuid = Uuid::parse_str(&conversation_id).ok()?;
+                    let mut app = AppCore::open(database_file().ok()?).ok()?;
+                    let mut conversation = app
+                        .load_conversation(ConversationId(conversation_uuid))
+                        .ok()??;
+                    let current_generation_state = conversation
+                        .messages
+                        .iter()
+                        .find(|message| message.id == assistant_id)
+                        .and_then(Message::generation_state);
+                    let state_saved = if generation_state_is_terminal(current_generation_state) {
+                        true
+                    } else if current_generation_state == Some(GenerationState::Running) {
+                        app.finish_generation(
+                            &mut conversation,
+                            assistant_id,
+                            GenerationState::Failed,
+                        )
+                        .is_ok()
+                    } else {
+                        false
+                    };
+                    failure_state_saved = Some(state_saved);
+                    let snapshot = conversation_list_snapshot(&app).ok();
+                    Some((
+                        render_active_branch(&conversation),
+                        active_branch_roles(&conversation),
+                        snapshot,
+                    ))
+                })
+            } else {
+                None
+            };
             let _ = qt_thread.queue(move |mut backend| {
                 backend.as_mut().set_busy(false);
                 backend.as_mut().set_can_cancel(false);
@@ -2227,9 +2348,30 @@ impl qobject::AppBackend {
                         }
                     }
                     Err(error) => {
-                        backend
-                            .as_mut()
-                            .set_status(QString::from(format_turn_error(&error)));
+                        if error_snapshot.is_some() {
+                            backend.as_mut().set_streaming_text(QString::default());
+                        }
+                        if let Some((lines, roles, snapshot)) = error_snapshot {
+                            backend.as_mut().set_message_lines(to_qstring_list(lines));
+                            backend.as_mut().set_message_roles(to_qstring_list(roles));
+                            if let Some(snapshot) = snapshot {
+                                backend
+                                    .as_mut()
+                                    .set_conversation_titles(to_qstring_list(snapshot.titles));
+                                backend
+                                    .as_mut()
+                                    .set_conversation_ids(to_qstring_list(snapshot.ids));
+                                backend
+                                    .as_mut()
+                                    .set_conversation_sync_states(to_qstring_list(snapshot.states));
+                            }
+                        }
+                        backend.as_mut().set_status(QString::from(
+                            format_generation_failure_status(
+                                &error,
+                                failure_state_saved == Some(true),
+                            ),
+                        ));
                         if !regenerate_enabled {
                             if let Some(user_message_id) = persisted_user_message_id {
                                 backend.as_mut().set_edit_source_message_id(QString::from(
@@ -2579,6 +2721,64 @@ fn database_file() -> Result<PathBuf, String> {
     Ok(path)
 }
 
+fn process_start_time_ticks(stat: &str) -> Option<u64> {
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
+}
+
+fn current_generation_owner() -> Result<String, String> {
+    let boot_id = fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .map_err(|error| format!("read process boot identity: {error}"))?;
+    let stat = fs::read_to_string("/proc/self/stat")
+        .map_err(|error| format!("read current process identity: {error}"))?;
+    let start_time = process_start_time_ticks(&stat)
+        .ok_or_else(|| "current process identity is malformed".to_owned())?;
+    Ok(format!(
+        "{}|{}|{start_time}",
+        boot_id.trim(),
+        std::process::id()
+    ))
+}
+
+fn generation_owner_is_alive(owner: &str) -> bool {
+    generation_owner_is_alive_with(
+        owner,
+        || fs::read_to_string("/proc/sys/kernel/random/boot_id"),
+        |pid| fs::read_to_string(format!("/proc/{pid}/stat")),
+    )
+}
+
+fn generation_owner_is_alive_with(
+    owner: &str,
+    read_boot_id: impl FnOnce() -> std::io::Result<String>,
+    read_process_stat: impl FnOnce(u32) -> std::io::Result<String>,
+) -> bool {
+    let mut fields = owner.split('|');
+    let (Some(boot_id), Some(pid), Some(start_time), None) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        return false;
+    };
+    let (Ok(pid), Ok(start_time)) = (pid.parse::<u32>(), start_time.parse::<u64>()) else {
+        return false;
+    };
+    let Ok(current_boot_id) = read_boot_id() else {
+        return false;
+    };
+    if current_boot_id.trim() != boot_id {
+        return false;
+    }
+    let stat = match read_process_stat(pid) {
+        Ok(stat) => stat,
+        Err(_) => return false,
+    };
+    process_start_time_ticks(&stat).is_some_and(|actual| actual == start_time)
+}
+
 fn to_qstring_list(values: Vec<String>) -> QStringList {
     values
         .into_iter()
@@ -2679,6 +2879,28 @@ fn format_turn_error(error: &str) -> String {
         "the request failed. Check the selected model and local history; the prompt is preserved for Edit & Resubmit"
     };
     format!("Error: {guidance}.")
+}
+
+fn format_generation_failure_status(error: &str, state_persisted: bool) -> String {
+    let mut status = format_turn_error(error);
+    if !state_persisted {
+        status.push_str(
+            " The generation state could not be confirmed on disk. Close and reopen the app to reconcile it; no prompt was replayed.",
+        );
+    }
+    status
+}
+
+fn generation_state_is_terminal(state: Option<GenerationState>) -> bool {
+    matches!(
+        state,
+        Some(
+            GenerationState::Completed
+                | GenerationState::Cancelled
+                | GenerationState::Interrupted
+                | GenerationState::Failed
+        )
+    )
 }
 
 fn active_branch_messages(conversation: &Conversation) -> Vec<&Message> {
@@ -2919,23 +3141,224 @@ fn render_message(message: &Message) -> String {
         }
         rendered.push_str("</ul>");
     }
+    match (message.generation_route(), message.generation_state()) {
+        (_, Some(GenerationState::Running)) => {
+            rendered.push_str("<p><em>Generating…</em></p>");
+        }
+        (_, Some(GenerationState::Cancelled)) => {
+            rendered.push_str("<p><em>Generation stopped; partial output was preserved.</em></p>");
+        }
+        (
+            Some(GenerationRoute::OpenWebUi),
+            Some(GenerationState::Interrupted | GenerationState::Failed),
+        ) => {
+            rendered.push_str("<p><em>Open WebUI response ended locally; partial output was preserved. The remote task may still be running. Check Open WebUI history before retrying.</em></p>");
+        }
+        (None, Some(GenerationState::Interrupted | GenerationState::Failed)) => {
+            rendered.push_str("<p><em>Generation route is unknown; partial output was preserved. A remote task may still be running. Check Open WebUI history before retrying.</em></p>");
+        }
+        (_, Some(GenerationState::Interrupted)) => {
+            rendered.push_str("<p><em>Response interrupted; partial output was preserved. Choose Edit &amp; Resubmit to retry.</em></p>");
+        }
+        (_, Some(GenerationState::Failed)) => {
+            rendered.push_str("<p><em>Generation failed; partial output was preserved.</em></p>");
+        }
+        (_, Some(GenerationState::Completed)) | (_, None) => {}
+    }
     rendered
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        clear_pending_text_attachments, integration_enabled, is_bar_activation,
-        new_conversation_defaults, parse_omarchy_palette, pending_text_attachments,
-        read_text_attachment, render_message, stage_text_attachment, MAX_PENDING_TEXT_ATTACHMENTS,
-        MAX_TEXT_ATTACHMENT_BYTES,
+        clear_pending_text_attachments, current_generation_owner, generation_owner_is_alive,
+        integration_enabled, is_bar_activation, new_conversation_defaults, parse_omarchy_palette,
+        pending_text_attachments, read_text_attachment, render_message, stage_text_attachment,
+        AppCore, MAX_PENDING_TEXT_ATTACHMENTS, MAX_TEXT_ATTACHMENT_BYTES,
     };
     use conversation_model::{
-        ContentBlock, ConversationId, Message, MessageId, MessageRole, Source, SyncPolicy,
-        TextAttachment,
+        ContentBlock, ConversationId, GenerationRoute, GenerationState, Message, MessageId,
+        MessageRole, Source, SyncPolicy, TextAttachment,
     };
     use std::collections::BTreeMap;
+    use std::path::PathBuf;
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
     use uuid::Uuid;
+
+    struct TemporaryFiles(Vec<PathBuf>);
+
+    impl Drop for TemporaryFiles {
+        fn drop(&mut self) {
+            for path in &self.0 {
+                let _ = std::fs::remove_file(path);
+                let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+                let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+            }
+        }
+    }
+
+    struct ChildProcess(Child);
+
+    impl Drop for ChildProcess {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    fn generation_owner_identity_distinguishes_live_and_stale_processes() {
+        let current = current_generation_owner().unwrap();
+        assert!(generation_owner_is_alive(&current));
+
+        let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+        let stale_pid = format!("{}|{}|1", boot_id.trim(), u32::MAX);
+        assert!(!generation_owner_is_alive(&stale_pid));
+
+        let reused_pid = format!("{}|{}|0", boot_id.trim(), std::process::id());
+        assert!(!generation_owner_is_alive(&reused_pid));
+        assert!(!generation_owner_is_alive("malformed-owner"));
+    }
+
+    #[test]
+    fn unreadable_generation_owner_identity_is_treated_as_stale() {
+        let process_stat_unreadable = super::generation_owner_is_alive_with(
+            "boot-id|4242|123456",
+            || Ok("boot-id".to_owned()),
+            |_| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+        );
+        assert!(!process_stat_unreadable);
+
+        let boot_id_unreadable = super::generation_owner_is_alive_with(
+            "boot-id|4242|123456",
+            || Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+            |_| panic!("process stat must not be read without a boot identity"),
+        );
+        assert!(!boot_id_unreadable);
+    }
+
+    #[test]
+    fn startup_recovery_interrupts_a_direct_generation_after_its_owner_is_killed() {
+        const OWNER_FILE_ENV: &str = "OMARCHY_OWUI_GENERATION_OWNER_FILE";
+        let directory = std::env::temp_dir();
+        let suffix = Uuid::new_v4();
+        let database = directory.join(format!("omarchy-owui-kill-{suffix}.sqlite3"));
+        let owner_file = directory.join(format!("omarchy-owui-kill-{suffix}.owner"));
+        let _cleanup = TemporaryFiles(vec![database.clone(), owner_file.clone()]);
+
+        let mut owner_process = ChildProcess(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "ui_backend::tests::generation_owner_child_for_kill_test",
+                    "--nocapture",
+                ])
+                .env(OWNER_FILE_ENV, &owner_file)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !owner_file.exists() && Instant::now() < deadline {
+            if let Some(status) = owner_process.0.try_wait().unwrap() {
+                panic!("generation owner exited before publishing identity: {status}");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let owner = std::fs::read_to_string(&owner_file)
+            .expect("child generation owner should publish its identity");
+
+        let (conversation_id, assistant_id) = {
+            let mut app = AppCore::open(&database).unwrap();
+            let mut conversation = app.create_conversation("Killed Direct generation").unwrap();
+            let user_id = app
+                .append_message(
+                    &mut conversation,
+                    None,
+                    MessageRole::User,
+                    vec![ContentBlock::Text("Keep this prompt".into())],
+                    None,
+                    None,
+                )
+                .unwrap();
+            let assistant_id = app
+                .append_message(
+                    &mut conversation,
+                    Some(user_id),
+                    MessageRole::Assistant,
+                    vec![ContentBlock::Text("partial answer".into())],
+                    Some("openai-compatible".into()),
+                    Some("test-model".into()),
+                )
+                .unwrap();
+            app.start_generation(
+                &mut conversation,
+                assistant_id,
+                GenerationRoute::Direct,
+                owner.trim(),
+            )
+            .unwrap();
+            (conversation.id, assistant_id)
+        };
+
+        owner_process.0.kill().unwrap();
+        let _ = owner_process.0.wait().unwrap();
+        assert!(!generation_owner_is_alive(owner.trim()));
+
+        let mut restarted = AppCore::open(&database).unwrap();
+        assert_eq!(
+            restarted
+                .recover_stale_generations(generation_owner_is_alive)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            restarted
+                .recover_stale_generations(generation_owner_is_alive)
+                .unwrap(),
+            0
+        );
+        let recovered = restarted
+            .load_conversation(conversation_id)
+            .unwrap()
+            .unwrap();
+        let assistant = recovered
+            .messages
+            .iter()
+            .find(|message| message.id == assistant_id)
+            .unwrap();
+        assert_eq!(
+            assistant.generation_state(),
+            Some(GenerationState::Interrupted)
+        );
+        assert_eq!(
+            assistant.content_blocks,
+            vec![ContentBlock::Text("partial answer".into())]
+        );
+        assert_eq!(recovered.messages.len(), 2);
+        assert_eq!(
+            recovered
+                .messages
+                .iter()
+                .find(|message| message.role == MessageRole::User)
+                .unwrap()
+                .content_blocks,
+            vec![ContentBlock::Text("Keep this prompt".into())]
+        );
+    }
+
+    #[test]
+    fn generation_owner_child_for_kill_test() {
+        let Some(owner_file) = std::env::var_os("OMARCHY_OWUI_GENERATION_OWNER_FILE") else {
+            return;
+        };
+        std::fs::write(owner_file, current_generation_owner().unwrap()).unwrap();
+        loop {
+            std::thread::park_timeout(Duration::from_millis(100));
+        }
+    }
 
     #[test]
     fn presentation_mode_override_and_bar_activation_are_explicit() {
@@ -3030,6 +3453,90 @@ red = "#ff4455"
         assert!(rendered.contains("&lt;img src=x onerror=alert(1)&gt;Release notes"));
         assert!(!rendered.contains("<img src=x"));
         assert!(rendered.contains("Published today"));
+    }
+
+    #[test]
+    fn interrupted_generation_renders_partial_answer_and_recovery_guidance() {
+        let mut message = Message {
+            id: MessageId(Uuid::new_v4()),
+            parent_id: None,
+            role: MessageRole::Assistant,
+            timestamp_ms: 1,
+            provider: Some("openai-compatible".into()),
+            model: Some("test-model".into()),
+            content_blocks: vec![ContentBlock::Text("partial answer".into())],
+            metadata: BTreeMap::new(),
+            remote_mappings: BTreeMap::new(),
+        };
+        message.set_generation_operation(
+            GenerationRoute::Direct,
+            GenerationState::Interrupted,
+            None,
+        );
+
+        let rendered = render_message(&message);
+
+        assert!(rendered.contains("partial answer"));
+        assert!(rendered.contains("Response interrupted"));
+        assert!(rendered.contains("Edit &amp; Resubmit"));
+    }
+
+    #[test]
+    fn interrupted_openwebui_generation_warns_before_resubmitting() {
+        let mut message = Message {
+            id: MessageId(Uuid::new_v4()),
+            parent_id: None,
+            role: MessageRole::Assistant,
+            timestamp_ms: 1,
+            provider: Some("openwebui".into()),
+            model: Some("test-model".into()),
+            content_blocks: vec![ContentBlock::Text("partial remote answer".into())],
+            metadata: BTreeMap::new(),
+            remote_mappings: BTreeMap::new(),
+        };
+        message.set_generation_operation(
+            GenerationRoute::OpenWebUi,
+            GenerationState::Interrupted,
+            None,
+        );
+
+        let rendered = render_message(&message);
+
+        assert!(rendered.contains("partial remote answer"));
+        assert!(rendered.contains("remote task may still be running"));
+        assert!(rendered.contains("Check Open WebUI history before retrying"));
+        assert!(!rendered.contains("Edit &amp; Resubmit"));
+    }
+
+    #[test]
+    fn interrupted_generation_with_unknown_route_warns_about_remote_status() {
+        let mut message = Message {
+            id: MessageId(Uuid::new_v4()),
+            parent_id: None,
+            role: MessageRole::Assistant,
+            timestamp_ms: 1,
+            provider: None,
+            model: None,
+            content_blocks: vec![ContentBlock::Text("partial answer".into())],
+            metadata: BTreeMap::new(),
+            remote_mappings: BTreeMap::new(),
+        };
+        message.set_generation_operation(
+            GenerationRoute::Direct,
+            GenerationState::Interrupted,
+            None,
+        );
+        message
+            .metadata
+            .insert("generation.route".into(), "future-route".into());
+
+        let rendered = render_message(&message);
+
+        assert!(rendered.contains("partial answer"));
+        assert!(rendered.contains("route is unknown"));
+        assert!(rendered.contains("remote task may still be running"));
+        assert!(rendered.contains("Check Open WebUI history before retrying"));
+        assert!(!rendered.contains("Edit &amp; Resubmit"));
     }
 
     #[test]
@@ -3344,5 +3851,29 @@ red = "#ff4455"
 
         let conflict = super::format_turn_error("Open WebUI returned HTTP 412");
         assert!(conflict.contains("conflict"));
+    }
+
+    #[test]
+    fn warns_when_generation_failure_state_was_not_persisted() {
+        let status = super::format_generation_failure_status("HTTP 500", false);
+        assert!(status.contains("request failed"));
+        assert!(status.contains("Close and reopen the app"));
+        assert!(status.contains("no prompt was replayed"));
+    }
+
+    #[test]
+    fn recognizes_persisted_terminal_generation_states() {
+        for state in [
+            GenerationState::Completed,
+            GenerationState::Cancelled,
+            GenerationState::Interrupted,
+            GenerationState::Failed,
+        ] {
+            assert!(super::generation_state_is_terminal(Some(state)));
+        }
+        assert!(!super::generation_state_is_terminal(Some(
+            GenerationState::Running
+        )));
+        assert!(!super::generation_state_is_terminal(None));
     }
 }

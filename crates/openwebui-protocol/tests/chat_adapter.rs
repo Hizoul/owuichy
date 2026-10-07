@@ -1,6 +1,49 @@
-use conversation_model::{ContentBlock, Conversation, MessageId, MessageRole, TextAttachment};
+use conversation_model::{
+    ContentBlock, Conversation, GenerationRoute, GenerationState, MessageId, MessageRole,
+    TextAttachment,
+};
 use omarchy_owui_openwebui_protocol::to_openwebui_chat;
 use std::collections::HashMap;
+
+#[test]
+fn exports_running_generation_as_incomplete() {
+    let mut conversation = Conversation::new("Running generation fixture");
+    let user = conversation
+        .append_message(
+            None,
+            MessageRole::User,
+            vec![ContentBlock::Text("Question".into())],
+            None,
+            None,
+        )
+        .unwrap();
+    let assistant = conversation
+        .append_message(
+            Some(user),
+            MessageRole::Assistant,
+            vec![ContentBlock::Text("partial".into())],
+            Some("openai-compatible".into()),
+            Some("test-model".into()),
+        )
+        .unwrap();
+    conversation
+        .messages
+        .iter_mut()
+        .find(|message| message.id == assistant)
+        .unwrap()
+        .set_generation_operation(
+            GenerationRoute::Direct,
+            GenerationState::Running,
+            Some("owner"),
+        );
+
+    let chat = to_openwebui_chat(&conversation, "test-model", &HashMap::new()).unwrap();
+
+    assert_eq!(
+        chat["chat"]["history"]["messages"][assistant.to_string()]["done"],
+        false
+    );
+}
 
 #[test]
 fn exports_text_attachments_as_named_content_for_openwebui() {

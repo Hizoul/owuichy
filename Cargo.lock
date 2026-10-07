@@ -1388,6 +1388,7 @@ dependencies = [
  "omarchy-owui-secret-storage",
  "omarchy-owui-storage",
  "reqwest",
+ "rusqlite",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",

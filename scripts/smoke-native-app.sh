@@ -112,6 +112,11 @@ if [[ "$assistant_count" != "1" ]]; then
     printf 'smoke app did not persist the streamed assistant response (count=%s)\n' "$assistant_count" >&2
     exit 1
 fi
+completed_generation_count="$(sqlite3 "$database" "SELECT COUNT(*) FROM messages WHERE role_json = '\"assistant\"' AND json_extract(metadata_json, '$.\"generation.state\"') = 'completed' AND json_extract(metadata_json, '$.\"generation.route\"') = 'direct';")"
+if [[ "$completed_generation_count" != "1" ]]; then
+    printf 'smoke app did not persist a completed Direct generation state (count=%s)\n' "$completed_generation_count" >&2
+    exit 1
+fi
 
 set +e
 XDG_DATA_HOME="$test_data" QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \

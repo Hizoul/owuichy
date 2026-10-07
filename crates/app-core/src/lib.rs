@@ -1,6 +1,6 @@
 use conversation_model::{
-    BranchNavigationState, ContentBlock, Conversation, ConversationId, MessageId, MessageRole,
-    ModelError, SyncPolicy, TextAttachment,
+    BranchNavigationState, ContentBlock, Conversation, ConversationId, GenerationRoute,
+    GenerationState, MessageId, MessageRole, ModelError, SyncPolicy, TextAttachment,
 };
 use omarchy_owui_openwebui_protocol::{
     from_openwebui_chat, openwebui_chat_title, preserve_openwebui_chat_metadata, to_openwebui_chat,
@@ -90,6 +90,16 @@ pub enum AppCoreError {
     InvalidEditSourceMessage(MessageId),
     #[error("message {0} is not a regeneratable assistant response")]
     InvalidRegenerationSourceMessage(MessageId),
+    #[error("message {0} is not an assistant generation placeholder")]
+    InvalidGenerationTarget(MessageId),
+    #[error("assistant generation {0} is already running")]
+    GenerationAlreadyRunning(MessageId),
+    #[error("assistant generation {0} is not running")]
+    GenerationNotRunning(MessageId),
+    #[error("{0:?} is not a terminal generation state")]
+    InvalidGenerationCompletionState(GenerationState),
+    #[error("assistant generation owner cannot be empty")]
+    EmptyGenerationOwner,
     #[error("Open WebUI remote read-back did not preserve the uploaded message identities")]
     RemoteMessageIdentityMismatch,
     #[error("remote chat changed or has no saved base; re-import or review before retrying")]
@@ -281,6 +291,103 @@ impl AppCore {
         }
         conversation.updated_at_ms = updated_at_ms;
         self.save_conversation_by_policy(conversation)
+    }
+
+    pub fn start_generation(
+        &mut self,
+        conversation: &mut Conversation,
+        assistant_id: MessageId,
+        route: GenerationRoute,
+        owner: &str,
+    ) -> Result<(), AppCoreError> {
+        if owner.is_empty() {
+            return Err(AppCoreError::EmptyGenerationOwner);
+        }
+        let Some(message) = conversation
+            .messages
+            .iter_mut()
+            .find(|message| message.id == assistant_id)
+        else {
+            return Err(StorageError::MessageNotFound {
+                conversation_id: conversation.id,
+                message_id: assistant_id,
+            }
+            .into());
+        };
+        if message.role != MessageRole::Assistant {
+            return Err(AppCoreError::InvalidGenerationTarget(assistant_id));
+        }
+        if message.generation_state() == Some(GenerationState::Running) {
+            return Err(AppCoreError::GenerationAlreadyRunning(assistant_id));
+        }
+        message.set_generation_operation(route, GenerationState::Running, Some(owner));
+        self.save_conversation_by_policy(conversation)
+    }
+
+    pub fn finish_generation(
+        &mut self,
+        conversation: &mut Conversation,
+        assistant_id: MessageId,
+        state: GenerationState,
+    ) -> Result<(), AppCoreError> {
+        if !matches!(
+            state,
+            GenerationState::Completed | GenerationState::Cancelled | GenerationState::Failed
+        ) {
+            return Err(AppCoreError::InvalidGenerationCompletionState(state));
+        }
+        let Some(message) = conversation
+            .messages
+            .iter_mut()
+            .find(|message| message.id == assistant_id)
+        else {
+            return Err(StorageError::MessageNotFound {
+                conversation_id: conversation.id,
+                message_id: assistant_id,
+            }
+            .into());
+        };
+        if message.role != MessageRole::Assistant {
+            return Err(AppCoreError::InvalidGenerationTarget(assistant_id));
+        }
+        if message.generation_state() != Some(GenerationState::Running) {
+            return Err(AppCoreError::GenerationNotRunning(assistant_id));
+        }
+        message.set_generation_state(state);
+        self.save_conversation_by_policy(conversation)
+    }
+
+    pub fn recover_stale_generations(
+        &mut self,
+        mut owner_is_alive: impl FnMut(&str) -> bool,
+    ) -> Result<usize, AppCoreError> {
+        let summaries = self.repository.list_conversations(usize::MAX)?;
+        let mut recovered_count = 0;
+        for summary in summaries {
+            let Some(mut conversation) = self.repository.load_conversation(summary.id)? else {
+                continue;
+            };
+            let mut changed = false;
+            for message in &mut conversation.messages {
+                if message.role != MessageRole::Assistant
+                    || message.generation_state() != Some(GenerationState::Running)
+                {
+                    continue;
+                }
+                if let Some(owner) = message.generation_owner() {
+                    if owner_is_alive(owner) {
+                        continue;
+                    }
+                }
+                message.set_generation_state(GenerationState::Interrupted);
+                changed = true;
+                recovered_count += 1;
+            }
+            if changed {
+                self.save_conversation_by_policy(&conversation)?;
+            }
+        }
+        Ok(recovered_count)
     }
 
     pub fn load_conversation(

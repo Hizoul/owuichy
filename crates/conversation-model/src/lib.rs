@@ -63,6 +63,63 @@ pub enum SyncPolicy {
     Temporary,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GenerationRoute {
+    Direct,
+    OpenWebUi,
+}
+
+impl GenerationRoute {
+    fn from_metadata(value: &str) -> Option<Self> {
+        match value {
+            "direct" => Some(Self::Direct),
+            "open_web_ui" => Some(Self::OpenWebUi),
+            _ => None,
+        }
+    }
+
+    fn as_metadata(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::OpenWebUi => "open_web_ui",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GenerationState {
+    Running,
+    Completed,
+    Cancelled,
+    Interrupted,
+    Failed,
+}
+
+impl GenerationState {
+    fn from_metadata(value: &str) -> Option<Self> {
+        match value {
+            "running" => Some(Self::Running),
+            "completed" => Some(Self::Completed),
+            "cancelled" => Some(Self::Cancelled),
+            "interrupted" => Some(Self::Interrupted),
+            "failed" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+
+    fn as_metadata(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
+            Self::Interrupted => "interrupted",
+            Self::Failed => "failed",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Message {
     pub id: MessageId,
@@ -75,6 +132,50 @@ pub struct Message {
     pub metadata: BTreeMap<String, String>,
     #[serde(default)]
     pub remote_mappings: BTreeMap<String, String>,
+}
+
+impl Message {
+    pub fn generation_state(&self) -> Option<GenerationState> {
+        self.metadata
+            .get("generation.state")
+            .and_then(|value| GenerationState::from_metadata(value))
+    }
+
+    pub fn generation_route(&self) -> Option<GenerationRoute> {
+        self.metadata
+            .get("generation.route")
+            .and_then(|value| GenerationRoute::from_metadata(value))
+    }
+
+    pub fn generation_owner(&self) -> Option<&str> {
+        self.metadata.get("generation.owner").map(String::as_str)
+    }
+
+    pub fn set_generation_operation(
+        &mut self,
+        route: GenerationRoute,
+        state: GenerationState,
+        owner: Option<&str>,
+    ) {
+        self.metadata
+            .insert("generation.route".into(), route.as_metadata().into());
+        self.metadata
+            .insert("generation.state".into(), state.as_metadata().into());
+        if let Some(owner) = owner {
+            self.metadata
+                .insert("generation.owner".into(), owner.to_owned());
+        } else {
+            self.metadata.remove("generation.owner");
+        }
+    }
+
+    pub fn set_generation_state(&mut self, state: GenerationState) {
+        self.metadata
+            .insert("generation.state".into(), state.as_metadata().into());
+        if state != GenerationState::Running {
+            self.metadata.remove("generation.owner");
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

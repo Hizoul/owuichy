@@ -1,4 +1,6 @@
-use conversation_model::{ContentBlock, MessageRole, SyncPolicy, TextAttachment};
+use conversation_model::{
+    ContentBlock, GenerationRoute, GenerationState, MessageRole, SyncPolicy, TextAttachment,
+};
 use omarchy_owui_openwebui_protocol::{from_openwebui_chat, to_openwebui_chat, OpenWebUiError};
 use serde_json::json;
 use std::collections::HashMap;
@@ -462,6 +464,41 @@ fn readback_preserves_local_provider_and_route_provenance_on_inactive_branches()
     );
     assert_eq!(inactive.metadata["inference.route"], "direct");
     assert_eq!(inactive.model.as_deref(), Some("model-a"));
+}
+
+#[test]
+fn mapped_readback_preserves_running_generation_metadata() {
+    let mut existing = from_openwebui_chat(&remote_chat(), "instance-1", None).unwrap();
+    let placeholder = existing
+        .messages
+        .iter_mut()
+        .find(|message| message.remote_mappings["instance-1"] == "remote-assistant-b")
+        .unwrap();
+    placeholder.set_generation_operation(
+        GenerationRoute::OpenWebUi,
+        GenerationState::Running,
+        Some("boot-id|4242|123456"),
+    );
+    let placeholder_id = placeholder.id;
+    let mut final_remote = remote_chat();
+    final_remote["chat"]["history"]["messages"]["remote-assistant-b"]["done"] = json!(true);
+
+    let reimported = from_openwebui_chat(&final_remote, "instance-1", Some(existing)).unwrap();
+    let placeholder = reimported
+        .messages
+        .iter()
+        .find(|message| message.id == placeholder_id)
+        .unwrap();
+
+    assert_eq!(
+        placeholder.generation_route(),
+        Some(GenerationRoute::OpenWebUi)
+    );
+    assert_eq!(
+        placeholder.generation_state(),
+        Some(GenerationState::Running)
+    );
+    assert_eq!(placeholder.generation_owner(), Some("boot-id|4242|123456"));
 }
 
 #[test]
