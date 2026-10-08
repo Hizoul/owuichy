@@ -1,7 +1,41 @@
 use conversation_model::{Conversation, SyncPolicy};
 use omarchy_owui_storage::{SqliteRepository, SyncObjectType, SyncOperation, SyncQueueState};
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+const RESTART_DB_ENV: &str = "OMARCHY_OWUI_SYNC_RESTART_DB";
+const RESTART_READY_ENV: &str = "OMARCHY_OWUI_SYNC_RESTART_READY";
+
+struct ChildProcess(std::process::Child);
+
+impl Drop for ChildProcess {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn sync_worker_child_holds_a_lease_until_killed() {
+    let (Ok(database_path), Ok(ready_path)) = (
+        std::env::var(RESTART_DB_ENV),
+        std::env::var(RESTART_READY_ENV),
+    ) else {
+        return;
+    };
+    let mut repository = SqliteRepository::open(database_path).unwrap();
+    let claimed = repository
+        .claim_next_sync("instance-a", 0, 100)
+        .unwrap()
+        .expect("child should claim queued sync work");
+    assert_eq!(claimed.state, SyncQueueState::Processing);
+    std::fs::write(ready_path, b"claimed").unwrap();
+    loop {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+}
 
 struct TemporaryDatabase(PathBuf);
 
@@ -96,6 +130,72 @@ fn expired_worker_cannot_complete_after_a_new_lease_claims_the_item() {
     assert_ne!(expired_lease.lease_until_ms, current_lease.lease_until_ms);
     assert!(!repository.mark_sync_completed(&expired_lease).unwrap());
     assert!(repository.mark_sync_completed(&current_lease).unwrap());
+}
+
+#[test]
+fn sync_queue_recovers_a_lease_after_worker_process_is_killed_and_database_reopens() {
+    let database = TemporaryDatabase::new();
+    let ready_path = database.path().with_extension("ready");
+    let object_id = Uuid::new_v4().to_string();
+    {
+        let mut repository = SqliteRepository::open(database.path()).unwrap();
+        repository
+            .enqueue_sync(
+                "instance-a",
+                SyncObjectType::Conversation,
+                &object_id,
+                SyncOperation::Upsert,
+                0,
+            )
+            .unwrap();
+    }
+
+    let mut worker = ChildProcess(
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "sync_worker_child_holds_a_lease_until_killed",
+                "--nocapture",
+            ])
+            .env(RESTART_DB_ENV, database.path())
+            .env(RESTART_READY_ENV, &ready_path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ready_path.exists() && Instant::now() < deadline {
+        if let Some(status) = worker.0.try_wait().unwrap() {
+            panic!("sync worker exited before claiming its lease: {status}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        ready_path.exists(),
+        "child worker should claim the queue item"
+    );
+    worker.0.kill().unwrap();
+    let status = worker.0.wait().unwrap();
+    assert!(
+        !status.success(),
+        "child worker should be terminated abruptly"
+    );
+
+    let mut restarted = SqliteRepository::open(database.path()).unwrap();
+    assert!(restarted
+        .claim_next_sync("instance-a", 99, 100)
+        .unwrap()
+        .is_none());
+    let recovered = restarted
+        .claim_next_sync("instance-a", 100, 100)
+        .unwrap()
+        .expect("restarted worker should reclaim the expired lease");
+    assert_eq!(recovered.object_id, object_id);
+    assert_eq!(recovered.attempt_count, 2);
+    assert_eq!(recovered.state, SyncQueueState::Processing);
+    assert!(restarted.mark_sync_completed(&recovered).unwrap());
+    let _ = std::fs::remove_file(ready_path);
 }
 
 #[test]
