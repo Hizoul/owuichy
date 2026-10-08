@@ -1,12 +1,10 @@
 # Keyboard UX Design
 
-**Status:** Agreed product baseline; implementation was explicitly authorized on 2026-10-08. Native visual/keyboard review remains required before feature commits.
+**Status:** Implemented in `02e601e` and visually/keyboard reviewed by the user on 2026-10-08. Automated evidence and remaining acceptance-test gaps are recorded in `ROADMAP.md`.
 
-**Reference:** `/home/mmb/git/omachat/ActionMenu.qml` for the centered floating, searchable action window.
+**Reference:** OmaChat's `ActionMenu.qml` pattern for the centered floating, searchable action window.
 
-**Current implementation checkpoints:**
-- `0d53952 feat: add keyboard conversation navigation`: retained-conversation focus, arrow navigation with a visible cursor, and Enter-to-open/focus-composer behavior.
-- `00d5082 feat: add searchable keyboard shortcut help`: centered searchable help window opened by `?`. The current window is informational; this design changes it into an executable action palette.
+The initial navigation and help commits (`0d53952`, `00d5082`) are retained in Git history. This document records the full intended behavior, including acceptance items still awaiting direct automated coverage.
 
 ## Product goals
 
@@ -46,7 +44,7 @@
 | Send / newline | Enter / Shift+Enter |
 | Stop active generation | Layered Escape behavior below |
 
-These are defaults for the first complete shortcut pass. Rebinding will be configurable; the action registry and conflict rules must remain the source of truth for both routing and palette display.
+These are the configured defaults. The shortcut registry is the source of truth for routing, conflict handling and palette display.
 
 ## `?` searchable action palette
 
@@ -90,14 +88,11 @@ Ctrl-based focus/navigation aliases are available in the composer and local sear
 - Detect and explain conflicts before saving; support reset-per-action and reset-all.
 - Keep native text editing keys intact in rename/settings fields. In the composer/local-search contexts, honor only the specifically agreed Ctrl-based aliases.
 
-## Test and implementation gates
+## Verification and remaining coverage
 
-Implement as small test-first slices; do not treat this design note as implementation approval.
-
-- QML tests cover focus/context routing, literal editor input, action enablement/reasons, transcript cursor and row actions, palette filtering/activation, draft save/restore/clear behavior, and Escape layering.
-- Storage/app-core tests verify drafts are per conversation, local-only, absent from sync payloads, removed with the conversation where appropriate, and excluded from Temporary persistence.
-- Native smoke loads the real QML module and verifies the composed route; run full workspace tests, formatter, Clippy, release build, and native smoke.
-- User reviews the native UI before feature commits. No global Hyprland bindings or desktop configuration changes are part of this work.
+- The full QML suite passes (44 tests), including list navigation, palette filtering/activation, shortcut conflict/reset handling, transcript row actions and Escape/editor routing. Rust workspace tests cover branch navigation and persistent/Temporary draft storage. Full workspace tests, formatting, Clippy, release build and native smoke passed; see `ROADMAP.md` for the exact commands and user acceptance record.
+- Storage/app-core tests cover per-conversation draft isolation, persistence across reopen, clearing, and Temporary exclusion from SQLite. Drafts live in a separate table from conversation/sync payload data, but there is no explicit test asserting remote-payload exclusion. The current QML suite does not directly exercise Main.qml's complete draft save/restore/clear lifecycle or assert single-Tab-stop/Tab/Shift+Tab traversal; those automated acceptance items remain open.
+- The user completed the native visual/keyboard review before commit `02e601e`. No global Hyprland bindings or desktop configuration changes were made.
 
 ## Deliberate exclusions
 
