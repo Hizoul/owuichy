@@ -400,7 +400,7 @@ async fn imports_remote_chat_and_persists_instance_scoped_mappings() {
 
 #[tokio::test]
 #[ignore = "requires an unlocked session Secret Service"]
-async fn transient_sync_failure_is_retried_later_without_losing_local_conversation() {
+async fn remote_create_server_error_requires_resolution_without_losing_local_conversation() {
     let (base_url, server) = start_unavailable_server();
     let (mut app, _database_cleanup, _credential_cleanup, instance_id) =
         app_with_instance(&base_url);
@@ -433,11 +433,61 @@ async fn transient_sync_failure_is_retried_later_without_losing_local_conversati
     let stored = app.load_conversation(conversation_id).unwrap().unwrap();
 
     assert!(request.starts_with("POST /api/v1/chats/new "));
-    assert_eq!(processed.state, SyncQueueState::Pending);
+    assert_eq!(processed.state, SyncQueueState::Conflict);
     assert_eq!(processed.attempt_count, 1);
-    assert_eq!(processed.last_error.as_deref(), Some("Open WebUI HTTP 503"));
-    assert!(processed.next_attempt_at_ms > queued.next_attempt_at_ms);
+    assert!(processed.last_error.as_deref().unwrap().contains("outcome"));
+    assert_eq!(processed.next_attempt_at_ms, queued.next_attempt_at_ms);
     assert_eq!(stored.id, conversation_id);
+    assert_eq!(stored.messages.len(), 1);
+}
+
+#[tokio::test]
+#[ignore = "requires an unlocked session Secret Service"]
+async fn ambiguous_remote_create_is_blocked_instead_of_automatically_retried() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let request = read_request(&mut stream);
+        drop(stream);
+        request
+    });
+    let base_url = format!("http://{address}");
+    let (mut app, _database_cleanup, _credential_cleanup, instance_id) =
+        app_with_instance(&base_url);
+    let mut conversation = app.create_conversation("Ambiguous create").unwrap();
+    app.append_message(
+        &mut conversation,
+        None,
+        MessageRole::User,
+        vec![ContentBlock::Text("Keep this local work".into())],
+        None,
+        None,
+    )
+    .unwrap();
+    let conversation_id = conversation.id;
+    app.set_conversation_sync_policy(conversation_id, SyncPolicy::Synced, Some(instance_id))
+        .unwrap();
+    let queued = app
+        .enqueue_openwebui_sync(instance_id, conversation_id)
+        .unwrap();
+
+    let processed = app
+        .process_next_openwebui_sync(instance_id, 30_000)
+        .await
+        .unwrap()
+        .unwrap();
+    let request = server.join().unwrap();
+    let stored = app.load_conversation(conversation_id).unwrap().unwrap();
+
+    assert!(request.starts_with("POST /api/v1/chats/new "));
+    assert_eq!(processed.id, queued.id);
+    assert_eq!(processed.state, SyncQueueState::Conflict);
+    assert!(processed.last_error.as_deref().unwrap().contains("outcome"));
+    assert!(stored.remote_mappings.is_empty());
     assert_eq!(stored.messages.len(), 1);
 }
 

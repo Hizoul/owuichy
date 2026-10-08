@@ -104,6 +104,8 @@ pub enum AppCoreError {
     RemoteMessageIdentityMismatch,
     #[error("remote chat changed or has no saved base; re-import or review before retrying")]
     RemoteChatDiverged,
+    #[error("remote chat creation outcome is unknown")]
+    AmbiguousRemoteCreate,
     #[error("conversation changed while synchronization was in flight")]
     ConcurrentConversationEdit,
     #[error("choose an Open WebUI instance before setting this conversation to Synced")]
@@ -920,12 +922,15 @@ impl AppCore {
                 remote_chat_id.clone()
             }
             None => {
-                let created = client.create_chat(&payload).await?;
+                let created = client
+                    .create_chat(&payload)
+                    .await
+                    .map_err(|_| AppCoreError::AmbiguousRemoteCreate)?;
                 created
                     .get("id")
                     .and_then(serde_json::Value::as_str)
                     .filter(|id| !id.is_empty())
-                    .ok_or(OpenWebUiError::MissingRemoteChatId)?
+                    .ok_or(AppCoreError::AmbiguousRemoteCreate)?
                     .to_owned()
             }
         };
@@ -1463,16 +1468,26 @@ impl AppCore {
             .map_err(|_| AppCoreError::InvalidSyncConversationId(item.object_id.clone()));
         let outcome = match local_id {
             Ok(local_id) => {
-                let selected_for_sync =
-                    self.repository
-                        .load_conversation(local_id)?
-                        .is_some_and(|conversation| {
-                            conversation.sync_policy == SyncPolicy::Synced
-                                && conversation.sync_instance_id.as_deref()
-                                    == Some(instance_id.to_string().as_str())
-                        });
+                let conversation = self.repository.load_conversation(local_id)?;
+                let selected_for_sync = conversation.as_ref().is_some_and(|conversation| {
+                    conversation.sync_policy == SyncPolicy::Synced
+                        && conversation.sync_instance_id.as_deref()
+                            == Some(instance_id.to_string().as_str())
+                });
                 if !selected_for_sync {
                     self.repository.mark_sync_completed(&item)?;
+                    return self.load_processed_sync_item(item.id);
+                }
+                let instance_key = instance_id.to_string();
+                if item.attempt_count > 1
+                    && conversation.is_some_and(|conversation| {
+                        !conversation.remote_mappings.contains_key(&instance_key)
+                    })
+                {
+                    self.repository.mark_sync_conflict(
+                        &item,
+                        "Remote chat creation outcome is unknown; check Open WebUI before resolving",
+                    )?;
                     return self.load_processed_sync_item(item.id);
                 }
                 self.sync_openwebui_conversation(instance_id, local_id)
@@ -1617,6 +1632,10 @@ fn classify_sync_failure(error: &AppCoreError) -> (SyncFailureKind, String) {
         AppCoreError::RemoteChatDiverged => (
             SyncFailureKind::Conflict,
             "Remote chat changed or has no saved base; re-import or review before retrying".into(),
+        ),
+        AppCoreError::AmbiguousRemoteCreate => (
+            SyncFailureKind::Conflict,
+            "Remote chat creation outcome is unknown; check Open WebUI before resolving".into(),
         ),
         AppCoreError::OpenWebUi(
             OpenWebUiError::ChatReadbackMismatch
