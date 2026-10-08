@@ -5,7 +5,7 @@ use omarchy_owui_openwebui_protocol::{
     openwebui_chat_title, to_openwebui_chat, OpenWebUiAuth, OpenWebUiClient, OpenWebUiError,
 };
 use omarchy_owui_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
-use omarchy_owui_storage::SyncQueueState;
+use omarchy_owui_storage::{SqliteRepository, SyncQueueState};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
@@ -1314,6 +1314,105 @@ async fn live_chat_listing_and_deletion_readback_match_server_behavior() {
     eprintln!(
         "disposable deletion readback: authenticated list absent; detail lookup confirmed absence={detail_lookup_confirmed_absence}"
     );
+    cleanup.chat_id = None;
+}
+
+#[tokio::test]
+#[ignore = "requires OWUI_API_KEY, live network, and unlocked Secret Service; creates and deletes one disposable chat"]
+async fn live_mapped_chat_remote_edit_is_pulled_by_periodic_reconciliation() {
+    let base_url =
+        std::env::var("OWUI_BASE_URL").unwrap_or_else(|_| "https://chat.mmb2.click".to_owned());
+    let api_key = std::env::var("OWUI_API_KEY").expect("OWUI_API_KEY is required");
+    let auth = || OpenWebUiAuth::ApiKey(SecretValue::new(api_key.clone()));
+    let client = Arc::new(OpenWebUiClient::new(&base_url, auth()).unwrap());
+    let database_path =
+        std::env::temp_dir().join(format!("omarchy-live-pull-{}.sqlite3", Uuid::new_v4()));
+    let _database_cleanup = TemporaryDatabase(database_path.clone());
+    let mut app = AppCore::open(&database_path).unwrap();
+    let instance = app
+        .save_openwebui_instance("Live mapped-pull probe", base_url.clone(), auth())
+        .unwrap();
+    let _credential_cleanup = CredentialCleanup(instance.credential_id);
+    let mut cleanup = RemoteChatCleanup {
+        client: client.clone(),
+        base_url: base_url.clone(),
+        list_api_key: Some(Arc::new(SecretValue::new(api_key.clone()))),
+        chat_id: None,
+    };
+
+    let mut conversation = app
+        .create_conversation(format!("Disposable mapped pull {}", Uuid::new_v4()))
+        .unwrap();
+    app.append_message(
+        &mut conversation,
+        None,
+        MessageRole::User,
+        vec![ContentBlock::Text("Original disposable message".into())],
+        None,
+        None,
+    )
+    .unwrap();
+    let conversation_id = conversation.id;
+    app.set_conversation_sync_policy(conversation_id, SyncPolicy::Synced, Some(instance.id))
+        .unwrap();
+    let upload = app
+        .process_next_openwebui_sync(instance.id, 30_000)
+        .await
+        .unwrap()
+        .expect("the disposable conversation should upload");
+    assert_eq!(upload.state, SyncQueueState::Completed);
+
+    let before = app.load_conversation(conversation_id).unwrap().unwrap();
+    let remote_chat_id = before.remote_mappings[&instance.id.to_string()].clone();
+    cleanup.chat_id = Some(remote_chat_id.clone());
+    let remote_user_id = before.messages[0].remote_mappings[&instance.id.to_string()].clone();
+    let initial_remote = client.get_chat(&remote_chat_id).await.unwrap();
+    assert_eq!(
+        initial_remote["chat"]["history"]["messages"][&remote_user_id]["content"],
+        "Original disposable message"
+    );
+
+    let externally_edited_content = "Remote edit made by the live REST probe";
+    let mut edited_chat = initial_remote["chat"].clone();
+    edited_chat["history"]["messages"][&remote_user_id]["content"] =
+        json!(externally_edited_content);
+    client
+        .update_chat(&remote_chat_id, &json!({"chat": edited_chat}))
+        .await
+        .unwrap();
+    let remote_after_edit = client.get_chat(&remote_chat_id).await.unwrap();
+    assert_eq!(
+        remote_after_edit["chat"]["history"]["messages"][&remote_user_id]["content"],
+        externally_edited_content
+    );
+
+    let reconciled = app.reconcile_openwebui_chats(instance.id).await.unwrap();
+    let after = app.load_conversation(conversation_id).unwrap().unwrap();
+    let repository = SqliteRepository::open(&database_path).unwrap();
+    let base = repository
+        .load_sync_base(&instance.id.to_string(), conversation_id)
+        .unwrap()
+        .unwrap();
+    let base_value: Value = serde_json::from_str(&base.0).unwrap();
+
+    assert!(reconciled.iter().any(|item| item.id == conversation_id));
+    assert_eq!(after.messages.len(), before.messages.len());
+    assert_eq!(after.messages[0].id, before.messages[0].id);
+    assert_eq!(
+        after.messages[0].content_blocks,
+        vec![ContentBlock::Text(externally_edited_content.into())]
+    );
+    assert_eq!(
+        after.remote_mappings[&instance.id.to_string()],
+        remote_chat_id
+    );
+    assert_eq!(base_value, remote_after_edit);
+
+    client.delete_chat(&remote_chat_id).await.unwrap();
+    let chats_after_cleanup = client.list_chats().await.unwrap();
+    assert!(!chats_after_cleanup
+        .iter()
+        .any(|chat| { chat.get("id").and_then(Value::as_str) == Some(remote_chat_id.as_str()) }));
     cleanup.chat_id = None;
 }
 
