@@ -2716,7 +2716,7 @@ where
             let now = Instant::now();
             if should_discover_remote_chats(last_discovery, now) {
                 last_discovery = Some(now);
-                match runtime.block_on(app.discover_openwebui_chats(instance_id)) {
+                match runtime.block_on(app.reconcile_openwebui_chats(instance_id)) {
                     Ok(discovered) if !discovered.is_empty() => notify(
                         "__remote_discovery__".into(),
                         "Discovered".into(),
@@ -2726,7 +2726,7 @@ where
                     Err(_) => notify(
                         "__remote_discovery__".into(),
                         "Discovery unavailable".into(),
-                        None,
+                        conversation_list_snapshot(&app).ok(),
                     ),
                 }
             }

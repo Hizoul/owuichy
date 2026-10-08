@@ -119,6 +119,73 @@ fn start_discovery_server() -> (String, JoinHandle<Vec<String>>) {
     (format!("http://{address}"), worker)
 }
 
+fn start_mapped_reconciliation_server() -> (String, JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let worker = thread::spawn(move || {
+        let responses = [
+            (
+                "GET /api/v1/chats/remote-chat-reconcile",
+                r#"{"id":"remote-chat-reconcile","chat":{"title":"Before remote edit","history":{"currentId":"remote-user","messages":{"remote-user":{"id":"remote-user","parentId":null,"childrenIds":[],"role":"user","content":"Original prompt","timestamp":1700000000}}}}}"#,
+            ),
+            ("GET /api/v1/chats/", r#"[{"id":"remote-chat-reconcile"}]"#),
+            (
+                "GET /api/v1/chats/remote-chat-reconcile",
+                r#"{"id":"remote-chat-reconcile","chat":{"title":"Remote title","history":{"currentId":"remote-assistant","messages":{"remote-user":{"id":"remote-user","parentId":null,"childrenIds":["remote-assistant"],"role":"user","content":"Original prompt","timestamp":1700000000},"remote-assistant":{"id":"remote-assistant","parentId":"remote-user","childrenIds":[],"role":"assistant","content":"Remote continuation","timestamp":1700000001}}}}}"#,
+            ),
+        ];
+        let mut requests = Vec::new();
+        for (expected, body) in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let request = read_request(&mut stream);
+            assert!(request.starts_with(expected));
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(), body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            requests.push(request);
+        }
+        requests
+    });
+    (format!("http://{address}"), worker)
+}
+
+fn start_mapped_conflict_reconciliation_server() -> (String, JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let worker = thread::spawn(move || {
+        let initial = r#"{"id":"remote-chat-reconcile","chat":{"title":"Before remote edit","history":{"currentId":"remote-user","messages":{"remote-user":{"id":"remote-user","parentId":null,"childrenIds":[],"role":"user","content":"Original prompt","timestamp":1700000000}}}}}"#;
+        let changed = r#"{"id":"remote-chat-reconcile","chat":{"title":"Remote title","history":{"currentId":"remote-assistant","messages":{"remote-user":{"id":"remote-user","parentId":null,"childrenIds":["remote-assistant"],"role":"user","content":"Original prompt","timestamp":1700000000},"remote-assistant":{"id":"remote-assistant","parentId":"remote-user","childrenIds":[],"role":"assistant","content":"Remote continuation","timestamp":1700000001}}}}}"#;
+        let responses = [
+            ("GET /api/v1/chats/remote-chat-reconcile", initial),
+            ("GET /api/v1/chats/", r#"[{"id":"remote-chat-reconcile"}]"#),
+            ("GET /api/v1/chats/remote-chat-reconcile", changed),
+            ("GET /api/v1/chats/remote-chat-reconcile", changed),
+        ];
+        let mut requests = Vec::new();
+        for (expected, body) in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let request = read_request(&mut stream);
+            assert!(request.starts_with(expected));
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(), body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            requests.push(request);
+        }
+        requests
+    });
+    (format!("http://{address}"), worker)
+}
+
 fn start_unavailable_server() -> (String, JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -343,7 +410,7 @@ async fn discovers_and_imports_new_remote_chats() {
     let (mut app, _database_cleanup, _credential_cleanup, instance_id) =
         app_with_instance(&base_url);
 
-    let discovered = app.discover_openwebui_chats(instance_id).await.unwrap();
+    let discovered = app.reconcile_openwebui_chats(instance_id).await.unwrap();
     let requests = server.join().unwrap();
 
     assert_eq!(discovered.len(), 1);
@@ -359,6 +426,64 @@ async fn discovers_and_imports_new_remote_chats() {
     );
     assert!(requests[0].starts_with("GET /api/v1/chats/?page=1&"));
     assert!(requests[1].starts_with("GET /api/v1/chats/remote-chat-discovered "));
+}
+
+#[tokio::test]
+#[ignore = "requires an unlocked session Secret Service"]
+async fn pulls_remote_updates_for_clean_mapped_chats() {
+    let (base_url, server) = start_mapped_reconciliation_server();
+    let (mut app, _database_cleanup, _credential_cleanup, instance_id) =
+        app_with_instance(&base_url);
+    let original = app
+        .import_openwebui_chat(instance_id, "remote-chat-reconcile")
+        .await
+        .unwrap();
+
+    let reconciled = app.reconcile_openwebui_chats(instance_id).await.unwrap();
+    let requests = server.join().unwrap();
+
+    assert_eq!(reconciled.len(), 1);
+    assert_eq!(reconciled[0].id, original.id);
+    assert_eq!(reconciled[0].title, "Remote title");
+    assert_eq!(reconciled[0].messages.len(), 2);
+    assert_eq!(
+        reconciled[0].messages[1].content_blocks,
+        vec![ContentBlock::Text("Remote continuation".into())]
+    );
+    assert!(requests[0].starts_with("GET /api/v1/chats/remote-chat-reconcile "));
+    assert!(requests[1].starts_with("GET /api/v1/chats/?page=1&"));
+    assert!(requests[2].starts_with("GET /api/v1/chats/remote-chat-reconcile "));
+}
+
+#[tokio::test]
+#[ignore = "requires an unlocked session Secret Service"]
+async fn remote_update_conflicts_with_local_edit_without_overwriting_it() {
+    let (base_url, server) = start_mapped_conflict_reconciliation_server();
+    let (mut app, _database_cleanup, _credential_cleanup, instance_id) =
+        app_with_instance(&base_url);
+    let conversation = app
+        .import_openwebui_chat(instance_id, "remote-chat-reconcile")
+        .await
+        .unwrap();
+    app.rename_conversation(conversation.id, "Local rename")
+        .unwrap();
+
+    let reconciled = app.reconcile_openwebui_chats(instance_id).await.unwrap();
+    assert_eq!(reconciled.len(), 1);
+    assert_eq!(reconciled[0].title, "Local rename");
+    let status = app
+        .process_next_openwebui_sync(instance_id, 120_000)
+        .await
+        .unwrap()
+        .unwrap();
+    let requests = server.join().unwrap();
+
+    assert_eq!(status.state, SyncQueueState::Conflict);
+    let local = app.load_conversation(conversation.id).unwrap().unwrap();
+    assert_eq!(local.title, "Local rename");
+    assert_eq!(local.messages.len(), 1);
+    assert!(requests[3].starts_with("GET /api/v1/chats/remote-chat-reconcile "));
+    assert!(requests.iter().all(|request| !request.starts_with("POST ")));
 }
 
 #[tokio::test]

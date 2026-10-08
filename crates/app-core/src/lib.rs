@@ -791,7 +791,7 @@ impl AppCore {
         Ok(conversation)
     }
 
-    pub async fn discover_openwebui_chats(
+    pub async fn reconcile_openwebui_chats(
         &mut self,
         instance_id: Uuid,
     ) -> Result<Vec<Conversation>, AppCoreError> {
@@ -802,26 +802,108 @@ impl AppCore {
         let client = self.openwebui_client_for_instance(&instance)?;
         let remote_chats = client.list_chats().await?;
         let instance_key = instance_id.to_string();
-        let mut discovered = Vec::new();
+        let mut reconciled = Vec::new();
         for remote_chat in remote_chats {
             let remote_chat_id = remote_chat
                 .get("id")
                 .and_then(Value::as_str)
                 .ok_or(omarchy_owui_openwebui_protocol::OpenWebUiError::MissingRemoteChatId)?
                 .to_owned();
-            if self
+            let existing = self
                 .repository
-                .load_conversation_by_remote_mapping(&instance_key, &remote_chat_id)?
-                .is_some()
-            {
-                continue;
+                .load_conversation_by_remote_mapping(&instance_key, &remote_chat_id)?;
+            if let Some(conversation) = existing {
+                if conversation.sync_policy != SyncPolicy::Synced
+                    || conversation.sync_instance_id.as_deref() != Some(instance_key.as_str())
+                {
+                    continue;
+                }
+                let original_updated_at_ms = conversation.updated_at_ms;
+                let original_queue_generation = self
+                    .openwebui_sync_status(instance_id, conversation.id)?
+                    .map(|item| item.generation);
+                let remote_chat = client.get_chat(&remote_chat_id).await?;
+                let Some(conversation) = self.repository.load_conversation(conversation.id)? else {
+                    continue;
+                };
+                if conversation.sync_policy != SyncPolicy::Synced
+                    || conversation.sync_instance_id.as_deref() != Some(instance_key.as_str())
+                    || conversation
+                        .remote_mappings
+                        .get(&instance_key)
+                        .map(String::as_str)
+                        != Some(remote_chat_id.as_str())
+                {
+                    continue;
+                }
+                let Some((base_json, observed_at_ms)) = self
+                    .repository
+                    .load_sync_base(&instance_key, conversation.id)?
+                else {
+                    if self
+                        .openwebui_sync_status(instance_id, conversation.id)?
+                        .is_none_or(|item| item.state != SyncQueueState::Conflict)
+                    {
+                        self.repository.enqueue_sync(
+                            &instance_key,
+                            SyncObjectType::Conversation,
+                            &conversation.id.to_string(),
+                            SyncOperation::Upsert,
+                            now_ms(),
+                        )?;
+                    }
+                    reconciled.push(conversation);
+                    continue;
+                };
+                let base: Value = serde_json::from_str(&base_json)?;
+                if remote_chat == base {
+                    continue;
+                }
+                if conversation
+                    .messages
+                    .iter()
+                    .any(|message| message.generation_state() == Some(GenerationState::Running))
+                {
+                    continue;
+                }
+                let current_queue_item =
+                    self.openwebui_sync_status(instance_id, conversation.id)?;
+                let queued_state = current_queue_item.as_ref().map(|item| item.state);
+                let current_queue_generation = current_queue_item.map(|item| item.generation);
+                let local_changes_pending = conversation.updated_at_ms != original_updated_at_ms
+                    || current_queue_generation != original_queue_generation
+                    || conversation.updated_at_ms > observed_at_ms
+                    || queued_state.is_some_and(|state| state != SyncQueueState::Completed);
+                if local_changes_pending {
+                    if queued_state != Some(SyncQueueState::Conflict) {
+                        self.repository.enqueue_sync(
+                            &instance_key,
+                            SyncObjectType::Conversation,
+                            &conversation.id.to_string(),
+                            SyncOperation::Upsert,
+                            now_ms(),
+                        )?;
+                    }
+                    reconciled.push(conversation);
+                    continue;
+                }
+                let updated = from_openwebui_chat(&remote_chat, &instance_key, Some(conversation))?;
+                self.repository.save_conversation(&updated)?;
+                self.repository.save_sync_base(
+                    &instance_key,
+                    updated.id,
+                    &remote_chat.to_string(),
+                    now_ms(),
+                )?;
+                reconciled.push(updated);
+            } else {
+                reconciled.push(
+                    self.import_openwebui_chat(instance_id, &remote_chat_id)
+                        .await?,
+                );
             }
-            discovered.push(
-                self.import_openwebui_chat(instance_id, &remote_chat_id)
-                    .await?,
-            );
         }
-        Ok(discovered)
+        Ok(reconciled)
     }
 
     pub async fn refresh_openwebui_conversation_title(
