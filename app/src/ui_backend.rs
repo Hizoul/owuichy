@@ -2661,19 +2661,19 @@ where
         return;
     }
     thread::spawn(move || {
-        let mut app = match database_file()
-            .and_then(|path| AppCore::open(path).map_err(|error| error.to_string()))
-        {
-            Ok(app) => app,
-            Err(_) => return,
-        };
-        let runtime = match tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        {
-            Ok(runtime) => runtime,
-            Err(_) => return,
-        };
+        let (mut app, runtime) = retry_sync_worker_startup(
+            || {
+                let app = database_file()
+                    .and_then(|path| AppCore::open(path).map_err(|error| error.to_string()))?;
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|error| error.to_string())?;
+                Ok((app, runtime))
+            },
+            |_| notify(String::new(), "Error".into(), Vec::new()),
+            thread::sleep,
+        );
         loop {
             match runtime.block_on(app.process_next_openwebui_sync(instance_id, 120_000)) {
                 Ok(Some(item)) => {
@@ -2697,6 +2697,22 @@ where
             }
         }
     });
+}
+
+fn retry_sync_worker_startup<T>(
+    mut initialize: impl FnMut() -> Result<T, String>,
+    mut report_error: impl FnMut(&str),
+    mut pause: impl FnMut(Duration),
+) -> T {
+    loop {
+        match initialize() {
+            Ok(value) => return value,
+            Err(error) => {
+                report_error(&error);
+                pause(Duration::from_secs(5));
+            }
+        }
+    }
 }
 
 #[cfg(debug_assertions)]
@@ -3217,8 +3233,8 @@ mod tests {
     use super::{
         clear_pending_text_attachments, current_generation_owner, generation_owner_is_alive,
         integration_enabled, is_bar_activation, new_conversation_defaults, parse_omarchy_palette,
-        pending_text_attachments, read_text_attachment, render_message, stage_text_attachment,
-        AppCore, MAX_PENDING_TEXT_ATTACHMENTS, MAX_TEXT_ATTACHMENT_BYTES,
+        pending_text_attachments, read_text_attachment, render_message, retry_sync_worker_startup,
+        stage_text_attachment, AppCore, MAX_PENDING_TEXT_ATTACHMENTS, MAX_TEXT_ATTACHMENT_BYTES,
     };
     use conversation_model::{
         ContentBlock, ConversationId, GenerationRoute, GenerationState, Message, MessageId,
@@ -3249,6 +3265,28 @@ mod tests {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
+    }
+
+    #[test]
+    fn sync_worker_startup_retries_and_reports_initialization_failure() {
+        let attempts = std::cell::Cell::new(0);
+        let errors = std::cell::RefCell::new(Vec::new());
+        let value = retry_sync_worker_startup(
+            || {
+                attempts.set(attempts.get() + 1);
+                if attempts.get() == 1 {
+                    Err("database unavailable".to_owned())
+                } else {
+                    Ok("ready")
+                }
+            },
+            |error| errors.borrow_mut().push(error.to_owned()),
+            |_| {},
+        );
+
+        assert_eq!(value, "ready");
+        assert_eq!(attempts.get(), 2);
+        assert_eq!(&*errors.borrow(), &["database unavailable"]);
     }
 
     #[test]
