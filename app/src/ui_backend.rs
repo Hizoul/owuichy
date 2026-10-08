@@ -17,7 +17,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 static ACTIVE_CANCEL: OnceLock<Mutex<Option<tokio::sync::watch::Sender<bool>>>> = OnceLock::new();
@@ -1037,11 +1037,26 @@ impl qobject::AppBackend {
                     });
                     for instance_id in worker_ids {
                         let worker_qt_thread = qt_thread.clone();
-                        start_sync_worker(instance_id, move |conversation_id, state, states| {
+                        start_sync_worker(instance_id, move |conversation_id, state, snapshot| {
                             let _ = worker_qt_thread.queue(move |mut backend| {
-                                backend
-                                    .as_mut()
-                                    .set_conversation_sync_states(to_qstring_list(states));
+                                if let Some(snapshot) = snapshot {
+                                    backend
+                                        .as_mut()
+                                        .set_conversation_titles(to_qstring_list(snapshot.titles));
+                                    backend
+                                        .as_mut()
+                                        .set_conversation_ids(to_qstring_list(snapshot.ids));
+                                    backend.as_mut().set_conversation_sync_states(
+                                        to_qstring_list(snapshot.states),
+                                    );
+                                }
+                                if conversation_id == "__remote_discovery__"
+                                    && state == "Discovery unavailable"
+                                {
+                                    backend.as_mut().set_status(QString::from(
+                                        "Open WebUI discovery unavailable; local history remains available",
+                                    ));
+                                }
                                 if backend.active_conversation_id().to_string() == conversation_id {
                                     backend
                                         .as_mut()
@@ -1204,11 +1219,26 @@ impl qobject::AppBackend {
             });
             if let Some(instance_id) = worker_id {
                 let worker_qt_thread = qt_thread.clone();
-                start_sync_worker(instance_id, move |conversation_id, state, states| {
+                start_sync_worker(instance_id, move |conversation_id, state, snapshot| {
                     let _ = worker_qt_thread.queue(move |mut backend| {
-                        backend
-                            .as_mut()
-                            .set_conversation_sync_states(to_qstring_list(states));
+                        if let Some(snapshot) = snapshot {
+                            backend
+                                .as_mut()
+                                .set_conversation_titles(to_qstring_list(snapshot.titles));
+                            backend
+                                .as_mut()
+                                .set_conversation_ids(to_qstring_list(snapshot.ids));
+                            backend
+                                .as_mut()
+                                .set_conversation_sync_states(to_qstring_list(snapshot.states));
+                        }
+                        if conversation_id == "__remote_discovery__"
+                            && state == "Discovery unavailable"
+                        {
+                            backend.as_mut().set_status(QString::from(
+                                "Open WebUI discovery unavailable; local history remains available",
+                            ));
+                        }
                         if backend.active_conversation_id().to_string() == conversation_id {
                             backend
                                 .as_mut()
@@ -2623,6 +2653,13 @@ struct ConversationListSnapshot {
     states: Vec<String>,
 }
 
+const REMOTE_CHAT_DISCOVERY_INTERVAL: Duration = Duration::from_secs(60);
+
+fn should_discover_remote_chats(last_discovery: Option<Instant>, now: Instant) -> bool {
+    last_discovery
+        .is_none_or(|last| now.saturating_duration_since(last) >= REMOTE_CHAT_DISCOVERY_INTERVAL)
+}
+
 fn conversation_list_snapshot(app: &AppCore) -> Result<ConversationListSnapshot, String> {
     let conversations = app
         .list_conversations(200)
@@ -2648,7 +2685,7 @@ fn conversation_list_snapshot(app: &AppCore) -> Result<ConversationListSnapshot,
 
 fn start_sync_worker<F>(instance_id: Uuid, mut notify: F)
 where
-    F: FnMut(String, String, Vec<String>) + Send + 'static,
+    F: FnMut(String, String, Option<ConversationListSnapshot>) + Send + 'static,
 {
     static WORKERS: std::sync::OnceLock<std::sync::Mutex<HashSet<Uuid>>> =
         std::sync::OnceLock::new();
@@ -2671,27 +2708,39 @@ where
                     .map_err(|error| error.to_string())?;
                 Ok((app, runtime))
             },
-            |_| notify(String::new(), "Error".into(), Vec::new()),
+            |_| notify(String::new(), "Error".into(), None),
             thread::sleep,
         );
+        let mut last_discovery = None;
         loop {
+            let now = Instant::now();
+            if should_discover_remote_chats(last_discovery, now) {
+                last_discovery = Some(now);
+                match runtime.block_on(app.discover_openwebui_chats(instance_id)) {
+                    Ok(discovered) if !discovered.is_empty() => notify(
+                        "__remote_discovery__".into(),
+                        "Discovered".into(),
+                        conversation_list_snapshot(&app).ok(),
+                    ),
+                    Ok(_) => {}
+                    Err(_) => notify(
+                        "__remote_discovery__".into(),
+                        "Discovery unavailable".into(),
+                        None,
+                    ),
+                }
+            }
             match runtime.block_on(app.process_next_openwebui_sync(instance_id, 120_000)) {
                 Ok(Some(item)) => {
-                    let states = app
-                        .list_conversations(200)
-                        .ok()
-                        .and_then(|summaries| {
-                            summaries
-                                .iter()
-                                .map(|summary| conversation_sync_status(&app, summary).ok())
-                                .collect::<Option<Vec<_>>>()
-                        })
-                        .unwrap_or_default();
-                    notify(item.object_id, queue_state_label(item.state).into(), states);
+                    notify(
+                        item.object_id,
+                        queue_state_label(item.state).into(),
+                        conversation_list_snapshot(&app).ok(),
+                    );
                 }
                 Ok(None) => thread::sleep(Duration::from_secs(5)),
                 Err(_) => {
-                    notify(String::new(), "Error".into(), Vec::new());
+                    notify(String::new(), "Error".into(), None);
                     thread::sleep(Duration::from_secs(5));
                 }
             }
@@ -3234,7 +3283,8 @@ mod tests {
         clear_pending_text_attachments, current_generation_owner, generation_owner_is_alive,
         integration_enabled, is_bar_activation, new_conversation_defaults, parse_omarchy_palette,
         pending_text_attachments, read_text_attachment, render_message, retry_sync_worker_startup,
-        stage_text_attachment, AppCore, MAX_PENDING_TEXT_ATTACHMENTS, MAX_TEXT_ATTACHMENT_BYTES,
+        should_discover_remote_chats, stage_text_attachment, AppCore, MAX_PENDING_TEXT_ATTACHMENTS,
+        MAX_TEXT_ATTACHMENT_BYTES,
     };
     use conversation_model::{
         ContentBlock, ConversationId, GenerationRoute, GenerationState, Message, MessageId,
@@ -3287,6 +3337,20 @@ mod tests {
         assert_eq!(value, "ready");
         assert_eq!(attempts.get(), 2);
         assert_eq!(&*errors.borrow(), &["database unavailable"]);
+    }
+
+    #[test]
+    fn remote_chat_discovery_is_immediate_then_periodic() {
+        let start = Instant::now();
+        assert!(should_discover_remote_chats(None, start));
+        assert!(!should_discover_remote_chats(
+            Some(start),
+            start + Duration::from_secs(59)
+        ));
+        assert!(should_discover_remote_chats(
+            Some(start),
+            start + Duration::from_secs(60)
+        ));
     }
 
     #[test]
