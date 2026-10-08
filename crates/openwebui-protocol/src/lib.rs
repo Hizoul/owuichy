@@ -43,6 +43,8 @@ pub enum OpenWebUiError {
     SearchTaskTimeout,
     #[error("Open WebUI Search task response did not contain task_ids")]
     MissingSearchTaskIds,
+    #[error("Open WebUI chat list exceeded the pagination safety bound")]
+    ChatListPaginationLimit,
     #[error("Open WebUI model response did not contain a model list")]
     MissingModels,
     #[error("Open WebUI model response contained an entry without an id")]
@@ -414,6 +416,47 @@ impl OpenWebUiClient {
             });
         }
         Ok(response.json().await?)
+    }
+
+    pub async fn list_chats(&self) -> Result<Vec<Value>, OpenWebUiError> {
+        const PAGE_SIZE: usize = 60;
+        const MAX_PAGES: usize = 1000;
+
+        let token = self.bearer_token().await?;
+        let endpoint = self.base_url.join("api/v1/chats/")?;
+        let mut chats = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let response = self
+                .client
+                .get(endpoint.clone())
+                .bearer_auth(token.expose_secret())
+                .query(&[
+                    ("page", page.to_string()),
+                    ("include_folders", "true".to_owned()),
+                    ("include_pinned", "true".to_owned()),
+                ])
+                .send()
+                .await?;
+            if !response.status().is_success() {
+                return Err(OpenWebUiError::HttpStatus {
+                    endpoint: "api/v1/chats/",
+                    status: response.status().as_u16(),
+                });
+            }
+            let page_chats: Vec<Value> = response.json().await?;
+            if page_chats
+                .iter()
+                .any(|chat| chat.get("id").and_then(Value::as_str).is_none())
+            {
+                return Err(OpenWebUiError::MissingRemoteChatId);
+            }
+            let is_last_page = page_chats.len() < PAGE_SIZE;
+            chats.extend(page_chats);
+            if is_last_page {
+                return Ok(chats);
+            }
+        }
+        Err(OpenWebUiError::ChatListPaginationLimit)
     }
 
     pub async fn create_chat(&self, payload: &Value) -> Result<Value, OpenWebUiError> {

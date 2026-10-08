@@ -141,3 +141,78 @@ async fn delete_chat_distinguishes_absence_from_success() {
         .iter()
         .all(|request| request.starts_with("DELETE /api/v1/chats/remote-chat-1 ")));
 }
+
+#[tokio::test]
+async fn lists_all_chat_pages_with_folders_and_pinned_chats_included() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let mut requests = Vec::new();
+        let first_page = serde_json::to_string(
+            &(0..60)
+                .map(|index| json!({"id": format!("chat-{index}")}))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        for (page, body) in [(1, first_page), (2, r#"[{"id":"chat-60"}]"#.to_owned())] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_request(&mut stream);
+            assert!(request.starts_with(&format!("GET /api/v1/chats/?page={page}&")));
+            requests.push(request);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(), body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+        requests
+    });
+    let client = OpenWebUiClient::new(
+        &format!("http://{address}"),
+        OpenWebUiAuth::ApiKey(SecretValue::new("synthetic-api-key")),
+    )
+    .unwrap();
+
+    let chats = client.list_chats().await.unwrap();
+    let requests = server.join().unwrap();
+
+    assert_eq!(chats.len(), 61);
+    assert_eq!(chats.last().unwrap()["id"], "chat-60");
+    assert!(requests.iter().all(|request| request
+        .to_ascii_lowercase()
+        .contains("authorization: bearer ")));
+    assert!(requests
+        .iter()
+        .all(|request| request.contains("include_folders=true")));
+    assert!(requests
+        .iter()
+        .all(|request| request.contains("include_pinned=true")));
+}
+
+#[tokio::test]
+async fn rejects_chat_list_entries_without_ids_instead_of_returning_partial_results() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let request = read_request(&mut stream);
+        assert!(request.starts_with("GET /api/v1/chats/?page=1&"));
+        let body = r#"[{"id":"chat-1"},{"title":"missing-id"}]"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(), body
+        );
+        stream.write_all(response.as_bytes()).unwrap();
+    });
+    let client = OpenWebUiClient::new(
+        &format!("http://{address}"),
+        OpenWebUiAuth::ApiKey(SecretValue::new("synthetic-api-key")),
+    )
+    .unwrap();
+
+    assert!(matches!(
+        client.list_chats().await,
+        Err(OpenWebUiError::MissingRemoteChatId)
+    ));
+    server.join().unwrap();
+}
