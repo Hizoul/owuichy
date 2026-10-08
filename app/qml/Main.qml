@@ -115,7 +115,7 @@ ApplicationWindow {
                 root.smokeTitleSeeded = true
                 root.backend.presentWindow()
             }
-            const row = conversationList.itemAtIndex(0)
+            const row = conversationList.listView.itemAtIndex(0)
             if (!row)
                 return
             if (!row.titleTextTruncated && row.titleLineCount >= 2)
@@ -393,38 +393,20 @@ ApplicationWindow {
                         repeat: false
                         onTriggered: root.backend.searchConversations(localSearchField.text)
                     }
-                    ListView {
+                    KeyboardConversationList {
                         id: conversationList
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        clip: true
                         visible: localSearchField.text.trim().length === 0
-                        model: root.backend.conversation_titles
-                        delegate: ItemDelegate {
-                            required property int index
-                            required property string modelData
-                            property bool titleTextTruncated: titleTextLabel.truncated
-                            property int titleLineCount: titleTextLabel.lineCount
-                            width: conversationList.width
-                            contentItem: RowLayout {
-                                Label {
-                                    id: titleTextLabel
-                                    Layout.fillWidth: true
-                                    text: modelData
-                                    color: root.themeForeground
-                                    wrapMode: Text.Wrap
-                                    maximumLineCount: 2
-                                }
-                                Label {
-                                    text: root.backend.conversation_sync_states.length > index
-                                        ? root.backend.conversation_sync_states[index] : ""
-                                    color: root.themeMuted
-                                    font.pixelSize: 10
-                                }
-                            }
-                            highlighted: root.backend.active_conversation_id === root.backend.conversation_ids[index]
-                            onClicked: root.backend.selectConversation(root.backend.conversation_ids[index])
-                        }
+                        titles: root.backend.conversation_titles
+                        conversationIds: root.backend.conversation_ids
+                        syncStates: root.backend.conversation_sync_states
+                        activeConversationId: root.backend.active_conversation_id
+                        composerTarget: composer
+                        foreground: root.themeForeground
+                        muted: root.themeMuted
+                        accent: root.themeAccent
+                        onActivated: function(id) { root.backend.selectConversation(id) }
                     }
                     ListView {
                         id: localSearchList

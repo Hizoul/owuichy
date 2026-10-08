@@ -3,6 +3,14 @@ set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 qmake_path="${QMAKE:-/usr/bin/qmake6}"
+qt_bin_dir="$("$qmake_path" -query QT_INSTALL_BINS)"
+qmltestrunner="$qt_bin_dir/qmltestrunner"
+if [[ ! -x "$qmltestrunner" ]]; then
+    printf 'Qt Quick Test runner not found: %s\n' "$qmltestrunner" >&2
+    exit 1
+fi
+QT_QPA_PLATFORM=offscreen "$qmltestrunner" \
+    -input "$repo_root/app/tests/qml" -v1
 test_data="$(mktemp -d)"
 trap 'rm -rf "$test_data"' EXIT
 export XDG_CONFIG_HOME="$test_data/config"

@@ -1,8 +1,12 @@
 use cxx_qt_build::{CxxQtBuilder, QmlModule};
 
 fn main() {
-    CxxQtBuilder::new_qml_module(QmlModule::new("org.omarchy.owui").qml_file("qml/Main.qml"))
-        .qt_module("Network")
-        .files(["src/ui_backend.rs"])
-        .build();
+    CxxQtBuilder::new_qml_module(
+        QmlModule::new("org.omarchy.owui")
+            .qml_file("qml/Main.qml")
+            .qml_file("qml/KeyboardConversationList.qml"),
+    )
+    .qt_module("Network")
+    .files(["src/ui_backend.rs"])
+    .build();
 }
