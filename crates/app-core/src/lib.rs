@@ -791,6 +791,39 @@ impl AppCore {
         Ok(conversation)
     }
 
+    pub async fn discover_openwebui_chats(
+        &mut self,
+        instance_id: Uuid,
+    ) -> Result<Vec<Conversation>, AppCoreError> {
+        let instance = self
+            .repository
+            .load_openwebui_instance(instance_id)?
+            .ok_or(AppCoreError::OpenWebUiInstanceNotFound(instance_id))?;
+        let client = self.openwebui_client_for_instance(&instance)?;
+        let remote_chats = client.list_chats().await?;
+        let instance_key = instance_id.to_string();
+        let mut discovered = Vec::new();
+        for remote_chat in remote_chats {
+            let remote_chat_id = remote_chat
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or(omarchy_owui_openwebui_protocol::OpenWebUiError::MissingRemoteChatId)?
+                .to_owned();
+            if self
+                .repository
+                .load_conversation_by_remote_mapping(&instance_key, &remote_chat_id)?
+                .is_some()
+            {
+                continue;
+            }
+            discovered.push(
+                self.import_openwebui_chat(instance_id, &remote_chat_id)
+                    .await?,
+            );
+        }
+        Ok(discovered)
+    }
+
     pub async fn refresh_openwebui_conversation_title(
         &mut self,
         instance_id: Uuid,

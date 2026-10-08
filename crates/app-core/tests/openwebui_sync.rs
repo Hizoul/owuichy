@@ -88,6 +88,37 @@ fn start_import_server() -> (String, JoinHandle<Vec<String>>) {
     (format!("http://{address}"), worker)
 }
 
+fn start_discovery_server() -> (String, JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let worker = thread::spawn(move || {
+        let responses = [
+            ("GET /api/v1/chats/", r#"[{"id":"remote-chat-discovered"}]"#),
+            (
+                "GET /api/v1/chats/remote-chat-discovered",
+                r#"{"id":"remote-chat-discovered","chat":{"title":"Discovered remotely","history":{"currentId":"remote-message","messages":{"remote-message":{"id":"remote-message","parentId":null,"childrenIds":[],"role":"user","content":"From another client","timestamp":1700000000}}}}}"#,
+            ),
+        ];
+        let mut requests = Vec::new();
+        for (expected, body) in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let request = read_request(&mut stream);
+            assert!(request.starts_with(expected));
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(), body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            requests.push(request);
+        }
+        requests
+    });
+    (format!("http://{address}"), worker)
+}
+
 fn start_unavailable_server() -> (String, JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -303,6 +334,31 @@ fn app_with_instance(base_url: &str) -> (AppCore, TemporaryDatabase, CredentialC
         CredentialCleanup(instance.credential_id),
         instance.id,
     )
+}
+
+#[tokio::test]
+#[ignore = "requires an unlocked session Secret Service"]
+async fn discovers_and_imports_new_remote_chats() {
+    let (base_url, server) = start_discovery_server();
+    let (mut app, _database_cleanup, _credential_cleanup, instance_id) =
+        app_with_instance(&base_url);
+
+    let discovered = app.discover_openwebui_chats(instance_id).await.unwrap();
+    let requests = server.join().unwrap();
+
+    assert_eq!(discovered.len(), 1);
+    assert_eq!(discovered[0].title, "Discovered remotely");
+    assert_eq!(
+        discovered[0].remote_mappings[&instance_id.to_string()],
+        "remote-chat-discovered"
+    );
+    assert_eq!(discovered[0].messages.len(), 1);
+    assert_eq!(
+        discovered[0].messages[0].content_blocks,
+        vec![ContentBlock::Text("From another client".into())]
+    );
+    assert!(requests[0].starts_with("GET /api/v1/chats/?page=1&"));
+    assert!(requests[1].starts_with("GET /api/v1/chats/remote-chat-discovered "));
 }
 
 #[tokio::test]
