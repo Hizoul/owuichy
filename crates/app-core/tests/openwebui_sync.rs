@@ -9,10 +9,43 @@ use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
+
+const REMOTE_CREATE_DB_ENV: &str = "OMARCHY_OWUI_REMOTE_CREATE_DB";
+const REMOTE_CREATE_INSTANCE_ENV: &str = "OMARCHY_OWUI_REMOTE_CREATE_INSTANCE";
+
+#[tokio::test]
+async fn remote_create_worker_child_waits_for_create_response() {
+    let (Ok(database_path), Ok(instance_id)) = (
+        std::env::var(REMOTE_CREATE_DB_ENV),
+        std::env::var(REMOTE_CREATE_INSTANCE_ENV),
+    ) else {
+        return;
+    };
+    let instance_id = Uuid::parse_str(&instance_id).unwrap();
+    let mut app = AppCore::open(database_path).unwrap();
+    let result = app
+        .process_next_openwebui_sync(instance_id, 1)
+        .await
+        .unwrap();
+    assert!(
+        result.is_some(),
+        "child should send the queued create request"
+    );
+}
+
+struct SyncWorkerChild(Child);
+
+impl Drop for SyncWorkerChild {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
 
 struct TemporaryDatabase(PathBuf);
 
@@ -1545,6 +1578,126 @@ async fn remote_create_recovery_after_restart_conflicts_without_posting_again() 
         .is_none());
     assert!(stored.remote_mappings.is_empty());
     assert_eq!(stored.title, "Edited while recovering");
+    assert_eq!(stored.messages.len(), 1);
+}
+
+#[tokio::test]
+#[ignore = "requires an unlocked session Secret Service"]
+async fn remote_create_crash_after_server_acceptance_does_not_post_again_after_restart() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (first_post_tx, first_post_rx) = mpsc::channel();
+    let (shutdown_tx, shutdown_rx) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let (mut first_stream, _) = listener.accept().unwrap();
+        first_stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let first_request = read_request(&mut first_stream);
+        first_post_tx.send(first_request.clone()).unwrap();
+        let mut requests = vec![first_request];
+        listener.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if shutdown_rx.try_recv().is_ok() || Instant::now() >= deadline {
+                break;
+            }
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(2)))
+                        .unwrap();
+                    requests.push(read_request(&mut stream));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("mock listener failed: {error}"),
+            }
+        }
+        drop(first_stream);
+        requests
+    });
+    let base_url = format!("http://{address}");
+    let database_path = std::env::temp_dir().join(format!(
+        "omarchy-openwebui-create-kill-{}.sqlite3",
+        Uuid::new_v4()
+    ));
+    let _database_cleanup = TemporaryDatabase(database_path.clone());
+    let mut app = AppCore::open(&database_path).unwrap();
+    let instance = app
+        .save_openwebui_instance(
+            "Mock Open WebUI",
+            &base_url,
+            OpenWebUiAuth::ApiKey(SecretValue::new("synthetic-api-key")),
+        )
+        .unwrap();
+    let _credential_cleanup = CredentialCleanup(instance.credential_id);
+    let mut conversation = app.create_conversation("Create crash recovery").unwrap();
+    app.append_message(
+        &mut conversation,
+        None,
+        MessageRole::User,
+        vec![ContentBlock::Text("Preserve after lost response".into())],
+        None,
+        None,
+    )
+    .unwrap();
+    let conversation_id = conversation.id;
+    app.set_conversation_sync_policy(conversation_id, SyncPolicy::Synced, Some(instance.id))
+        .unwrap();
+    let queued = app
+        .enqueue_openwebui_sync(instance.id, conversation_id)
+        .unwrap();
+    drop(app);
+
+    let mut child = SyncWorkerChild(
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "remote_create_worker_child_waits_for_create_response",
+                "--nocapture",
+            ])
+            .env(REMOTE_CREATE_DB_ENV, &database_path)
+            .env(REMOTE_CREATE_INSTANCE_ENV, instance.id.to_string())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let accepted_request = first_post_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("mock server should receive the first create POST");
+    assert!(accepted_request.starts_with("POST /api/v1/chats/new "));
+    child.0.kill().unwrap();
+    assert!(!child.0.wait().unwrap().success());
+    thread::sleep(Duration::from_millis(10));
+
+    let mut restarted_app = AppCore::open(&database_path).unwrap();
+    let recovered = restarted_app
+        .process_next_openwebui_sync(instance.id, 30_000)
+        .await
+        .unwrap()
+        .expect("restarted worker should resolve the expired lease");
+    shutdown_tx.send(()).unwrap();
+    let requests = server.join().unwrap();
+    let stored = restarted_app
+        .load_conversation(conversation_id)
+        .unwrap()
+        .unwrap();
+    let repository = SqliteRepository::open(&database_path).unwrap();
+
+    assert_eq!(requests.len(), 1, "recovery sent a duplicate request");
+    assert_eq!(requests[0], accepted_request);
+    assert_eq!(recovered.id, queued.id);
+    assert_eq!(recovered.state, SyncQueueState::Conflict);
+    assert!(recovered
+        .last_error
+        .as_deref()
+        .unwrap()
+        .contains("outcome is unknown"));
+    assert!(repository.remote_create_started(queued.id).unwrap());
+    assert!(stored.remote_mappings.is_empty());
     assert_eq!(stored.messages.len(), 1);
 }
 
