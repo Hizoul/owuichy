@@ -1260,6 +1260,64 @@ async fn live_openwebui_generation_imports_structured_reasoning() {
 }
 
 #[tokio::test]
+#[ignore = "requires OWUI_API_KEY and live network; creates and deletes one disposable chat"]
+async fn live_chat_listing_and_deletion_readback_match_server_behavior() {
+    let base_url =
+        std::env::var("OWUI_BASE_URL").unwrap_or_else(|_| "https://chat.mmb2.click".to_owned());
+    let api_key = std::env::var("OWUI_API_KEY").expect("OWUI_API_KEY is required");
+    let client = Arc::new(
+        OpenWebUiClient::new(
+            &base_url,
+            OpenWebUiAuth::ApiKey(SecretValue::new(api_key.clone())),
+        )
+        .unwrap(),
+    );
+    let mut conversation = Conversation::new(format!(
+        "Disposable listing/deletion probe {}",
+        Uuid::new_v4()
+    ));
+    conversation
+        .append_message(
+            None,
+            MessageRole::User,
+            vec![ContentBlock::Text(
+                "Disposable API compatibility probe.".into(),
+            )],
+            None,
+            None,
+        )
+        .unwrap();
+    let payload = to_openwebui_chat(&conversation, "nemotron-3-nano:30b", &HashMap::new()).unwrap();
+    let created = client.create_chat(&payload).await.unwrap();
+    let chat_id = created["id"].as_str().expect("created chat ID").to_owned();
+    let mut cleanup = RemoteChatCleanup {
+        client: client.clone(),
+        base_url: base_url.clone(),
+        list_api_key: Some(Arc::new(SecretValue::new(api_key))),
+        chat_id: Some(chat_id.clone()),
+    };
+
+    let listed = client.list_chats().await.unwrap();
+    assert!(listed
+        .iter()
+        .any(|chat| chat.get("id").and_then(Value::as_str) == Some(&chat_id)));
+    client.delete_chat(&chat_id).await.unwrap();
+    let detail_lookup_confirmed_absence = match client.get_chat_if_exists(&chat_id).await {
+        Ok(None) => true,
+        Err(OpenWebUiError::HttpStatus { status: 401, .. }) => false,
+        _ => panic!("post-delete chat lookup returned an unexpected result"),
+    };
+    let after_delete = client.list_chats().await.unwrap();
+    assert!(!after_delete
+        .iter()
+        .any(|chat| chat.get("id").and_then(Value::as_str) == Some(&chat_id)));
+    eprintln!(
+        "disposable deletion readback: authenticated list absent; detail lookup confirmed absence={detail_lookup_confirmed_absence}"
+    );
+    cleanup.chat_id = None;
+}
+
+#[tokio::test]
 async fn cleanup_confirms_absence_from_authenticated_chat_list_after_detail_401() {
     let (base_url, worker) = start_cleanup_verification_server();
     let client = OpenWebUiClient::new(
