@@ -364,6 +364,18 @@ pub mod qobject {
         fn select_conversation(self: Pin<&mut AppBackend>, conversation_id: QString);
 
         #[qinvokable]
+        #[cxx_name = "saveComposerDraft"]
+        fn save_composer_draft(self: Pin<&mut AppBackend>, conversation_id: QString, text: QString);
+
+        #[qinvokable]
+        #[cxx_name = "loadComposerDraft"]
+        fn load_composer_draft(self: Pin<&mut AppBackend>, conversation_id: QString) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "clearComposerDraft"]
+        fn clear_composer_draft(self: Pin<&mut AppBackend>, conversation_id: QString);
+
+        #[qinvokable]
         #[cxx_name = "prepareUserEdit"]
         fn prepare_user_edit(self: Pin<&mut AppBackend>, message_index: i32);
 
@@ -387,6 +399,22 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "navigateActiveBranch"]
         fn navigate_active_branch(self: Pin<&mut AppBackend>, direction: i32);
+
+        #[qinvokable]
+        #[cxx_name = "navigateBranchAtMessage"]
+        fn navigate_branch_at_message(
+            self: Pin<&mut AppBackend>,
+            message_index: i32,
+            direction: i32,
+        );
+
+        #[qinvokable]
+        #[cxx_name = "canNavigateBranchAtMessage"]
+        fn can_navigate_branch_at_message(
+            self: Pin<&mut AppBackend>,
+            message_index: i32,
+            direction: i32,
+        ) -> bool;
 
         #[qinvokable]
         #[cxx_name = "saveProviderProfile"]
@@ -1811,6 +1839,52 @@ impl qobject::AppBackend {
         });
     }
 
+    pub fn save_composer_draft(mut self: Pin<&mut Self>, conversation_id: QString, text: QString) {
+        let result = Uuid::parse_str(&conversation_id.to_string())
+            .map(ConversationId)
+            .map_err(|error| error.to_string())
+            .and_then(|id| {
+                let mut app = AppCore::open(database_file()?).map_err(|error| error.to_string())?;
+                app.save_composer_draft(id, &text.to_string())
+                    .map_err(|error| error.to_string())
+            });
+        if let Err(error) = result {
+            self.as_mut().set_status(QString::from(error.as_str()));
+        }
+    }
+
+    pub fn load_composer_draft(mut self: Pin<&mut Self>, conversation_id: QString) -> QString {
+        let result = Uuid::parse_str(&conversation_id.to_string())
+            .map(ConversationId)
+            .map_err(|error| error.to_string())
+            .and_then(|id| {
+                let app = AppCore::open(database_file()?).map_err(|error| error.to_string())?;
+                app.composer_draft(id).map_err(|error| error.to_string())
+            });
+        match result {
+            Ok(Some(text)) => QString::from(text.as_str()),
+            Ok(None) => QString::default(),
+            Err(error) => {
+                self.as_mut().set_status(QString::from(error.as_str()));
+                QString::default()
+            }
+        }
+    }
+
+    pub fn clear_composer_draft(mut self: Pin<&mut Self>, conversation_id: QString) {
+        let result = Uuid::parse_str(&conversation_id.to_string())
+            .map(ConversationId)
+            .map_err(|error| error.to_string())
+            .and_then(|id| {
+                let mut app = AppCore::open(database_file()?).map_err(|error| error.to_string())?;
+                app.clear_composer_draft(id)
+                    .map_err(|error| error.to_string())
+            });
+        if let Err(error) = result {
+            self.as_mut().set_status(QString::from(error.as_str()));
+        }
+    }
+
     pub fn add_text_attachment(mut self: Pin<&mut Self>, path: QString) {
         if *self.busy() {
             return;
@@ -2045,6 +2119,107 @@ impl qobject::AppBackend {
                 }
             });
         });
+    }
+
+    pub fn navigate_branch_at_message(
+        mut self: Pin<&mut Self>,
+        message_index: i32,
+        direction: i32,
+    ) {
+        if *self.busy() || message_index < 0 {
+            return;
+        }
+        let conversation_id = self.active_conversation_id().to_string();
+        let Ok(conversation_uuid) = Uuid::parse_str(&conversation_id) else {
+            self.as_mut()
+                .set_status(QString::from("Select a conversation first"));
+            return;
+        };
+        self.as_mut().set_busy(true);
+        self.as_mut().set_status(QString::from("Switching branch…"));
+        let qt_thread = self.qt_thread();
+        thread::spawn(move || {
+            let result = (|| {
+                let mut app = AppCore::open(database_file()?).map_err(|error| error.to_string())?;
+                let Some((conversation, position)) = app
+                    .navigate_branch_at_index(
+                        ConversationId(conversation_uuid),
+                        message_index as usize,
+                        direction,
+                    )
+                    .map_err(|error| error.to_string())?
+                else {
+                    return Ok::<_, String>(None);
+                };
+                let summary = ConversationSummary {
+                    id: conversation.id,
+                    title: conversation.title.clone(),
+                    updated_at_ms: conversation.updated_at_ms,
+                    sync_policy: conversation.sync_policy,
+                    sync_instance_id: conversation.sync_instance_id.clone(),
+                };
+                let sync_status = conversation_sync_status(&app, &summary)?;
+                let roles = active_branch_roles(&conversation);
+                Ok(Some((
+                    render_active_branch(&conversation),
+                    roles,
+                    branch_navigation_display(Some(position)),
+                    sync_status,
+                )))
+            })();
+            let _ = qt_thread.queue(move |mut backend| {
+                backend.as_mut().set_busy(false);
+                match result {
+                    Ok(Some((lines, roles, navigation, sync_status))) => {
+                        backend.as_mut().set_message_lines(to_qstring_list(lines));
+                        backend.as_mut().set_message_roles(to_qstring_list(roles));
+                        backend
+                            .as_mut()
+                            .set_can_navigate_previous_branch(navigation.0);
+                        backend.as_mut().set_can_navigate_next_branch(navigation.1);
+                        backend
+                            .as_mut()
+                            .set_branch_navigation_label(QString::from(navigation.2.as_str()));
+                        backend
+                            .as_mut()
+                            .set_sync_status(QString::from(sync_status.as_str()));
+                        backend
+                            .as_mut()
+                            .set_status(QString::from("Alternative response selected"));
+                    }
+                    Ok(None) => backend
+                        .as_mut()
+                        .set_status(QString::from("No alternate response")),
+                    Err(error) => backend.as_mut().set_status(QString::from(error.as_str())),
+                }
+            });
+        });
+    }
+
+    pub fn can_navigate_branch_at_message(
+        self: Pin<&mut Self>,
+        message_index: i32,
+        direction: i32,
+    ) -> bool {
+        if message_index < 0 || !matches!(direction, -1 | 1) {
+            return false;
+        }
+        let Ok(conversation_uuid) = Uuid::parse_str(&self.active_conversation_id().to_string())
+        else {
+            return false;
+        };
+        let Ok(path) = database_file() else {
+            return false;
+        };
+        AppCore::open(&path)
+            .and_then(|app| {
+                app.can_navigate_branch_at_index(
+                    ConversationId(conversation_uuid),
+                    message_index as usize,
+                    direction,
+                )
+            })
+            .unwrap_or(false)
     }
 
     pub fn cancel_generation(mut self: Pin<&mut Self>) {
@@ -2533,11 +2708,18 @@ impl qobject::AppBackend {
                             "Ready"
                         };
                         backend.as_mut().set_status(QString::from(status));
-                        backend.as_mut().set_failed_draft(QString::default());
-                        let next_completion_serial = backend.completion_serial().saturating_add(1);
-                        backend
-                            .as_mut()
-                            .set_completion_serial(next_completion_serial);
+                        if cancelled {
+                            backend
+                                .as_mut()
+                                .set_failed_draft(QString::from(retry_draft.as_str()));
+                        } else {
+                            backend.as_mut().set_failed_draft(QString::default());
+                            let next_completion_serial =
+                                backend.completion_serial().saturating_add(1);
+                            backend
+                                .as_mut()
+                                .set_completion_serial(next_completion_serial);
+                        }
                         if smoke_test && !cancelled {
                             println!("DIRECT_STREAM_READY");
                         }

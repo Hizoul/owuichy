@@ -327,6 +327,67 @@ fn app_core_navigates_alternative_branches_and_persists_the_selected_leaf() {
 }
 
 #[test]
+fn app_core_navigates_branch_from_transcript_cursor_index() {
+    let path =
+        std::env::temp_dir().join(format!("omarchy-focused-branch-{}.sqlite3", Uuid::new_v4()));
+    let _cleanup = TemporaryDatabase(path.clone());
+    let mut app = AppCore::open(&path).unwrap();
+    let mut conversation = app
+        .create_conversation("Focused branch navigation")
+        .unwrap();
+    let user = app
+        .append_message(
+            &mut conversation,
+            None,
+            MessageRole::User,
+            vec![],
+            None,
+            None,
+        )
+        .unwrap();
+    let first_answer = app
+        .append_message(
+            &mut conversation,
+            Some(user),
+            MessageRole::Assistant,
+            vec![],
+            None,
+            None,
+        )
+        .unwrap();
+    let second_answer = app
+        .append_message(
+            &mut conversation,
+            Some(user),
+            MessageRole::Assistant,
+            vec![],
+            None,
+            None,
+        )
+        .unwrap();
+
+    assert!(app
+        .can_navigate_branch_at_index(conversation.id, 1, -1)
+        .unwrap());
+    assert!(!app
+        .can_navigate_branch_at_index(conversation.id, 1, 1)
+        .unwrap());
+
+    let (selected, position) = app
+        .navigate_branch_at_index(conversation.id, 1, -1)
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(position.current, 1);
+    assert_eq!(position.total, 2);
+    assert_eq!(selected.active_message_id, Some(first_answer));
+    assert!(selected
+        .messages
+        .iter()
+        .any(|message| message.id == second_answer));
+}
+
+#[test]
 fn app_core_updates_streaming_content_in_place() {
     let path = std::env::temp_dir().join(format!("omarchy-update-{}.sqlite3", Uuid::new_v4()));
     let _cleanup = TemporaryDatabase(path.clone());

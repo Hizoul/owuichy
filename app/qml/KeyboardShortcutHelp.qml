@@ -11,6 +11,22 @@ Item {
     property color accentColor: "#8ab4ff"
     property color surfaceColor: "#20242b"
     property bool shortcutEnabled: true
+    property string shortcutSequence: "?"
+    property var shortcuts: [
+        ({ id: "conversation-navigation", label: qsTr("Move through conversations"),
+           shortcut: "↑ / ↓, j / k", group: qsTr("Navigation"), enabled: true, reason: "",
+           keywords: "arrow up down previous next list" }),
+        ({ id: "activate-conversation", label: qsTr("Open selected conversation and focus composer"),
+           shortcut: "Enter", group: qsTr("Navigation"), enabled: true, reason: "",
+           keywords: "select open chat write message" }),
+        ({ id: "show-shortcuts", label: qsTr("Show keyboard shortcuts"),
+           shortcut: "?", group: qsTr("App"), enabled: true, reason: "",
+           keywords: "help search actions" }),
+        ({ id: "toggle-presentation", label: qsTr("Toggle window presentation"),
+           shortcut: "Ctrl+Shift+Space", group: qsTr("App"), enabled: true, reason: "",
+           keywords: "show hide window floating" })
+    ]
+    signal actionTriggered(string actionId)
     readonly property bool editorFocused: {
         let item = Window.window ? Window.window.activeFocusItem : null
         while (item) {
@@ -20,16 +36,7 @@ Item {
         }
         return false
     }
-    property var shortcuts: [
-        ({ id: "conversation-navigation", label: qsTr("Move through conversations"),
-           shortcut: "↑ / ↓", keywords: "arrow up down previous next list" }),
-        ({ id: "activate-conversation", label: qsTr("Open selected conversation and focus composer"),
-           shortcut: "Enter", keywords: "select open chat write message" }),
-        ({ id: "show-shortcuts", label: qsTr("Show keyboard shortcuts"),
-           shortcut: "?", keywords: "help search actions" }),
-        ({ id: "toggle-presentation", label: qsTr("Toggle window presentation"),
-           shortcut: "Ctrl+Shift+Space", keywords: "show hide window floating" })
-    ]
+
     readonly property var filteredActions: {
         const query = searchField.text.trim().toLowerCase()
         return shortcuts.filter(function(action) {
@@ -42,8 +49,19 @@ Item {
     readonly property alias searchField: searchField
     readonly property alias shortcutList: shortcutList
 
+    function activateSelected() {
+        if (shortcutList.currentIndex < 0 || shortcutList.currentIndex >= filteredActions.length)
+            return false
+        const action = filteredActions[shortcutList.currentIndex]
+        if (!action.enabled)
+            return false
+        root.actionTriggered(action.id)
+        popup.close()
+        return true
+    }
+
     Shortcut {
-        sequence: "?"
+        sequence: root.shortcutSequence
         context: Qt.WindowShortcut
         enabled: root.shortcutEnabled && !root.editorFocused && !popup.visible
         onActivated: popup.open()
@@ -106,6 +124,8 @@ Item {
                     } else if (event.key === Qt.Key_Escape) {
                         popup.close()
                         event.accepted = true
+                    } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        event.accepted = root.activateSelected()
                     }
                 }
                 background: Rectangle {
@@ -130,10 +150,17 @@ Item {
 
                 delegate: ItemDelegate {
                     required property var modelData
+                    required property int index
                     width: shortcutList.width
-                    height: 48
+                    height: 56
+                    enabled: modelData.enabled
                     Accessible.role: Accessible.ListItem
                     Accessible.name: modelData.label + ", " + modelData.shortcut
+                    highlighted: index === shortcutList.currentIndex
+                    onClicked: {
+                        shortcutList.currentIndex = index
+                        root.activateSelected()
+                    }
                     background: Rectangle {
                         radius: 6
                         color: parent.highlighted || parent.activeFocus
@@ -141,23 +168,49 @@ Item {
                                       root.accentColor.b, 0.18)
                             : "transparent"
                     }
-                    contentItem: RowLayout {
-                        spacing: 10
-                        Text {
-                            Layout.fillWidth: true
-                            text: modelData.label
-                            color: root.foreground
-                            elide: Text.ElideRight
+                    contentItem: ColumnLayout {
+                        spacing: 2
+                        ColumnLayout {
+                            spacing: 1
+                            Text {
+                                Layout.fillWidth: true
+                                visible: searchField.text.trim().length === 0
+                                    && (index === 0
+                                        || root.filteredActions[index - 1].group !== modelData.group)
+                                text: modelData.group
+                                color: root.mutedColor
+                                font.pixelSize: 11
+                                font.bold: true
+                            }
+                            RowLayout {
+                                spacing: 10
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: modelData.label
+                                    color: root.foreground
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    text: modelData.shortcut
+                                    color: root.accentColor
+                                }
+                            }
                         }
                         Text {
-                            text: modelData.shortcut
-                            color: root.accentColor
+                            Layout.fillWidth: true
+                            visible: !modelData.enabled && modelData.reason.length > 0
+                            text: modelData.reason
+                            color: root.mutedColor
+                            font.pixelSize: 11
+                            elide: Text.ElideRight
                         }
                     }
                 }
 
                 Keys.onPressed: function(event) {
-                    if (event.key === Qt.Key_Escape) {
+                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        event.accepted = root.activateSelected()
+                    } else if (event.key === Qt.Key_Escape) {
                         popup.close()
                         event.accepted = true
                     } else if (event.key === Qt.Key_Up && currentIndex <= 0) {

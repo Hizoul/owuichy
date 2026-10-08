@@ -195,6 +195,11 @@ impl SqliteRepository {
                 USING fts5(conversation_id UNINDEXED, title);
             CREATE VIRTUAL TABLE IF NOT EXISTS message_search
                 USING fts5(conversation_id UNINDEXED, message_id UNINDEXED, body);
+            CREATE TABLE IF NOT EXISTS composer_drafts (
+                conversation_id TEXT PRIMARY KEY NOT NULL,
+                text TEXT NOT NULL,
+                FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+            );
             CREATE TABLE IF NOT EXISTS local_schema_metadata (
                 key TEXT PRIMARY KEY NOT NULL,
                 value TEXT NOT NULL
@@ -420,6 +425,38 @@ impl SqliteRepository {
         let transaction = self.connection.transaction()?;
         save_conversation_in_transaction(&transaction, conversation)?;
         transaction.commit()?;
+        Ok(())
+    }
+
+    pub fn save_composer_draft(
+        &mut self,
+        id: ConversationId,
+        text: &str,
+    ) -> Result<(), StorageError> {
+        self.connection.execute(
+            "INSERT INTO composer_drafts (conversation_id, text) VALUES (?1, ?2)
+             ON CONFLICT(conversation_id) DO UPDATE SET text = excluded.text",
+            params![id.to_string(), text],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_composer_draft(&self, id: ConversationId) -> Result<Option<String>, StorageError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT text FROM composer_drafts WHERE conversation_id = ?1",
+                params![id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn clear_composer_draft(&mut self, id: ConversationId) -> Result<(), StorageError> {
+        self.connection.execute(
+            "DELETE FROM composer_drafts WHERE conversation_id = ?1",
+            params![id.to_string()],
+        )?;
         Ok(())
     }
 

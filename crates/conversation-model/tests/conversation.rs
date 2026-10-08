@@ -83,6 +83,78 @@ fn selecting_an_alternative_response_switches_to_its_deepest_descendant() {
 }
 
 #[test]
+fn branch_navigation_targets_a_focused_fork_instead_of_the_active_tip() {
+    let mut conversation = Conversation::new("focused branch");
+    let user = conversation
+        .append_message(None, MessageRole::User, vec![], None, None)
+        .unwrap();
+    let first = conversation
+        .append_message(Some(user), MessageRole::Assistant, vec![], None, None)
+        .unwrap();
+    let second = conversation
+        .append_message(Some(user), MessageRole::Assistant, vec![], None, None)
+        .unwrap();
+    let active_followup = conversation
+        .append_message(Some(second), MessageRole::User, vec![], None, None)
+        .unwrap();
+    let active_leaf = conversation
+        .append_message(
+            Some(active_followup),
+            MessageRole::Assistant,
+            vec![],
+            None,
+            None,
+        )
+        .unwrap();
+
+    let moved = conversation.step_branch_at_message(first, 1).unwrap();
+
+    assert_eq!(moved.current, 2);
+    assert_eq!(conversation.active_message_id, Some(active_leaf));
+}
+
+#[test]
+fn branch_navigation_uses_nearest_ancestor_fork_for_a_nonfork_row() {
+    let mut conversation = Conversation::new("ancestor branch");
+    let root = conversation
+        .append_message(None, MessageRole::User, vec![], None, None)
+        .unwrap();
+    let first_answer = conversation
+        .append_message(Some(root), MessageRole::Assistant, vec![], None, None)
+        .unwrap();
+    let followup = conversation
+        .append_message(Some(first_answer), MessageRole::User, vec![], None, None)
+        .unwrap();
+    let alternative_answer = conversation
+        .append_message(Some(root), MessageRole::Assistant, vec![], None, None)
+        .unwrap();
+
+    let moved = conversation.step_branch_at_message(followup, 1).unwrap();
+
+    assert_eq!(moved.current, 2);
+    assert_eq!(conversation.active_message_id, Some(alternative_answer));
+}
+
+#[test]
+fn branch_availability_is_reported_for_the_focused_row_and_direction() {
+    let mut conversation = Conversation::new("branch availability");
+    let user = conversation
+        .append_message(None, MessageRole::User, vec![], None, None)
+        .unwrap();
+    let first = conversation
+        .append_message(Some(user), MessageRole::Assistant, vec![], None, None)
+        .unwrap();
+    let second = conversation
+        .append_message(Some(user), MessageRole::Assistant, vec![], None, None)
+        .unwrap();
+
+    assert!(!conversation.can_step_branch_at_message(first, -1));
+    assert!(conversation.can_step_branch_at_message(first, 1));
+    assert!(conversation.can_step_branch_at_message(second, -1));
+    assert!(!conversation.can_step_branch_at_message(second, 1));
+}
+
+#[test]
 fn text_attachment_content_block_roundtrips_with_filename_and_media_type() {
     let block = ContentBlock::Attachment(TextAttachment {
         name: "notes.md".into(),

@@ -9,6 +9,8 @@ FocusScope {
     property var titles: []
     property var conversationIds: []
     property var syncStates: []
+    property var upShortcuts: ["Up", "k"]
+    property var downShortcuts: ["Down", "j"]
     property string activeConversationId: ""
     property Item composerTarget: null
     property color foreground: "white"
@@ -40,11 +42,23 @@ FocusScope {
         anchors.fill: parent
         model: root.titles
         focus: true
-        keyNavigationEnabled: true
+        keyNavigationEnabled: false
         currentIndex: root.conversationIds.indexOf(root.activeConversationId)
 
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: function(event) {
+            const keyName = event.key === Qt.Key_Up ? "Up"
+                : event.key === Qt.Key_Down ? "Down"
+                : event.key >= Qt.Key_A && event.key <= Qt.Key_Z
+                    ? String.fromCharCode(event.key).toLowerCase() : ""
+            if (root.upShortcuts.indexOf(keyName) >= 0
+                    || root.downShortcuts.indexOf(keyName) >= 0) {
+                const direction = root.downShortcuts.indexOf(keyName) >= 0 ? 1 : -1
+                currentIndex = Math.max(0, Math.min(count - 1, currentIndex + direction))
+                positionViewAtIndex(currentIndex, ListView.Contain)
+                event.accepted = true
+                return
+            }
             if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                 root.activate(currentIndex, true)
                 event.accepted = true

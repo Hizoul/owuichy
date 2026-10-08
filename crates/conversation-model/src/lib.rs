@@ -285,6 +285,102 @@ impl Conversation {
         })
     }
 
+    pub fn step_branch_at_message(
+        &mut self,
+        message_id: MessageId,
+        direction: i32,
+    ) -> Option<BranchNavigationState> {
+        if !matches!(direction, -1 | 1) {
+            return None;
+        }
+        let mut current_id = message_id;
+        let mut visited = HashSet::new();
+        while visited.insert(current_id) {
+            let message = self.messages.iter().find(|item| item.id == current_id)?;
+            let siblings = self
+                .messages
+                .iter()
+                .filter(|candidate| {
+                    candidate.role == message.role && candidate.parent_id == message.parent_id
+                })
+                .map(|candidate| candidate.id)
+                .collect::<Vec<_>>();
+            if siblings.len() > 1 {
+                let current_index = siblings.iter().position(|id| *id == current_id)?;
+                let next_index = current_index as i32 + direction;
+                if next_index < 0 || next_index >= siblings.len() as i32 {
+                    return None;
+                }
+                let mut leaf = siblings[next_index as usize];
+                let mut descendants = HashSet::new();
+                while descendants.insert(leaf) {
+                    let Some(child) = self
+                        .messages
+                        .iter()
+                        .filter(|item| item.parent_id == Some(leaf))
+                        .max_by_key(|item| item.timestamp_ms)
+                    else {
+                        break;
+                    };
+                    leaf = child.id;
+                }
+                self.active_message_id = Some(leaf);
+                self.updated_at_ms = now_ms().max(self.updated_at_ms);
+                return Some(BranchNavigationState {
+                    current: next_index as usize + 1,
+                    total: siblings.len(),
+                });
+            }
+            let Some(parent_id) = message.parent_id else {
+                break;
+            };
+            current_id = parent_id;
+        }
+        None
+    }
+
+    pub fn can_step_branch_at_message(&self, message_id: MessageId, direction: i32) -> bool {
+        if !matches!(direction, -1 | 1) {
+            return false;
+        }
+        let Some(state) = self.branch_navigation_state_at_message(message_id) else {
+            return false;
+        };
+        let next = state.current as i32 - 1 + direction;
+        next >= 0 && next < state.total as i32
+    }
+
+    pub fn branch_navigation_state_at_message(
+        &self,
+        message_id: MessageId,
+    ) -> Option<BranchNavigationState> {
+        let mut current_id = message_id;
+        let mut visited = HashSet::new();
+        while visited.insert(current_id) {
+            let message = self.messages.iter().find(|item| item.id == current_id)?;
+            let siblings = self
+                .messages
+                .iter()
+                .filter(|candidate| {
+                    candidate.role == message.role && candidate.parent_id == message.parent_id
+                })
+                .map(|candidate| candidate.id)
+                .collect::<Vec<_>>();
+            if siblings.len() > 1 {
+                let current = siblings.iter().position(|id| *id == current_id)?;
+                return Some(BranchNavigationState {
+                    current: current + 1,
+                    total: siblings.len(),
+                });
+            }
+            let Some(parent_id) = message.parent_id else {
+                break;
+            };
+            current_id = parent_id;
+        }
+        None
+    }
+
     fn active_branch_siblings(&self) -> Option<(Vec<MessageId>, usize, usize)> {
         let mut current = self.active_message_id?;
         let mut visited = HashSet::new();

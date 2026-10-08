@@ -17,6 +17,9 @@ ApplicationWindow {
     property int presentationActivationCount: 0
     property bool settingsVisible: false
     property string pendingRemoteDeletionConversationId: ""
+    property string pendingRenameConversationId: ""
+    property string recordingShortcutActionId: ""
+    property bool shortcutSettingsLoaded: false
     readonly property color themeBackground: root.backend.omarchy_theme_available
         ? root.backend.theme_background : "#17191f"
     readonly property color themeSurface: Qt.darker(themeBackground, 1.18)
@@ -33,6 +36,7 @@ ApplicationWindow {
     Settings {
         id: savedSettings
         property bool barClickRestoresFloating: false
+        property string shortcutOverrides: "{}"
     }
 
     Timer {
@@ -48,6 +52,7 @@ ApplicationWindow {
         running: root.backend.omarchy_integration_enabled
         onTriggered: root.backend.reloadOmarchyTheme()
     }
+
 
     palette.window: root.themeBackground
     palette.windowText: root.themeForeground
@@ -79,19 +84,388 @@ ApplicationWindow {
 
     readonly property AppBackend backend: AppBackend {}
 
+    ShortcutRegistry {
+        id: actionRegistry
+        definitions: [
+            ({ id: "list-up", label: qsTr("Move up in the conversation list"),
+               group: qsTr("Navigation"), defaultShortcuts: ["Up", "k"],
+               scope: "list", keywords: "previous conversation cursor" }),
+            ({ id: "list-down", label: qsTr("Move down in the conversation list"),
+               group: qsTr("Navigation"), defaultShortcuts: ["Down", "j"],
+               scope: "list", keywords: "next conversation cursor" }),
+            ({ id: "open-conversation", label: qsTr("Open selected conversation"),
+               group: qsTr("Navigation"), defaultShortcuts: ["Enter"],
+               scope: "list", keywords: "select chat" }),
+            ({ id: "focus-list", label: qsTr("Focus conversation list or search results"),
+               group: qsTr("Navigation"), defaultShortcuts: ["Ctrl+J", "Ctrl+K"],
+               keywords: "focus sidebar" }),
+            ({ id: "focus-composer", label: qsTr("Focus composer"),
+               group: qsTr("Composer"), defaultShortcuts: ["i", "Ctrl+I"],
+               scope: "focus", keywords: "write prompt message" }),
+            ({ id: "focus-search", label: qsTr("Focus local history search"),
+               group: qsTr("Navigation"), defaultShortcuts: ["/", "Ctrl+F"],
+               scope: "focus", keywords: "find history" }),
+            ({ id: "send", label: qsTr("Send message (Shift+Enter inserts a newline)"),
+               group: qsTr("Composer"), defaultShortcuts: ["Enter"],
+               scope: "composer", keywords: "submit" }),
+            ({ id: "new-conversation", label: qsTr("New conversation"),
+               group: qsTr("Conversations"), defaultShortcuts: ["Ctrl+N"],
+               keywords: "create chat" }),
+            ({ id: "rename", label: qsTr("Rename keyboard-cursor conversation"),
+               group: qsTr("Conversations"), defaultShortcuts: ["F2"],
+               keywords: "title" }),
+            ({ id: "attach", label: qsTr("Attach text file"),
+               group: qsTr("Composer"), defaultShortcuts: ["Ctrl+O"],
+               keywords: "file upload" }),
+            ({ id: "edit-message", label: qsTr("Edit focused user message"),
+               group: qsTr("Messages"), defaultShortcuts: ["e"],
+               scope: "transcript", keywords: "resubmit prompt" }),
+            ({ id: "regenerate-message", label: qsTr("Regenerate focused assistant message"),
+               group: qsTr("Messages"), defaultShortcuts: ["r"],
+               scope: "transcript", keywords: "retry response" }),
+            ({ id: "previous-branch", label: qsTr("Select previous branch at the focused row"),
+               group: qsTr("Messages"), defaultShortcuts: ["Left"],
+               scope: "transcript", keywords: "alternate response" }),
+            ({ id: "next-branch", label: qsTr("Select next branch at the focused row"),
+               group: qsTr("Messages"), defaultShortcuts: ["Right"],
+               scope: "transcript", keywords: "alternate response" }),
+            ({ id: "show-palette", label: qsTr("Open searchable action palette"),
+               group: qsTr("App"), defaultShortcuts: ["?"], keywords: "help actions" }),
+            ({ id: "settings", label: qsTr("Open settings"),
+               group: qsTr("App"), defaultShortcuts: ["Ctrl+,"], keywords: "preferences" }),
+            ({ id: "toggle-presentation", label: qsTr("Toggle window presentation"),
+               group: qsTr("App"), defaultShortcuts: ["Ctrl+Shift+Space"],
+               keywords: "show hide floating" }),
+            ({ id: "stop", label: qsTr("Stop active generation"),
+               group: qsTr("Composer"), defaultShortcuts: ["Escape"], keywords: "cancel" })
+        ]
+    }
+
+    property var paletteActions: []
+    KeyboardEditorRouter { id: editorRouter }
+
+    function cursorConversationId() {
+        if (localSearchField.activeFocus && localSearchList.currentIndex >= 0
+                && localSearchList.currentIndex < backend.local_search_ids.length)
+            return backend.local_search_ids[localSearchList.currentIndex]
+        const index = conversationList.listView.currentIndex
+        if (index >= 0 && index < backend.conversation_ids.length)
+            return backend.conversation_ids[index]
+        return backend.active_conversation_id
+    }
+
+    function buildPaletteActions() {
+        if (!messageTranscript || !conversationList || !localSearchList || !composer)
+            return []
+        const messageIndex = messageTranscript.listView.currentIndex
+        const role = backend.message_roles.length > messageIndex
+            ? backend.message_roles[messageIndex] : ""
+        const hasConversation = backend.active_conversation_id.length > 0
+        return actionRegistry.definitions.map(function(definition) {
+            let enabled = true
+            let reason = ""
+            if (definition.id === "new-conversation") {
+                enabled = !backend.busy && backend.openwebui_settings_loaded
+                reason = enabled ? "" : qsTr("Wait for the current operation to finish")
+            } else if (definition.id === "rename") {
+                enabled = !backend.busy && root.cursorConversationId().length > 0
+                reason = enabled ? "" : qsTr("Select a conversation first")
+            } else if (definition.id === "attach") {
+                enabled = !backend.busy && hasConversation
+                reason = enabled ? "" : qsTr("Select a conversation first")
+            } else if (definition.id === "edit-message") {
+                enabled = !backend.busy && role === "user"
+                reason = enabled ? "" : qsTr("Focus a user message in the transcript")
+            } else if (definition.id === "regenerate-message") {
+                enabled = !backend.busy && role === "assistant"
+                reason = enabled ? "" : qsTr("Focus an assistant message in the transcript")
+            } else if (definition.id === "previous-branch") {
+                enabled = !backend.busy && hasConversation
+                    && backend.canNavigateBranchAtMessage(messageIndex, -1)
+                reason = enabled ? "" : qsTr("No previous branch is available")
+            } else if (definition.id === "next-branch") {
+                enabled = !backend.busy && hasConversation
+                    && backend.canNavigateBranchAtMessage(messageIndex, 1)
+                reason = enabled ? "" : qsTr("No next branch is available")
+            } else if (definition.id === "send") {
+                enabled = !backend.busy && hasConversation && composer.text.trim().length > 0
+                reason = enabled ? "" : qsTr("Enter a message and select a conversation")
+            } else if (definition.id === "stop") {
+                enabled = backend.busy && backend.can_cancel
+                reason = enabled ? "" : qsTr("No cancellable generation is active")
+            }
+            return ({ id: definition.id, label: definition.label,
+                      group: definition.group,
+                      shortcut: actionRegistry.bindingText(definition.id),
+                      keywords: definition.keywords, enabled: enabled, reason: reason })
+        })
+    }
+
+    function refreshPaletteActions() {
+        root.paletteActions = root.buildPaletteActions()
+    }
+
+    function activateKeyboardAction(actionId) {
+        switch (actionId) {
+        case "list-up":
+            root.focusConversationListOrResults()
+            if (localSearchList.activeFocus && localSearchList.count > 0)
+                localSearchList.currentIndex = Math.max(0, localSearchList.currentIndex - 1)
+            else if (conversationList.listView.activeFocus)
+                conversationList.listView.currentIndex = Math.max(
+                    0, conversationList.listView.currentIndex - 1)
+            break
+        case "list-down":
+            root.focusConversationListOrResults()
+            if (localSearchList.activeFocus && localSearchList.count > 0)
+                localSearchList.currentIndex = Math.min(
+                    localSearchList.count - 1, localSearchList.currentIndex + 1)
+            else if (conversationList.listView.activeFocus)
+                conversationList.listView.currentIndex = Math.min(
+                    conversationList.listView.count - 1,
+                    conversationList.listView.currentIndex + 1)
+            break
+        case "open-conversation":
+            root.selectConversation(root.cursorConversationId())
+            composer.forceActiveFocus()
+            break
+        case "focus-composer": composer.forceActiveFocus(); break
+        case "focus-search": localSearchField.forceActiveFocus(); break
+        case "focus-list": root.focusConversationListOrResults(); break
+        case "new-conversation": root.createNewConversation(); break
+        case "rename": root.openRenameDialog(root.cursorConversationId()); break
+        case "attach": textAttachmentDialog.open(); break
+        case "edit-message":
+            if (paletteActions.find(function(item) { return item.id === actionId }).enabled)
+                backend.prepareUserEdit(messageTranscript.listView.currentIndex)
+            break
+        case "regenerate-message":
+            if (paletteActions.find(function(item) { return item.id === actionId }).enabled)
+                backend.prepareAssistantRegeneration(messageTranscript.listView.currentIndex,
+                    searchToggle.checked, inferenceRouteSelector.currentText === "Open WebUI")
+            break
+        case "previous-branch":
+            backend.navigateBranchAtMessage(messageTranscript.listView.currentIndex, -1)
+            break
+        case "next-branch":
+            backend.navigateBranchAtMessage(messageTranscript.listView.currentIndex, 1)
+            break
+        case "settings": root.settingsVisible = true; break
+        case "toggle-presentation": backend.toggleWindowPresentation(); break
+        case "send": root.submitComposer(); break
+        case "stop": backend.cancelGeneration(); break
+        case "show-palette": keyboardShortcutHelp.popup.open(); break
+        }
+    }
+
+    function focusConversationListOrResults() {
+        if (localSearchField.text.trim().length > 0 && localSearchList.count > 0) {
+            if (localSearchList.currentIndex < 0)
+                localSearchList.currentIndex = 0
+            localSearchList.forceActiveFocus()
+        } else {
+            conversationList.listView.forceActiveFocus()
+        }
+    }
+
+    function isComposerOrSearchFocused() {
+        return Window.window.activeFocusItem === composer
+            || Window.window.activeFocusItem === localSearchField
+    }
+
+    function openRenameDialog(conversationId) {
+        if (!conversationId || conversationId.length === 0)
+            return
+        pendingRenameConversationId = conversationId
+        renameConversationDialog.open()
+    }
+
+    function submitComposer() {
+        if (root.backend.busy || composer.text.trim().length === 0)
+            return
+        root.persistActiveComposerDraft()
+        root.backend.sendMessage(composer.text, searchToggle.checked,
+            inferenceRouteSelector.currentText === "Open WebUI", false)
+    }
+
+    function dismissTopmostOverlay() {
+        if (keyboardShortcutHelp.popup.visible)
+            keyboardShortcutHelp.popup.close()
+        else if (textAttachmentDialog.visible)
+            textAttachmentDialog.close()
+        else if (remoteDeletionRemovalConfirmation.visible)
+            remoteDeletionRemovalConfirmation.reject()
+        else if (conflictRecoveryConfirmation.visible)
+            conflictRecoveryConfirmation.reject()
+        else if (temporaryPolicyConfirmation.visible)
+            temporaryPolicyConfirmation.reject()
+        else if (renameConversationDialog.visible)
+            renameConversationDialog.reject()
+    }
+
     Shortcut {
-        sequence: "Ctrl+Shift+Space"
+        sequence: actionRegistry.sequencesFor("toggle-presentation")[0] || ""
         onActivated: root.backend.toggleWindowPresentation()
+    }
+
+    Shortcut {
+        sequence: actionRegistry.sequencesFor("new-conversation")[0] || ""
+        context: Qt.WindowShortcut
+        enabled: !keyboardShortcutHelp.popup.visible
+            && !root.settingsVisible && !root.backend.busy
+        onActivated: {
+            root.createNewConversation()
+        }
+    }
+
+    Shortcut {
+        sequence: actionRegistry.sequencesFor("focus-composer")[0] || ""
+        context: Qt.WindowShortcut
+        enabled: !keyboardShortcutHelp.popup.visible && !root.settingsVisible
+            && !keyboardShortcutHelp.editorFocused
+        onActivated: composer.forceActiveFocus()
+    }
+
+    Shortcut {
+        sequence: actionRegistry.sequencesFor("focus-search")[0] || ""
+        context: Qt.WindowShortcut
+        enabled: !keyboardShortcutHelp.popup.visible && !root.settingsVisible
+            && !keyboardShortcutHelp.editorFocused
+        onActivated: localSearchField.forceActiveFocus()
+    }
+
+    Shortcut {
+        sequence: actionRegistry.sequencesFor("focus-search")[1] || ""
+        context: Qt.WindowShortcut
+        enabled: !keyboardShortcutHelp.popup.visible && !root.settingsVisible
+            && (!keyboardShortcutHelp.editorFocused || root.isComposerOrSearchFocused())
+        onActivated: localSearchField.forceActiveFocus()
+    }
+
+    Shortcut {
+        sequence: actionRegistry.sequencesFor("focus-list")[0] || ""
+        context: Qt.WindowShortcut
+        enabled: !keyboardShortcutHelp.popup.visible && !root.settingsVisible
+            && root.isComposerOrSearchFocused()
+        onActivated: {
+            if (localSearchField.activeFocus && localSearchList.count > 0) {
+                localSearchList.currentIndex = Math.max(0, localSearchList.currentIndex)
+                localSearchList.forceActiveFocus()
+            } else {
+                conversationList.listView.forceActiveFocus()
+            }
+        }
+    }
+
+    Shortcut {
+        sequence: actionRegistry.sequencesFor("focus-list")[1] || ""
+        context: Qt.WindowShortcut
+        enabled: !keyboardShortcutHelp.popup.visible && !root.settingsVisible
+            && root.isComposerOrSearchFocused()
+        onActivated: {
+            if (localSearchField.activeFocus && localSearchList.count > 0) {
+                localSearchList.currentIndex = Math.max(0, localSearchList.currentIndex)
+                localSearchList.forceActiveFocus()
+            } else {
+                conversationList.listView.forceActiveFocus()
+            }
+        }
+    }
+
+    Shortcut {
+        sequence: actionRegistry.sequencesFor("focus-composer")[1] || ""
+        context: Qt.WindowShortcut
+        enabled: !keyboardShortcutHelp.popup.visible && !root.settingsVisible
+            && root.isComposerOrSearchFocused()
+        onActivated: composer.forceActiveFocus()
+    }
+
+    Shortcut {
+        sequence: actionRegistry.sequencesFor("attach")[0] || ""
+        context: Qt.WindowShortcut
+        enabled: !keyboardShortcutHelp.popup.visible && !root.settingsVisible
+            && !keyboardShortcutHelp.editorFocused
+        onActivated: textAttachmentDialog.open()
+    }
+
+    Shortcut {
+        sequence: actionRegistry.sequencesFor("stop")[0] || "Escape"
+        context: Qt.WindowShortcut
+        onActivated: escapeRouter.dispatch()
+    }
+
+    Shortcut {
+        sequence: actionRegistry.sequencesFor("rename")[0] || ""
+        context: Qt.WindowShortcut
+        enabled: !keyboardShortcutHelp.popup.visible && !root.settingsVisible
+            && !keyboardShortcutHelp.editorFocused
+            && root.backend.active_conversation_id.length > 0
+        onActivated: root.openRenameDialog(root.cursorConversationId())
+    }
+
+    Shortcut {
+        sequence: actionRegistry.sequencesFor("settings")[0] || ""
+        context: Qt.WindowShortcut
+        enabled: !keyboardShortcutHelp.popup.visible && !keyboardShortcutHelp.editorFocused
+        onActivated: root.settingsVisible = true
     }
 
     KeyboardShortcutHelp {
         id: keyboardShortcutHelp
         width: 0
         height: 0
+        shortcuts: root.paletteActions
+        shortcutSequence: actionRegistry.sequencesFor("show-palette")[0] || ""
         foreground: root.themeForeground
         mutedColor: root.themeMuted
         accentColor: root.themeAccent
         surfaceColor: root.themeSurface
+        onActionTriggered: function(actionId) { root.activateKeyboardAction(actionId) }
+    }
+
+    KeyboardEscapeRouter {
+        id: escapeRouter
+        width: 0
+        height: 0
+        overlayOpen: keyboardShortcutHelp.popup.visible || textAttachmentDialog.visible
+            || renameConversationDialog.visible || temporaryPolicyConfirmation.visible
+            || conflictRecoveryConfirmation.visible
+            || remoteDeletionRemovalConfirmation.visible
+        editorFocused: keyboardShortcutHelp.editorFocused
+        busy: root.backend.busy
+        canStop: root.backend.can_cancel
+        onActionRequested: function(action) {
+            if (action === "dismiss-overlay") {
+                root.dismissTopmostOverlay()
+            } else if (action === "leave-editor") {
+                if (root.settingsVisible)
+                    settingsButton.forceActiveFocus()
+                else
+                    root.focusConversationListOrResults()
+            } else if (action === "stop") {
+                root.backend.cancelGeneration()
+            } else if (action === "close") {
+                if (root.settingsVisible)
+                    root.settingsVisible = false
+                else if (root.backend.presentation_mode === "anchored")
+                    root.backend.toggleWindowPresentation()
+                else
+                    root.close()
+            }
+        }
+    }
+
+    Connections {
+        target: actionRegistry
+        function onOverridesChanged() {
+            if (root.shortcutSettingsLoaded)
+                savedSettings.shortcutOverrides = JSON.stringify(actionRegistry.overrides)
+        }
+    }
+
+    Connections {
+        target: keyboardShortcutHelp.popup
+        function onOpened() { root.refreshPaletteActions() }
     }
 
     property bool smokeProviderRequested: false
@@ -195,18 +569,18 @@ ApplicationWindow {
         standardButtons: Dialog.Save | Dialog.Cancel
         onOpened: {
             const index = root.backend.conversation_ids.indexOf(
-                root.backend.active_conversation_id)
+                root.pendingRenameConversationId)
             renameTitle.text = index >= 0 ? root.backend.conversation_titles[index] : ""
             renameTitle.forceActiveFocus()
         }
         onAccepted: root.backend.renameConversation(
-            root.backend.active_conversation_id, renameTitle.text)
+            root.pendingRenameConversationId, renameTitle.text)
         contentItem: TextField {
             id: renameTitle
             placeholderText: qsTr("Conversation title")
             text: {
                 const index = root.backend.conversation_ids.indexOf(
-                    root.backend.active_conversation_id)
+                    root.pendingRenameConversationId)
                 return index >= 0 ? root.backend.conversation_titles[index] : ""
             }
             onAccepted: renameConversationDialog.accept()
@@ -313,6 +687,24 @@ ApplicationWindow {
         settingsVisible = !settingsVisible
     }
 
+    function persistActiveComposerDraft() {
+        if (root.backend.active_conversation_id.length > 0
+                && editorRouter.canPersistComposerDraft(
+                    root.backend.edit_source_message_id))
+            root.backend.saveComposerDraft(root.backend.active_conversation_id, composer.text)
+    }
+
+    function createNewConversation() {
+        root.persistActiveComposerDraft()
+        searchToggle.checked = root.backend.prepareNewConversation()
+        root.backend.createConversation(qsTr("New conversation"))
+    }
+
+    function selectConversation(conversationId) {
+        root.persistActiveComposerDraft()
+        root.backend.selectConversation(conversationId)
+    }
+
     function setBarClickRestoresFloating(enabled) {
         savedSettings.barClickRestoresFloating = enabled
         backend.bar_click_restores_floating = enabled
@@ -381,8 +773,7 @@ ApplicationWindow {
                         text: qsTr("＋  New conversation")
                         enabled: !root.backend.busy && root.backend.openwebui_settings_loaded
                         onClicked: {
-                            searchToggle.checked = root.backend.prepareNewConversation()
-                            root.backend.createConversation(qsTr("New conversation"))
+                            root.createNewConversation()
                         }
                     }
                     Button {
@@ -390,7 +781,7 @@ ApplicationWindow {
                         text: qsTr("Rename conversation…")
                         enabled: !root.backend.busy
                             && root.backend.active_conversation_id.length > 0
-                        onClicked: renameConversationDialog.open()
+                        onClicked: root.openRenameDialog(root.backend.active_conversation_id)
                     }
                     TextField {
                         id: localSearchField
@@ -412,21 +803,49 @@ ApplicationWindow {
                         titles: root.backend.conversation_titles
                         conversationIds: root.backend.conversation_ids
                         syncStates: root.backend.conversation_sync_states
+                        upShortcuts: actionRegistry.sequencesFor("list-up")
+                        downShortcuts: actionRegistry.sequencesFor("list-down")
                         activeConversationId: root.backend.active_conversation_id
                         composerTarget: composer
                         foreground: root.themeForeground
                         muted: root.themeMuted
                         accent: root.themeAccent
-                        onActivated: function(id) { root.backend.selectConversation(id) }
+                        onActivated: function(id) { root.selectConversation(id) }
                     }
                     ListView {
                         id: localSearchList
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         clip: true
+                        currentIndex: count > 0 ? 0 : -1
+                        keyNavigationEnabled: false
                         visible: localSearchField.text.trim().length > 0
                             && root.backend.local_search_query === localSearchField.text
                         model: root.backend.local_search_titles
+                        Keys.priority: Keys.BeforeItem
+                        Keys.onPressed: function(event) {
+                            const keyName = event.key === Qt.Key_Up ? "Up"
+                                : event.key === Qt.Key_Down ? "Down"
+                                : event.key >= Qt.Key_A && event.key <= Qt.Key_Z
+                                    ? String.fromCharCode(event.key).toLowerCase() : ""
+                            if (actionRegistry.sequencesFor("list-up").indexOf(keyName) >= 0) {
+                                currentIndex = Math.max(0, currentIndex - 1)
+                                event.accepted = true
+                            } else if (actionRegistry.sequencesFor("list-down")
+                                       .indexOf(keyName) >= 0) {
+                                currentIndex = Math.min(count - 1, currentIndex + 1)
+                                event.accepted = true
+                            } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                if (currentIndex >= 0
+                                        && currentIndex < root.backend.local_search_ids.length) {
+                                    root.selectConversation(
+                                        root.backend.local_search_ids[currentIndex])
+                                    composer.forceActiveFocus()
+                                    localSearchField.clear()
+                                }
+                                event.accepted = true
+                            }
+                        }
                         delegate: ItemDelegate {
                             required property int index
                             required property string modelData
@@ -451,7 +870,7 @@ ApplicationWindow {
                                 }
                             }
                             onClicked: {
-                                root.backend.selectConversation(root.backend.local_search_ids[index])
+                                root.selectConversation(root.backend.local_search_ids[index])
                                 localSearchField.clear()
                             }
                         }
@@ -485,55 +904,42 @@ ApplicationWindow {
                         font.pixelSize: 16
                     }
 
-                    ListView {
-                        id: messageList
+                    KeyboardTranscript {
+                        id: messageTranscript
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        clip: true
-                        spacing: 12
-                        model: root.backend.message_lines
-                        delegate: ColumnLayout {
-                            required property int index
-                            required property string modelData
-                            width: messageList.width
-                            spacing: 4
-                            Label {
-                                Layout.fillWidth: true
-                                text: modelData
-                                textFormat: Text.RichText
-                                color: root.themeForeground
-                                wrapMode: Text.Wrap
-                                linkColor: root.themeAccent
-                                onLinkActivated: function(link) {
-                                    if (link.startsWith("https://") || link.startsWith("http://"))
-                                        Qt.openUrlExternally(link)
-                                }
-                                padding: 12
-                                background: Rectangle {
-                                    radius: 8
-                                    color: index % 2 === 0 ? root.themeSurface
-                                        : root.themeSurfaceAlt
-                                }
-                            }
-                            Button {
-                                Layout.alignment: Qt.AlignRight
-                                visible: root.backend.message_roles[index] === "user"
-                                enabled: visible && !root.backend.busy
-                                text: qsTr("Edit & Resubmit")
-                                onClicked: root.backend.prepareUserEdit(index)
-                            }
-                            Button {
-                                Layout.alignment: Qt.AlignRight
-                                visible: root.backend.message_roles[index] === "assistant"
-                                enabled: visible && !root.backend.busy
-                                text: qsTr("Regenerate")
-                                onClicked: {
-                                    root.backend.prepareAssistantRegeneration(
-                                        index,
-                                        searchToggle.checked,
-                                        inferenceRouteSelector.currentText === "Open WebUI")
-                                }
-                            }
+                        messageLines: root.backend.message_lines
+                        messageRoles: root.backend.message_roles
+                        foreground: root.themeForeground
+                        surface: root.themeSurface
+                        surfaceAlt: root.themeSurfaceAlt
+                        accent: root.themeAccent
+                        busy: root.backend.busy
+                        canNavigatePreviousBranch:
+                            root.backend.can_navigate_previous_branch
+                        canNavigateNextBranch: root.backend.can_navigate_next_branch
+                        branchAvailability: function(messageIndex, direction) {
+                            return !root.backend.busy
+                                && root.backend.canNavigateBranchAtMessage(
+                                    messageIndex, direction)
+                        }
+                        upShortcuts: actionRegistry.sequencesFor("list-up")
+                        downShortcuts: actionRegistry.sequencesFor("list-down")
+                        leftShortcuts: actionRegistry.sequencesFor("previous-branch")
+                        rightShortcuts: actionRegistry.sequencesFor("next-branch")
+                        editShortcuts: actionRegistry.sequencesFor("edit-message")
+                        regenerateShortcuts: actionRegistry.sequencesFor("regenerate-message")
+                        onEditRequested: function(messageIndex) {
+                            root.backend.prepareUserEdit(messageIndex)
+                        }
+                        onRegenerateRequested: function(messageIndex) {
+                            root.backend.prepareAssistantRegeneration(
+                                messageIndex,
+                                searchToggle.checked,
+                                inferenceRouteSelector.currentText === "Open WebUI")
+                        }
+                        onBranchRequested: function(direction, messageIndex) {
+                            root.backend.navigateBranchAtMessage(messageIndex, direction)
                         }
                     }
 
@@ -651,6 +1057,28 @@ ApplicationWindow {
                             enabled: !root.backend.busy
                             placeholderText: qsTr("Ask anything…")
                             wrapMode: TextEdit.Wrap
+                            Keys.onPressed: function(event) {
+                                const route = editorRouter.route(
+                                    event.key, event.modifiers,
+                                    actionRegistry.sequencesFor("send")[0] || "Enter")
+                                if (route === "send") {
+                                    if (!root.backend.busy && composer.text.trim().length > 0) {
+                                        root.persistActiveComposerDraft()
+                                        root.backend.sendMessage(
+                                            composer.text,
+                                            searchToggle.checked,
+                                            inferenceRouteSelector.currentText === "Open WebUI",
+                                            false)
+                                        event.accepted = true
+                                    }
+                                } else if (route === "leave-editor") {
+                                    composer.focus = false
+                                    event.accepted = true
+                                } else if (event.key === Qt.Key_I
+                                           && event.modifiers === Qt.ControlModifier) {
+                                    event.accepted = false
+                                }
+                            }
                         }
                         Button {
                             text: qsTr("Cancel edit")
@@ -682,6 +1110,7 @@ ApplicationWindow {
                                             && root.backend.selected_openwebui_model.length > 0
                                         : root.backend.active_profile_id.length > 0)
                             onClicked: {
+                                root.persistActiveComposerDraft()
                                 root.backend.sendMessage(
                                     composer.text,
                                     searchToggle.checked,
@@ -715,6 +1144,94 @@ ApplicationWindow {
                             color: root.themeForeground
                             font.pixelSize: 22
                             font.weight: Font.DemiBold
+                        }
+
+                        GroupBox {
+                            Layout.fillWidth: true
+                            title: qsTr("Keyboard shortcuts")
+                            ColumnLayout {
+                                anchors.fill: parent
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("Enter a key chord or choose Record and press it. Conflicting and text-editing shortcuts are rejected.")
+                                    color: root.themeMuted
+                                    wrapMode: Text.Wrap
+                                }
+                                Repeater {
+                                    model: actionRegistry.definitions
+                                    delegate: RowLayout {
+                                        required property var modelData
+                                        Layout.fillWidth: true
+                                        Label {
+                                            Layout.preferredWidth: 260
+                                            text: modelData.label
+                                            color: root.themeForeground
+                                            wrapMode: Text.Wrap
+                                        }
+                                        TextField {
+                                            id: shortcutBindingField
+                                            Layout.fillWidth: true
+                                            text: actionRegistry.bindingText(modelData.id)
+                                            Accessible.name: qsTr("Shortcut for ") + modelData.label
+                                            placeholderText: qsTr("Key chord")
+                                            onEditingFinished: {
+                                                if (root.recordingShortcutActionId === modelData.id)
+                                                    return
+                                                if (actionRegistry.setBinding(modelData.id, text))
+                                                    text = actionRegistry.bindingText(modelData.id)
+                                            }
+                                            Keys.onPressed: function(event) {
+                                                if (root.recordingShortcutActionId !== modelData.id)
+                                                    return
+                                                if (event.key === Qt.Key_Escape) {
+                                                    root.recordingShortcutActionId = ""
+                                                    event.accepted = true
+                                                    return
+                                                }
+                                                const chord = actionRegistry.chordFromEvent(event)
+                                                if (chord.length > 0) {
+                                                    if (actionRegistry.setBinding(modelData.id, chord)) {
+                                                        text = actionRegistry.bindingText(modelData.id)
+                                                        root.recordingShortcutActionId = ""
+                                                    }
+                                                    event.accepted = true
+                                                }
+                                            }
+                                        }
+                                        Button {
+                                            text: root.recordingShortcutActionId === modelData.id
+                                                ? qsTr("Press a key…") : qsTr("Record")
+                                            Accessible.name: qsTr("Record shortcut for ") + modelData.label
+                                            onClicked: {
+                                                root.recordingShortcutActionId = modelData.id
+                                                shortcutBindingField.forceActiveFocus()
+                                            }
+                                        }
+                                        Button {
+                                            text: qsTr("Reset")
+                                            Accessible.name: qsTr("Reset shortcut for ") + modelData.label
+                                            onClicked: {
+                                                if (actionRegistry.resetBinding(modelData.id))
+                                                    shortcutBindingField.text =
+                                                        actionRegistry.bindingText(modelData.id)
+                                            }
+                                        }
+                                    }
+                                }
+                                RowLayout {
+                                    Button {
+                                        text: qsTr("Reset all shortcuts")
+                                        onClicked: actionRegistry.resetAll()
+                                    }
+                                    Label {
+                                        Layout.fillWidth: true
+                                        visible: actionRegistry.errorMessage.length > 0
+                                        text: actionRegistry.errorMessage
+                                        color: root.themeUrgent
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
+                            }
                         }
 
                         GroupBox {
@@ -952,6 +1469,9 @@ ApplicationWindow {
             root.backend.failed_draft = ""
             root.backend.regeneration_source_message_id = ""
             composer.clear()
+            if (root.backend.active_conversation_id.length > 0)
+                composer.text = root.backend.loadComposerDraft(
+                    root.backend.active_conversation_id)
             root.completeSmokeWhenReady()
         }
         function onActive_profile_idChanged() { root.completeSmokeWhenReady() }
@@ -973,12 +1493,27 @@ ApplicationWindow {
             }
         }
         function onCompletion_serialChanged() {
+            root.backend.clearComposerDraft(root.backend.active_conversation_id)
             composer.clear()
             searchToggle.checked = false
         }
     }
 
-    Component.onCompleted: {
+    onClosing: root.persistActiveComposerDraft()
+
+    function initializeApplication() {
+        try {
+            const persistedShortcuts = JSON.parse(savedSettings.shortcutOverrides)
+            if (persistedShortcuts && typeof persistedShortcuts === "object"
+                    && !Array.isArray(persistedShortcuts)) {
+                Object.keys(persistedShortcuts).forEach(function(actionId) {
+                    actionRegistry.setBinding(actionId, persistedShortcuts[actionId])
+                })
+            }
+        } catch (error) {
+            actionRegistry.errorMessage = qsTr("Saved shortcut settings were invalid; defaults are active.")
+        }
+        root.shortcutSettingsLoaded = true
         root.backend.bar_click_restores_floating =
             savedSettings.barClickRestoresFloating
         root.backend.reloadOmarchyTheme()
@@ -999,5 +1534,12 @@ ApplicationWindow {
         } else {
             root.backend.loadConversations()
         }
+    }
+
+    Timer {
+        interval: 1
+        repeat: false
+        running: true
+        onTriggered: root.initializeApplication()
     }
 }

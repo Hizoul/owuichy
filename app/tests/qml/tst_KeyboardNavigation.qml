@@ -62,6 +62,18 @@ Rectangle {
             compare(conversationList.listView.itemAtIndex(1).background.border.width, 0)
         }
 
+        function test_vimNavigationMovesCursorWithoutSwitchingConversation() {
+            createConversationList()
+            conversationList.listView.forceActiveFocus()
+
+            keyClick("k")
+
+            compare(conversationList.listView.currentIndex, 0)
+            compare(activatedConversation, "")
+            verify(conversationList.listView.itemAtIndex(1).highlighted,
+                   "Vim navigation must not change the active conversation")
+        }
+
         function test_enterActivatesRetainedConversationAndFocusesComposer() {
             createConversationList()
             conversationList.listView.forceActiveFocus()

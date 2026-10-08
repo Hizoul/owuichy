@@ -1,0 +1,123 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+FocusScope {
+    id: root
+    property var messageLines: []
+    property var messageRoles: []
+    property color foreground: "white"
+    property color surface: "#20242b"
+    property color surfaceAlt: "#292e37"
+    property color accent: "#8ab4ff"
+    property bool busy: false
+    property bool canNavigatePreviousBranch: false
+    property bool canNavigateNextBranch: false
+    property var upShortcuts: ["Up", "k"]
+    property var downShortcuts: ["Down", "j"]
+    property var leftShortcuts: ["Left"]
+    property var rightShortcuts: ["Right"]
+    property var branchAvailability: function(messageIndex, direction) { return false }
+    property var editShortcuts: ["e"]
+    property var regenerateShortcuts: ["r"]
+    readonly property alias listView: messageList
+
+    signal editRequested(int messageIndex)
+    signal regenerateRequested(int messageIndex)
+    signal branchRequested(int direction, int messageIndex)
+
+    ListView {
+        id: messageList
+        anchors.fill: parent
+        clip: true
+        spacing: 12
+        model: root.messageLines
+        currentIndex: count > 0 ? count - 1 : -1
+        keyNavigationEnabled: false
+        Accessible.role: Accessible.List
+        Accessible.name: qsTr("Conversation transcript")
+
+        Keys.onPressed: function(event) {
+            const keyName = event.key === Qt.Key_Up ? "Up"
+                : event.key === Qt.Key_Down ? "Down"
+                : event.key === Qt.Key_Left ? "Left"
+                : event.key === Qt.Key_Right ? "Right"
+                : event.key >= Qt.Key_A && event.key <= Qt.Key_Z
+                    ? String.fromCharCode(event.key).toLowerCase() : ""
+            if (root.upShortcuts.indexOf(keyName) >= 0) {
+                currentIndex = Math.max(0, currentIndex - 1)
+                positionViewAtIndex(currentIndex, ListView.Contain)
+                event.accepted = true
+            } else if (root.downShortcuts.indexOf(keyName) >= 0) {
+                currentIndex = Math.min(count - 1, currentIndex + 1)
+                positionViewAtIndex(currentIndex, ListView.Contain)
+                event.accepted = true
+            } else if (root.leftShortcuts.indexOf(keyName) >= 0
+                       && root.branchAvailability(currentIndex, -1)) {
+                root.branchRequested(-1, currentIndex)
+                event.accepted = true
+            } else if (root.rightShortcuts.indexOf(keyName) >= 0
+                       && root.branchAvailability(currentIndex, 1)) {
+                root.branchRequested(1, currentIndex)
+                event.accepted = true
+            } else if (root.editShortcuts.indexOf(keyName) >= 0
+                       && root.messageRoles[currentIndex] === "user" && !root.busy) {
+                root.editRequested(currentIndex)
+                event.accepted = true
+            } else if (root.regenerateShortcuts.indexOf(keyName) >= 0
+                       && root.messageRoles[currentIndex] === "assistant" && !root.busy) {
+                root.regenerateRequested(currentIndex)
+                event.accepted = true
+            }
+        }
+
+        delegate: ItemDelegate {
+            id: messageRow
+            required property int index
+            required property string modelData
+            width: messageList.width
+            height: messageContent.implicitHeight + 24
+            highlighted: index === messageList.currentIndex && messageList.activeFocus
+            Accessible.name: (root.messageRoles[index] || "message") + ": " + modelData
+            Accessible.role: Accessible.ListItem
+            onClicked: messageList.currentIndex = index
+            background: Rectangle {
+                radius: 8
+                color: index % 2 === 0 ? root.surface : root.surfaceAlt
+                border.width: messageRow.highlighted ? 2 : 0
+                border.color: root.accent
+            }
+            contentItem: ColumnLayout {
+                id: messageContent
+                spacing: 4
+                Label {
+                    Layout.fillWidth: true
+                    text: messageRow.modelData
+                    textFormat: Text.RichText
+                    color: root.foreground
+                    wrapMode: Text.Wrap
+                    linkColor: root.accent
+                    onLinkActivated: function(link) {
+                        if (link.startsWith("https://") || link.startsWith("http://"))
+                            Qt.openUrlExternally(link)
+                    }
+                    padding: 12
+                }
+                Button {
+                    Layout.alignment: Qt.AlignRight
+                    visible: root.messageRoles[messageRow.index] === "user"
+                    enabled: visible && !root.busy
+                    text: qsTr("Edit & Resubmit")
+                    onClicked: root.editRequested(messageRow.index)
+                }
+                Button {
+                    Layout.alignment: Qt.AlignRight
+                    visible: root.messageRoles[messageRow.index] === "assistant"
+                    enabled: visible && !root.busy
+                    text: qsTr("Regenerate")
+                    onClicked: root.regenerateRequested(messageRow.index)
+                }
+            }
+        }
+    }
+}

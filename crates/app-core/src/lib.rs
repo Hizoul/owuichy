@@ -31,9 +31,15 @@ pub use paths::{database_path, DataDirectoryError};
 
 static TEMPORARY_CONVERSATIONS: OnceLock<Mutex<HashMap<ConversationId, Conversation>>> =
     OnceLock::new();
+static TEMPORARY_COMPOSER_DRAFTS: OnceLock<Mutex<HashMap<ConversationId, String>>> =
+    OnceLock::new();
 
 fn temporary_conversations() -> &'static Mutex<HashMap<ConversationId, Conversation>> {
     TEMPORARY_CONVERSATIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn temporary_composer_drafts() -> &'static Mutex<HashMap<ConversationId, String>> {
+    TEMPORARY_COMPOSER_DRAFTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn searchable_blocks(blocks: &[ContentBlock]) -> String {
@@ -411,6 +417,52 @@ impl AppCore {
         Ok(self.repository.load_conversation(id)?)
     }
 
+    pub fn composer_draft(&self, id: ConversationId) -> Result<Option<String>, AppCoreError> {
+        let is_temporary = temporary_conversations()
+            .lock()
+            .expect("temporary conversation mutex poisoned")
+            .get(&id)
+            .is_some_and(|conversation| conversation.sync_policy == SyncPolicy::Temporary);
+        if is_temporary {
+            return Ok(temporary_composer_drafts()
+                .lock()
+                .expect("temporary composer draft mutex poisoned")
+                .get(&id)
+                .cloned());
+        }
+        Ok(self.repository.load_composer_draft(id)?)
+    }
+
+    pub fn save_composer_draft(
+        &mut self,
+        id: ConversationId,
+        text: &str,
+    ) -> Result<(), AppCoreError> {
+        let conversation = self
+            .load_conversation(id)?
+            .ok_or(AppCoreError::ConversationNotFound(id))?;
+        if conversation.sync_policy == SyncPolicy::Temporary {
+            temporary_composer_drafts()
+                .lock()
+                .expect("temporary composer draft mutex poisoned")
+                .insert(id, text.to_owned());
+        } else if text.is_empty() {
+            self.repository.clear_composer_draft(id)?;
+        } else {
+            self.repository.save_composer_draft(id, text)?;
+        }
+        Ok(())
+    }
+
+    pub fn clear_composer_draft(&mut self, id: ConversationId) -> Result<(), AppCoreError> {
+        temporary_composer_drafts()
+            .lock()
+            .expect("temporary composer draft mutex poisoned")
+            .remove(&id);
+        self.repository.clear_composer_draft(id)?;
+        Ok(())
+    }
+
     fn save_conversation_by_policy(
         &mut self,
         conversation: &Conversation,
@@ -471,6 +523,10 @@ impl AppCore {
                     .lock()
                     .expect("temporary conversation mutex poisoned")
                     .remove(&conversation_id);
+                temporary_composer_drafts()
+                    .lock()
+                    .expect("temporary composer draft mutex poisoned")
+                    .remove(&conversation_id);
             }
             SyncPolicy::Synced => {
                 let instance_id = instance_id.ok_or(AppCoreError::SyncInstanceRequired)?;
@@ -488,6 +544,10 @@ impl AppCore {
                 temporary_conversations()
                     .lock()
                     .expect("temporary conversation mutex poisoned")
+                    .remove(&conversation_id);
+                temporary_composer_drafts()
+                    .lock()
+                    .expect("temporary composer draft mutex poisoned")
                     .remove(&conversation_id);
             }
         }
@@ -507,6 +567,80 @@ impl AppCore {
         };
         self.save_conversation_by_policy(&conversation)?;
         Ok(Some((conversation, position)))
+    }
+
+    pub fn navigate_branch_at_index(
+        &mut self,
+        conversation_id: ConversationId,
+        message_index: usize,
+        direction: i32,
+    ) -> Result<Option<(Conversation, BranchNavigationState)>, AppCoreError> {
+        let mut conversation = self
+            .load_conversation(conversation_id)?
+            .ok_or(AppCoreError::ConversationNotFound(conversation_id))?;
+        let mut branch = Vec::new();
+        let mut current = conversation.active_message_id;
+        let mut visited = HashSet::new();
+        while let Some(message_id) = current {
+            if !visited.insert(message_id) {
+                break;
+            }
+            let Some(message) = conversation
+                .messages
+                .iter()
+                .find(|item| item.id == message_id)
+            else {
+                break;
+            };
+            branch.push(message_id);
+            current = message.parent_id;
+        }
+        branch.reverse();
+        let Some(focused_message_id) = branch.get(message_index).copied() else {
+            return Ok(None);
+        };
+        let Some(position) = conversation.step_branch_at_message(focused_message_id, direction)
+        else {
+            return Ok(None);
+        };
+        self.save_conversation_by_policy(&conversation)?;
+        Ok(Some((conversation, position)))
+    }
+
+    pub fn can_navigate_branch_at_index(
+        &self,
+        conversation_id: ConversationId,
+        message_index: usize,
+        direction: i32,
+    ) -> Result<bool, AppCoreError> {
+        if !matches!(direction, -1 | 1) {
+            return Ok(false);
+        }
+        let Some(conversation) = self.load_conversation(conversation_id)? else {
+            return Ok(false);
+        };
+        let mut branch = Vec::new();
+        let mut current = conversation.active_message_id;
+        let mut visited = HashSet::new();
+        while let Some(message_id) = current {
+            if !visited.insert(message_id) {
+                break;
+            }
+            let Some(message) = conversation
+                .messages
+                .iter()
+                .find(|item| item.id == message_id)
+            else {
+                break;
+            };
+            branch.push(message_id);
+            current = message.parent_id;
+        }
+        branch.reverse();
+        let Some(message_id) = branch.get(message_index).copied() else {
+            return Ok(false);
+        };
+        Ok(conversation.can_step_branch_at_message(message_id, direction))
     }
 
     pub fn list_sync_items(

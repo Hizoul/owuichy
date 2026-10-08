@@ -5,7 +5,11 @@ fn main() {
         QmlModule::new("org.omarchy.owui")
             .qml_file("qml/Main.qml")
             .qml_file("qml/KeyboardConversationList.qml")
-            .qml_file("qml/KeyboardShortcutHelp.qml"),
+            .qml_file("qml/KeyboardShortcutHelp.qml")
+            .qml_file("qml/KeyboardTranscript.qml")
+            .qml_file("qml/ShortcutRegistry.qml")
+            .qml_file("qml/KeyboardEscapeRouter.qml")
+            .qml_file("qml/KeyboardEditorRouter.qml"),
     )
     .qt_module("Network")
     .files(["src/ui_backend.rs"])

@@ -334,6 +334,46 @@ fn conversation_survives_database_reopen() {
 }
 
 #[test]
+fn composer_draft_is_per_conversation_survives_reopen_and_is_deleted_with_conversation() {
+    let path = std::env::temp_dir().join(format!("omarchy-draft-{}.sqlite3", Uuid::new_v4()));
+    let _cleanup = TemporaryDatabase(path.clone());
+    let first = Conversation::new("First");
+    let second = Conversation::new("Second");
+    {
+        let mut repository = SqliteRepository::open(&path).unwrap();
+        repository.save_conversation(&first).unwrap();
+        repository.save_conversation(&second).unwrap();
+        repository
+            .save_composer_draft(first.id, "unsent first")
+            .unwrap();
+        repository
+            .save_composer_draft(second.id, "unsent second")
+            .unwrap();
+    }
+    let mut repository = SqliteRepository::open(&path).unwrap();
+    assert_eq!(
+        repository.load_composer_draft(first.id).unwrap().as_deref(),
+        Some("unsent first")
+    );
+    assert_eq!(
+        repository
+            .load_composer_draft(second.id)
+            .unwrap()
+            .as_deref(),
+        Some("unsent second")
+    );
+    repository.delete_conversation(first.id).unwrap();
+    assert_eq!(repository.load_composer_draft(first.id).unwrap(), None);
+    assert_eq!(
+        repository
+            .load_composer_draft(second.id)
+            .unwrap()
+            .as_deref(),
+        Some("unsent second")
+    );
+}
+
+#[test]
 fn common_sync_base_survives_database_reopen_and_is_instance_scoped() {
     let path = std::env::temp_dir().join(format!("omarchy-owui-base-{}.sqlite3", Uuid::new_v4()));
     let _cleanup = TemporaryDatabase(path.clone());
