@@ -1,5 +1,8 @@
-use super::{save_conversation_in_transaction, SqliteRepository, StorageError};
-use conversation_model::Conversation;
+use super::{
+    save_conversation_in_transaction, SqliteRepository, StorageError,
+    INCOMING_REMOTE_DELETION_CONFLICT,
+};
+use conversation_model::{Conversation, ConversationId};
 use rusqlite::{params, OptionalExtension, Transaction};
 use uuid::Uuid;
 
@@ -169,22 +172,38 @@ fn enqueue_sync_in_transaction(
     now_ms: i64,
     preserve_conflict: bool,
 ) -> Result<SyncQueueItem, StorageError> {
+    let blocked_by_remote_deletion = object_type == SyncObjectType::Conversation
+        && operation == SyncOperation::Upsert
+        && transaction.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM incoming_remote_deletions
+                WHERE backend = ?1 AND conversation_id = ?2
+             )",
+            params![backend, object_id],
+            |row| row.get::<_, bool>(0),
+        )?;
     transaction.execute(
         "INSERT INTO sync_queue (
             id, backend, object_type, object_id, operation, created_at_ms,
             attempt_count, next_attempt_at_ms, state, generation
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?6, 'pending', 1)
+        ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6, 0, ?6,
+            CASE WHEN ?8 THEN 'conflict' ELSE 'pending' END, 1
+        )
         ON CONFLICT (backend, object_type, object_id, operation) DO UPDATE SET
             attempt_count = CASE
+                WHEN ?8 THEN sync_queue.attempt_count
                 WHEN ?7 AND sync_queue.state = 'conflict' THEN sync_queue.attempt_count
                 ELSE 0
             END,
             next_attempt_at_ms = excluded.next_attempt_at_ms,
             last_error = CASE
+                WHEN ?8 THEN ?9
                 WHEN ?7 AND sync_queue.state = 'conflict' THEN sync_queue.last_error
                 ELSE NULL
             END,
             state = CASE
+                WHEN ?8 THEN 'conflict'
                 WHEN ?7 AND sync_queue.state = 'conflict' THEN 'conflict'
                 ELSE 'pending'
             END,
@@ -198,6 +217,8 @@ fn enqueue_sync_in_transaction(
             operation.as_str(),
             now_ms,
             preserve_conflict,
+            blocked_by_remote_deletion,
+            INCOMING_REMOTE_DELETION_CONFLICT,
         ],
     )?;
     let raw = transaction.query_row(
@@ -243,6 +264,38 @@ impl SqliteRepository {
             operation,
             now_ms,
             false,
+        )?;
+        transaction.commit()?;
+        Ok(item)
+    }
+
+    pub fn clear_incoming_remote_deletion_and_enqueue_sync(
+        &mut self,
+        backend: &str,
+        conversation_id: ConversationId,
+        now_ms: i64,
+    ) -> Result<SyncQueueItem, StorageError> {
+        let transaction = self.connection.transaction()?;
+        let conversation_id = conversation_id.to_string();
+        transaction.execute(
+            "DELETE FROM incoming_remote_deletions WHERE backend = ?1 AND conversation_id = ?2",
+            params![backend, conversation_id],
+        )?;
+        transaction.execute(
+            "UPDATE sync_queue SET state = 'pending', attempt_count = 0,
+                last_error = NULL, generation = generation + 1, lease_until_ms = NULL
+             WHERE backend = ?1 AND object_type = 'conversation' AND object_id = ?2
+                AND operation = 'upsert' AND state = 'conflict' AND last_error = ?3",
+            params![backend, conversation_id, INCOMING_REMOTE_DELETION_CONFLICT],
+        )?;
+        let item = enqueue_sync_in_transaction(
+            &transaction,
+            backend,
+            SyncObjectType::Conversation,
+            &conversation_id,
+            SyncOperation::Upsert,
+            now_ms,
+            true,
         )?;
         transaction.commit()?;
         Ok(item)

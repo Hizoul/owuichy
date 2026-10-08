@@ -333,6 +333,17 @@ pub mod qobject {
         fn upload_conflict_as_new_remote(self: Pin<&mut AppBackend>, conversation_id: QString);
 
         #[qinvokable]
+        #[cxx_name = "restoreRemoteDeletedConversation"]
+        fn restore_remote_deleted_conversation(
+            self: Pin<&mut AppBackend>,
+            conversation_id: QString,
+        );
+
+        #[qinvokable]
+        #[cxx_name = "removeRemoteDeletedConversation"]
+        fn remove_remote_deleted_conversation(self: Pin<&mut AppBackend>, conversation_id: QString);
+
+        #[qinvokable]
         #[cxx_name = "prepareNewConversation"]
         fn prepare_new_conversation(self: Pin<&mut AppBackend>) -> bool;
 
@@ -1377,6 +1388,157 @@ impl qobject::AppBackend {
                     }
                     Err(error) => {
                         backend.as_mut().set_sync_status(QString::from("Error"));
+                        backend.as_mut().set_status(QString::from(error.as_str()));
+                    }
+                }
+            });
+        });
+    }
+
+    pub fn restore_remote_deleted_conversation(mut self: Pin<&mut Self>, conversation_id: QString) {
+        if *self.busy() {
+            return;
+        }
+        let Ok(conversation_uuid) = Uuid::parse_str(&conversation_id.to_string()) else {
+            self.as_mut()
+                .set_status(QString::from("Select a conversation first"));
+            return;
+        };
+        let conversation_id = ConversationId(conversation_uuid);
+        self.as_mut().set_busy(true);
+        self.as_mut()
+            .set_status(QString::from("Restoring local conversation…"));
+        let qt_thread = self.qt_thread();
+        thread::spawn(move || {
+            let result = (|| {
+                let mut app = AppCore::open(database_file()?).map_err(|error| error.to_string())?;
+                let instance_id = app
+                    .load_conversation(conversation_id)
+                    .map_err(|error| error.to_string())?
+                    .and_then(|conversation| conversation.sync_instance_id)
+                    .and_then(|instance_id| Uuid::parse_str(&instance_id).ok())
+                    .ok_or_else(|| {
+                        "Conversation is not bound to an Open WebUI instance".to_owned()
+                    })?;
+                let conversation = app
+                    .restore_remote_deleted_conversation(instance_id, conversation_id)
+                    .map_err(|error| error.to_string())?;
+                let snapshot = conversation_list_snapshot(&app)?;
+                Ok::<_, String>((conversation, snapshot))
+            })();
+            let _ = qt_thread.queue(move |mut backend| {
+                backend.as_mut().set_busy(false);
+                match result {
+                    Ok((conversation, snapshot)) => {
+                        backend
+                            .as_mut()
+                            .set_conversation_titles(to_qstring_list(snapshot.titles));
+                        backend
+                            .as_mut()
+                            .set_conversation_ids(to_qstring_list(snapshot.ids));
+                        backend
+                            .as_mut()
+                            .set_conversation_sync_states(to_qstring_list(snapshot.states));
+                        if backend.active_conversation_id().to_string()
+                            == conversation.id.to_string()
+                        {
+                            backend
+                                .as_mut()
+                                .set_sync_policy(QString::from("Local Only"));
+                            backend
+                                .as_mut()
+                                .set_sync_status(QString::from("Local Only"));
+                        }
+                        backend.as_mut().set_status(QString::from(
+                            "Restored locally. Choose Synced to upload as a new remote chat.",
+                        ));
+                    }
+                    Err(error) => {
+                        backend.as_mut().set_busy(false);
+                        backend
+                            .as_mut()
+                            .set_sync_status(QString::from("Remote deleted"));
+                        backend.as_mut().set_status(QString::from(error.as_str()));
+                    }
+                }
+            });
+        });
+    }
+
+    pub fn remove_remote_deleted_conversation(mut self: Pin<&mut Self>, conversation_id: QString) {
+        if *self.busy() {
+            return;
+        }
+        let Ok(conversation_uuid) = Uuid::parse_str(&conversation_id.to_string()) else {
+            self.as_mut()
+                .set_status(QString::from("Select a conversation first"));
+            return;
+        };
+        let conversation_id = ConversationId(conversation_uuid);
+        self.as_mut().set_busy(true);
+        self.as_mut()
+            .set_status(QString::from("Removing local conversation…"));
+        let qt_thread = self.qt_thread();
+        thread::spawn(move || {
+            let result = (|| {
+                let mut app = AppCore::open(database_file()?).map_err(|error| error.to_string())?;
+                let instance_id = app
+                    .load_conversation(conversation_id)
+                    .map_err(|error| error.to_string())?
+                    .and_then(|conversation| conversation.sync_instance_id)
+                    .and_then(|instance_id| Uuid::parse_str(&instance_id).ok())
+                    .ok_or_else(|| {
+                        "Conversation is not bound to an Open WebUI instance".to_owned()
+                    })?;
+                app.remove_remote_deleted_conversation(instance_id, conversation_id)
+                    .map_err(|error| error.to_string())?;
+                let snapshot = conversation_list_snapshot(&app)?;
+                Ok::<_, String>(snapshot)
+            })();
+            let _ = qt_thread.queue(move |mut backend| {
+                backend.as_mut().set_busy(false);
+                match result {
+                    Ok(snapshot) => {
+                        backend
+                            .as_mut()
+                            .set_conversation_titles(to_qstring_list(snapshot.titles));
+                        backend
+                            .as_mut()
+                            .set_conversation_ids(to_qstring_list(snapshot.ids));
+                        backend
+                            .as_mut()
+                            .set_conversation_sync_states(to_qstring_list(snapshot.states));
+                        if backend.active_conversation_id().to_string()
+                            == conversation_id.to_string()
+                        {
+                            backend
+                                .as_mut()
+                                .set_active_conversation_id(QString::default());
+                            backend.as_mut().set_message_lines(QStringList::default());
+                            backend.as_mut().set_message_roles(QStringList::default());
+                            backend
+                                .as_mut()
+                                .set_attachment_names(QStringList::default());
+                            backend
+                                .as_mut()
+                                .set_can_navigate_previous_branch(false);
+                            backend
+                                .as_mut()
+                                .set_can_navigate_next_branch(false);
+                            backend
+                                .as_mut()
+                                .set_branch_navigation_label(QString::default());
+                            backend.as_mut().set_sync_policy(QString::from("Local Only"));
+                            backend
+                                .as_mut()
+                                .set_sync_status(QString::from("Local Only"));
+                        }
+                        backend.as_mut().set_status(QString::from(
+                            "Local conversation permanently removed; the remote chat was already absent.",
+                        ));
+                    }
+                    Err(error) => {
+                        backend.as_mut().set_sync_status(QString::from("Remote deleted"));
                         backend.as_mut().set_status(QString::from(error.as_str()));
                     }
                 }
@@ -2627,6 +2789,13 @@ fn conversation_sync_status(
             else {
                 return Ok("Error".into());
             };
+            if app
+                .incoming_remote_deletion(instance_id, summary.id)
+                .map_err(|error| error.to_string())?
+                .is_some()
+            {
+                return Ok("Remote deleted".into());
+            }
             if let Some(item) = app
                 .openwebui_sync_status(instance_id, summary.id)
                 .map_err(|error| error.to_string())?

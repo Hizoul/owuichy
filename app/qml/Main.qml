@@ -16,6 +16,7 @@ ApplicationWindow {
     color: root.themeBackground
     property int presentationActivationCount: 0
     property bool settingsVisible: false
+    property string pendingRemoteDeletionConversationId: ""
     readonly property color themeBackground: root.backend.omarchy_theme_available
         ? root.backend.theme_background : "#17191f"
     readonly property color themeSurface: Qt.darker(themeBackground, 1.18)
@@ -234,6 +235,23 @@ ApplicationWindow {
         onRejected: root.pendingConflictConversationId = ""
         contentItem: Label {
             text: qsTr("The local conversation will be kept. Its stale remote IDs will be detached and it will upload as a new chat. The existing remote copy will not be changed or deleted.")
+            wrapMode: Text.Wrap
+        }
+    }
+
+    Dialog {
+        id: remoteDeletionRemovalConfirmation
+        title: qsTr("Permanently remove local copy?")
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onAccepted: {
+            root.backend.removeRemoteDeletedConversation(
+                root.pendingRemoteDeletionConversationId)
+            root.pendingRemoteDeletionConversationId = ""
+        }
+        onRejected: root.pendingRemoteDeletionConversationId = ""
+        contentItem: Label {
+            text: qsTr("This permanently deletes the local conversation and its messages. The remote chat was confirmed absent. This action cannot be undone.")
             wrapMode: Text.Wrap
         }
     }
@@ -742,6 +760,8 @@ ApplicationWindow {
                                     currentIndex: root.backend.sync_policy === "Synced" ? 1
                                         : root.backend.sync_policy === "Temporary" ? 2 : 0
                                     enabled: root.backend.active_conversation_id.length > 0
+                                        && root.backend.sync_status !== "Remote deleted"
+                                        && !root.backend.busy
                                     onActivated: {
                                         if (currentText === "Temporary"
                                                 && root.backend.sync_policy !== "Temporary") {
@@ -769,6 +789,27 @@ ApplicationWindow {
                                         root.pendingConflictConversationId =
                                             root.backend.active_conversation_id
                                         conflictRecoveryConfirmation.open()
+                                    }
+                                }
+                                Button {
+                                    Layout.fillWidth: true
+                                    visible: root.backend.sync_status === "Remote deleted"
+                                        && root.backend.active_conversation_id.length > 0
+                                    enabled: !root.backend.busy
+                                    text: qsTr("Restore local copy")
+                                    onClicked: root.backend.restoreRemoteDeletedConversation(
+                                        root.backend.active_conversation_id)
+                                }
+                                Button {
+                                    Layout.fillWidth: true
+                                    visible: root.backend.sync_status === "Remote deleted"
+                                        && root.backend.active_conversation_id.length > 0
+                                    enabled: !root.backend.busy
+                                    text: qsTr("Permanently remove local copy…")
+                                    onClicked: {
+                                        root.pendingRemoteDeletionConversationId =
+                                            root.backend.active_conversation_id
+                                        remoteDeletionRemovalConfirmation.open()
                                     }
                                 }
                             }

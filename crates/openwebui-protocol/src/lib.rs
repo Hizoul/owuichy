@@ -418,6 +418,16 @@ impl OpenWebUiClient {
         Ok(response.json().await?)
     }
 
+    pub async fn get_chat_if_exists(&self, chat_id: &str) -> Result<Option<Value>, OpenWebUiError> {
+        match self.get_chat(chat_id).await {
+            Ok(chat) => Ok(Some(chat)),
+            Err(OpenWebUiError::HttpStatus {
+                status: 404 | 410, ..
+            }) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     pub async fn list_chats(&self) -> Result<Vec<Value>, OpenWebUiError> {
         const PAGE_SIZE: usize = 60;
         const MAX_PAGES: usize = 1000;

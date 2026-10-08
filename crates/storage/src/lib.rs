@@ -2,7 +2,7 @@ use conversation_model::{
     ContentBlock, Conversation, ConversationId, Message, MessageId, MessageRole, SyncPolicy,
 };
 use omarchy_owui_secret_storage::CredentialId;
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use std::collections::BTreeMap;
 use std::path::Path;
 use thiserror::Error;
@@ -68,6 +68,17 @@ pub struct ConversationSummary {
     pub sync_policy: SyncPolicy,
     pub sync_instance_id: Option<String>,
 }
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IncomingRemoteDeletion {
+    pub backend: String,
+    pub conversation_id: ConversationId,
+    pub remote_chat_id: String,
+    pub detected_at_ms: i64,
+}
+
+pub const INCOMING_REMOTE_DELETION_CONFLICT: &str =
+    "Remote chat was deleted; restore or remove the local copy";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConversationSearchResult {
@@ -300,6 +311,14 @@ impl SqliteRepository {
                 observed_at_ms INTEGER NOT NULL,
                 PRIMARY KEY (backend, conversation_id)
             );
+            CREATE TABLE IF NOT EXISTS incoming_remote_deletions (
+                backend TEXT NOT NULL,
+                conversation_id TEXT NOT NULL,
+                remote_chat_id TEXT NOT NULL,
+                detected_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (backend, conversation_id),
+                FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+            );
             CREATE INDEX IF NOT EXISTS sync_queue_due
                 ON sync_queue(backend, state, next_attempt_at_ms, created_at_ms);
             CREATE INDEX IF NOT EXISTS sync_queue_by_object
@@ -425,7 +444,133 @@ impl SqliteRepository {
             "DELETE FROM sync_bases WHERE conversation_id = ?1",
             params![id_text],
         )?;
+        transaction.execute(
+            "DELETE FROM incoming_remote_deletions WHERE conversation_id = ?1",
+            params![id_text],
+        )?;
         transaction.execute("DELETE FROM conversations WHERE id = ?1", params![id_text])?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub fn record_incoming_remote_deletion(
+        &mut self,
+        backend: &str,
+        conversation_id: ConversationId,
+        remote_chat_id: &str,
+        detected_at_ms: i64,
+    ) -> Result<(), StorageError> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            "INSERT INTO incoming_remote_deletions
+                (backend, conversation_id, remote_chat_id, detected_at_ms)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (backend, conversation_id) DO UPDATE SET
+                remote_chat_id = excluded.remote_chat_id,
+                detected_at_ms = excluded.detected_at_ms",
+            params![
+                backend,
+                conversation_id.to_string(),
+                remote_chat_id,
+                detected_at_ms
+            ],
+        )?;
+        transaction.execute(
+            "UPDATE sync_queue SET state = 'conflict',
+                last_error = ?3,
+                generation = generation + 1, lease_until_ms = NULL
+             WHERE backend = ?1 AND object_type = 'conversation' AND object_id = ?2
+                AND operation = 'upsert' AND state IN ('pending', 'processing')",
+            params![
+                backend,
+                conversation_id.to_string(),
+                INCOMING_REMOTE_DELETION_CONFLICT
+            ],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub fn load_incoming_remote_deletion(
+        &self,
+        backend: &str,
+        conversation_id: ConversationId,
+    ) -> Result<Option<IncomingRemoteDeletion>, StorageError> {
+        self.connection
+            .query_row(
+                "SELECT backend, conversation_id, remote_chat_id, detected_at_ms
+                 FROM incoming_remote_deletions WHERE backend = ?1 AND conversation_id = ?2",
+                params![backend, conversation_id.to_string()],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                },
+            )
+            .optional()?
+            .map(|(backend, id, remote_chat_id, detected_at_ms)| {
+                Ok::<_, StorageError>(IncomingRemoteDeletion {
+                    backend,
+                    conversation_id: ConversationId(Uuid::parse_str(&id)?),
+                    remote_chat_id,
+                    detected_at_ms,
+                })
+            })
+            .transpose()
+    }
+
+    pub fn clear_incoming_remote_deletion(
+        &mut self,
+        backend: &str,
+        conversation_id: ConversationId,
+    ) -> Result<bool, StorageError> {
+        let transaction = self.connection.transaction()?;
+        let changed = transaction.execute(
+            "DELETE FROM incoming_remote_deletions WHERE backend = ?1 AND conversation_id = ?2",
+            params![backend, conversation_id.to_string()],
+        )?;
+        if changed > 0 {
+            transaction.execute(
+                "UPDATE sync_queue SET state = 'pending', attempt_count = 0,
+                    last_error = NULL, generation = generation + 1, lease_until_ms = NULL
+                 WHERE backend = ?1 AND object_type = 'conversation' AND object_id = ?2
+                    AND operation = 'upsert' AND state = 'conflict'
+                    AND last_error = ?3",
+                params![
+                    backend,
+                    conversation_id.to_string(),
+                    INCOMING_REMOTE_DELETION_CONFLICT
+                ],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(changed > 0)
+    }
+
+    pub fn restore_remote_deleted_conversation(
+        &mut self,
+        conversation: &Conversation,
+        backend: &str,
+    ) -> Result<(), StorageError> {
+        let transaction = self.connection.transaction()?;
+        save_conversation_in_transaction(&transaction, conversation)?;
+        let conversation_id = conversation.id.to_string();
+        transaction.execute(
+            "DELETE FROM sync_queue WHERE backend = ?1 AND object_type = 'conversation'
+                AND object_id = ?2 AND operation = 'upsert'",
+            params![backend, conversation_id],
+        )?;
+        transaction.execute(
+            "DELETE FROM sync_bases WHERE backend = ?1 AND conversation_id = ?2",
+            params![backend, conversation_id],
+        )?;
+        transaction.execute(
+            "DELETE FROM incoming_remote_deletions WHERE backend = ?1 AND conversation_id = ?2",
+            params![backend, conversation_id],
+        )?;
         transaction.commit()?;
         Ok(())
     }
@@ -451,6 +596,44 @@ impl SqliteRepository {
             ],
         )?;
         Ok(())
+    }
+
+    pub fn save_conversation_and_sync_base_if_not_deleted(
+        &mut self,
+        conversation: &Conversation,
+        backend: &str,
+        snapshot_json: &str,
+        observed_at_ms: i64,
+    ) -> Result<bool, StorageError> {
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let is_deleted = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM incoming_remote_deletions
+             WHERE backend = ?1 AND conversation_id = ?2)",
+            params![backend, conversation.id.to_string()],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if is_deleted {
+            transaction.commit()?;
+            return Ok(false);
+        }
+        save_conversation_in_transaction(&transaction, conversation)?;
+        transaction.execute(
+            "INSERT INTO sync_bases (backend, conversation_id, snapshot_json, observed_at_ms)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (backend, conversation_id) DO UPDATE SET
+                snapshot_json = excluded.snapshot_json,
+                observed_at_ms = excluded.observed_at_ms",
+            params![
+                backend,
+                conversation.id.to_string(),
+                snapshot_json,
+                observed_at_ms
+            ],
+        )?;
+        transaction.commit()?;
+        Ok(true)
     }
 
     pub fn load_sync_base(
@@ -668,6 +851,20 @@ impl SqliteRepository {
                     })
                 },
             )
+            .collect()
+    }
+
+    pub fn list_synced_conversation_ids_for_instance(
+        &self,
+        backend: &str,
+    ) -> Result<Vec<ConversationId>, StorageError> {
+        let mut statement = self.connection.prepare(
+            "SELECT id FROM conversations
+             WHERE sync_policy = 'synced' AND sync_instance_id = ?1
+             ORDER BY updated_at_ms DESC, id DESC",
+        )?;
+        let rows = statement.query_map([backend], |row| row.get::<_, String>(0))?;
+        rows.map(|row| Ok(ConversationId(Uuid::parse_str(&row?)?)))
             .collect()
     }
 

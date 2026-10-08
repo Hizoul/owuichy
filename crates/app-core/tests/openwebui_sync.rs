@@ -1,4 +1,6 @@
-use conversation_model::{ContentBlock, GenerationRoute, GenerationState, MessageRole, SyncPolicy};
+use conversation_model::{
+    ContentBlock, Conversation, GenerationRoute, GenerationState, MessageRole, SyncPolicy,
+};
 use omarchy_owui_app_core::AppCore;
 use omarchy_owui_openwebui_protocol::OpenWebUiAuth;
 use omarchy_owui_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
@@ -7,6 +9,7 @@ use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
+use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use uuid::Uuid;
@@ -110,6 +113,131 @@ fn start_discovery_server() -> (String, JoinHandle<Vec<String>>) {
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(), body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            requests.push(request);
+        }
+        requests
+    });
+    (format!("http://{address}"), worker)
+}
+
+fn start_remote_deletion_server() -> (String, JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let worker = thread::spawn(move || {
+        let responses = [
+            (
+                200,
+                "OK",
+                r#"{"id":"remote-chat-deleted","chat":{"title":"Remote title","history":{"currentId":"remote-user-1","messages":{"remote-user-1":{"id":"remote-user-1","parentId":null,"childrenIds":[],"role":"user","content":"Imported user","timestamp":1700000000}}}}}"#,
+            ),
+            (200, "OK", "[]"),
+            (404, "Not Found", ""),
+        ];
+        let mut requests = Vec::new();
+        for (index, (status, reason, body)) in responses.into_iter().enumerate() {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let request = read_request(&mut stream);
+            let expected = match index {
+                0 | 2 => "GET /api/v1/chats/remote-chat-deleted ",
+                _ => "GET /api/v1/chats/?page=1&",
+            };
+            assert!(
+                request.starts_with(expected),
+                "unexpected request: {request}"
+            );
+            let response = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            requests.push(request);
+        }
+        requests
+    });
+    (format!("http://{address}"), worker)
+}
+
+fn start_remote_reappearance_server() -> (String, JoinHandle<Vec<String>>) {
+    const CHAT: &str = r#"{"id":"remote-chat-deleted","chat":{"title":"Remote title","history":{"currentId":"remote-user-1","messages":{"remote-user-1":{"id":"remote-user-1","parentId":null,"childrenIds":[],"role":"user","content":"Imported user","timestamp":1700000000}}}}}"#;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let worker = thread::spawn(move || {
+        let responses = [
+            ("GET /api/v1/chats/remote-chat-deleted ", 200, "OK", CHAT),
+            ("GET /api/v1/chats/?page=1&", 200, "OK", "[]"),
+            (
+                "GET /api/v1/chats/remote-chat-deleted ",
+                404,
+                "Not Found",
+                "",
+            ),
+            (
+                "GET /api/v1/chats/?page=1&",
+                200,
+                "OK",
+                r#"[{"id":"remote-chat-deleted"}]"#,
+            ),
+            ("GET /api/v1/chats/remote-chat-deleted ", 200, "OK", CHAT),
+        ];
+        let mut requests = Vec::new();
+        for (expected, status, reason, body) in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let request = read_request(&mut stream);
+            assert!(
+                request.starts_with(expected),
+                "unexpected request: {request}"
+            );
+            let response = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            requests.push(request);
+        }
+        requests
+    });
+    (format!("http://{address}"), worker)
+}
+
+fn start_reappearance_read_failure_server() -> (String, JoinHandle<Vec<String>>) {
+    const CHAT: &str = r#"{"id":"remote-chat-deleted","chat":{"title":"Remote title","history":{"currentId":"remote-user-1","messages":{"remote-user-1":{"id":"remote-user-1","parentId":null,"childrenIds":[],"role":"user","content":"Imported user","timestamp":1700000000}}}}}"#;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let worker = thread::spawn(move || {
+        let responses = [
+            ("GET /api/v1/chats/remote-chat-deleted ", 200, "OK", CHAT),
+            (
+                "GET /api/v1/chats/?page=1&",
+                200,
+                "OK",
+                r#"[{"id":"remote-chat-deleted"}]"#,
+            ),
+            (
+                "GET /api/v1/chats/remote-chat-deleted ",
+                503,
+                "Service Unavailable",
+                "",
+            ),
+        ];
+        let mut requests = Vec::new();
+        for (expected, status, reason, body) in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let request = read_request(&mut stream);
+            assert!(request.starts_with(expected));
+            let response = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
             );
             stream.write_all(response.as_bytes()).unwrap();
             requests.push(request);
@@ -588,6 +716,354 @@ async fn remote_update_conflicts_with_local_edit_without_overwriting_it() {
     assert_eq!(local.messages.len(), 1);
     assert!(requests[3].starts_with("GET /api/v1/chats/remote-chat-reconcile "));
     assert!(requests.iter().all(|request| !request.starts_with("POST ")));
+}
+
+#[tokio::test]
+#[ignore = "requires an unlocked session Secret Service"]
+async fn incoming_remote_deletion_is_recoverable_and_blocks_queued_upload() {
+    let (base_url, server) = start_remote_deletion_server();
+    let (mut app, _database_cleanup, _credential_cleanup, instance_id) =
+        app_with_instance(&base_url);
+    let imported = app
+        .import_openwebui_chat(instance_id, "remote-chat-deleted")
+        .await
+        .unwrap();
+    app.set_conversation_sync_policy(imported.id, SyncPolicy::Synced, Some(instance_id))
+        .unwrap();
+    app.rename_conversation(imported.id, "Local edit to preserve")
+        .unwrap();
+
+    let reconciled = app.reconcile_openwebui_chats(instance_id).await.unwrap();
+    let queue_item = app
+        .openwebui_sync_status(instance_id, imported.id)
+        .unwrap()
+        .unwrap();
+    let local = app.load_conversation(imported.id).unwrap().unwrap();
+
+    assert_eq!(queue_item.state, SyncQueueState::Conflict);
+    assert_eq!(local.title, "Local edit to preserve");
+    assert!(reconciled
+        .iter()
+        .any(|conversation| conversation.id == imported.id));
+    let upload_error = app
+        .sync_openwebui_conversation(instance_id, imported.id)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        upload_error.to_string(),
+        "this conversation has a confirmed remote deletion; upload is blocked"
+    );
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests.iter().all(|request| !request.starts_with("POST ")));
+}
+
+#[tokio::test]
+#[ignore = "requires an unlocked session Secret Service"]
+async fn claimed_upload_is_blocked_if_remote_deletion_is_recorded_before_write() {
+    let (mut app, database_cleanup, _credential_cleanup, instance_id) =
+        app_with_instance("http://127.0.0.1:1");
+    let conversation = app.create_conversation("Claimed upload").unwrap();
+    app.set_conversation_sync_policy(conversation.id, SyncPolicy::Synced, Some(instance_id))
+        .unwrap();
+    let queued = app
+        .openwebui_sync_status(instance_id, conversation.id)
+        .unwrap()
+        .unwrap();
+    let mut repository = SqliteRepository::open(&database_cleanup.0).unwrap();
+    let claimed = repository
+        .claim_next_sync(&instance_id.to_string(), queued.next_attempt_at_ms, 120_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.state, SyncQueueState::Processing);
+    repository
+        .record_incoming_remote_deletion(
+            &instance_id.to_string(),
+            conversation.id,
+            "remote-chat-claimed",
+            queued.next_attempt_at_ms,
+        )
+        .unwrap();
+
+    let upload_error = app
+        .sync_openwebui_conversation(instance_id, conversation.id)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        upload_error.to_string(),
+        "this conversation has a confirmed remote deletion; upload is blocked"
+    );
+    assert_eq!(
+        app.openwebui_sync_status(instance_id, conversation.id)
+            .unwrap()
+            .unwrap()
+            .state,
+        SyncQueueState::Conflict
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires an unlocked session Secret Service"]
+async fn remote_deletion_restore_survives_restart_and_requires_explicit_sync_choice() {
+    let (base_url, server) = start_remote_deletion_server();
+    let (mut app, database_cleanup, _credential_cleanup, instance_id) =
+        app_with_instance(&base_url);
+    let imported = app
+        .import_openwebui_chat(instance_id, "remote-chat-deleted")
+        .await
+        .unwrap();
+    app.set_conversation_sync_policy(imported.id, SyncPolicy::Synced, Some(instance_id))
+        .unwrap();
+    app.rename_conversation(imported.id, "Local edit to preserve")
+        .unwrap();
+    app.reconcile_openwebui_chats(instance_id).await.unwrap();
+    assert!(app
+        .incoming_remote_deletion(instance_id, imported.id)
+        .unwrap()
+        .is_some());
+
+    let database_path = database_cleanup.0.clone();
+    drop(app);
+    let mut restarted = AppCore::open(database_path).unwrap();
+    let restored = restarted
+        .restore_remote_deleted_conversation(instance_id, imported.id)
+        .unwrap();
+    assert_eq!(restored.title, "Local edit to preserve");
+    assert_eq!(restored.sync_policy, SyncPolicy::LocalOnly);
+    assert!(!restored
+        .remote_mappings
+        .contains_key(&instance_id.to_string()));
+    assert!(restarted
+        .incoming_remote_deletion(instance_id, imported.id)
+        .unwrap()
+        .is_none());
+    assert!(restarted
+        .openwebui_sync_status(instance_id, imported.id)
+        .unwrap()
+        .is_none());
+
+    restarted
+        .set_conversation_sync_policy(imported.id, SyncPolicy::Synced, Some(instance_id))
+        .unwrap();
+    assert_eq!(
+        restarted
+            .openwebui_sync_status(instance_id, imported.id)
+            .unwrap()
+            .unwrap()
+            .state,
+        SyncQueueState::Pending
+    );
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests.iter().all(|request| !request.starts_with("POST ")));
+}
+
+#[test]
+#[ignore = "requires an unlocked session Secret Service"]
+fn permanently_removes_only_a_conversation_with_a_confirmed_remote_deletion() {
+    let (_app, database_cleanup, _credential_cleanup, instance_id) =
+        app_with_instance("http://127.0.0.1:1");
+    let database_path = database_cleanup.0.clone();
+    let mut repository = SqliteRepository::open(&database_path).unwrap();
+    let mut conversation = Conversation::new("Confirmed deleted chat");
+    conversation.sync_policy = SyncPolicy::Synced;
+    conversation.sync_instance_id = Some(instance_id.to_string());
+    conversation
+        .remote_mappings
+        .insert(instance_id.to_string(), "remote-chat-deleted".to_owned());
+    repository.save_conversation(&conversation).unwrap();
+    repository
+        .record_incoming_remote_deletion(
+            &instance_id.to_string(),
+            conversation.id,
+            "remote-chat-deleted",
+            10,
+        )
+        .unwrap();
+    drop(repository);
+
+    let mut app = AppCore::open(database_path).unwrap();
+    app.remove_remote_deleted_conversation(instance_id, conversation.id)
+        .unwrap();
+    assert!(app.load_conversation(conversation.id).unwrap().is_none());
+    assert!(app
+        .incoming_remote_deletion(instance_id, conversation.id)
+        .unwrap()
+        .is_none());
+    assert!(app
+        .openwebui_sync_status(instance_id, conversation.id)
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+#[ignore = "requires an unlocked session Secret Service"]
+async fn confirmed_remote_deletion_is_cleared_when_chat_reappears() {
+    let (base_url, server) = start_remote_reappearance_server();
+    let (mut app, _database_cleanup, _credential_cleanup, instance_id) =
+        app_with_instance(&base_url);
+    let imported = app
+        .import_openwebui_chat(instance_id, "remote-chat-deleted")
+        .await
+        .unwrap();
+    app.set_conversation_sync_policy(imported.id, SyncPolicy::Synced, Some(instance_id))
+        .unwrap();
+
+    app.reconcile_openwebui_chats(instance_id).await.unwrap();
+    assert!(app
+        .incoming_remote_deletion(instance_id, imported.id)
+        .unwrap()
+        .is_some());
+
+    let reconciled = app.reconcile_openwebui_chats(instance_id).await.unwrap();
+    assert!(app
+        .incoming_remote_deletion(instance_id, imported.id)
+        .unwrap()
+        .is_none());
+    assert!(reconciled
+        .iter()
+        .any(|conversation| conversation.id == imported.id));
+    assert_eq!(
+        app.openwebui_sync_status(instance_id, imported.id)
+            .unwrap()
+            .unwrap()
+            .state,
+        SyncQueueState::Pending,
+        "a reappearing remote chat should resume normal synchronization"
+    );
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 5);
+    assert!(requests.iter().all(|request| !request.starts_with("POST ")));
+}
+
+#[tokio::test]
+#[ignore = "requires an unlocked session Secret Service"]
+async fn reappearance_read_failure_preserves_confirmed_deletion() {
+    let (base_url, server) = start_reappearance_read_failure_server();
+    let (mut app, database_cleanup, _credential_cleanup, instance_id) =
+        app_with_instance(&base_url);
+    let imported = app
+        .import_openwebui_chat(instance_id, "remote-chat-deleted")
+        .await
+        .unwrap();
+    app.set_conversation_sync_policy(imported.id, SyncPolicy::Synced, Some(instance_id))
+        .unwrap();
+    let mut repository = SqliteRepository::open(&database_cleanup.0).unwrap();
+    repository
+        .record_incoming_remote_deletion(
+            &instance_id.to_string(),
+            imported.id,
+            "remote-chat-deleted",
+            10,
+        )
+        .unwrap();
+
+    assert!(app.reconcile_openwebui_chats(instance_id).await.is_err());
+    assert!(app
+        .incoming_remote_deletion(instance_id, imported.id)
+        .unwrap()
+        .is_some());
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 3);
+}
+
+#[tokio::test]
+#[ignore = "requires an unlocked session Secret Service"]
+async fn deletion_recorded_during_readback_prevents_local_sync_commit() {
+    const CHAT: &str = r#"{"id":"remote-chat-deleted","chat":{"title":"Remote title","history":{"currentId":"remote-user-1","messages":{"remote-user-1":{"id":"remote-user-1","parentId":null,"childrenIds":[],"role":"user","content":"Imported user","timestamp":1700000000}}}}}"#;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (update_started_tx, update_started_rx) = mpsc::channel();
+    let (continue_update_tx, continue_update_rx) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let mut requests = Vec::new();
+        for index in 0..4 {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let request = read_request(&mut stream);
+            match index {
+                0 | 1 => assert!(request.starts_with("GET /api/v1/chats/remote-chat-deleted ")),
+                2 => assert!(request.starts_with("POST /api/v1/chats/remote-chat-deleted ")),
+                3 => {
+                    assert!(request.starts_with("GET /api/v1/chats/remote-chat-deleted "));
+                    update_started_tx.send(()).unwrap();
+                    continue_update_rx.recv().unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let body = if index == 2 { "{}" } else { CHAT };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            requests.push(request);
+        }
+        requests
+    });
+    let base_url = format!("http://{address}");
+    let (mut app, database_cleanup, _credential_cleanup, instance_id) =
+        app_with_instance(&base_url);
+    let imported = app
+        .import_openwebui_chat(instance_id, "remote-chat-deleted")
+        .await
+        .unwrap();
+    app.set_conversation_sync_policy(imported.id, SyncPolicy::Synced, Some(instance_id))
+        .unwrap();
+    app.rename_conversation(imported.id, "Local update")
+        .unwrap();
+    let repository = SqliteRepository::open(&database_cleanup.0).unwrap();
+    let initial_base = repository
+        .load_sync_base(&instance_id.to_string(), imported.id)
+        .unwrap()
+        .unwrap();
+    let deletion_path = database_cleanup.0.clone();
+    let remote_chat_id = "remote-chat-deleted".to_owned();
+    let deletion_writer = thread::spawn(move || {
+        update_started_rx.recv().unwrap();
+        let mut repository = SqliteRepository::open(deletion_path).unwrap();
+        repository
+            .record_incoming_remote_deletion(
+                &instance_id.to_string(),
+                imported.id,
+                &remote_chat_id,
+                20,
+            )
+            .unwrap();
+        continue_update_tx.send(()).unwrap();
+    });
+
+    let upload_error = app
+        .sync_openwebui_conversation(instance_id, imported.id)
+        .await
+        .unwrap_err();
+    deletion_writer.join().unwrap();
+    let requests = server.join().unwrap();
+    let final_base = repository
+        .load_sync_base(&instance_id.to_string(), imported.id)
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        upload_error.to_string(),
+        "this conversation has a confirmed remote deletion; upload is blocked"
+    );
+    assert_eq!(initial_base, final_base);
+    assert!(app
+        .incoming_remote_deletion(instance_id, imported.id)
+        .unwrap()
+        .is_some());
+    assert_eq!(requests.len(), 4);
+    assert_eq!(
+        repository
+            .load_conversation(imported.id)
+            .unwrap()
+            .unwrap()
+            .title,
+        "Local update"
+    );
 }
 
 #[tokio::test]

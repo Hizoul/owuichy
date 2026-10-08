@@ -14,12 +14,12 @@ use omarchy_owui_secret_storage::{
     CredentialId, KeyringSecretStore, SecretStorageError, SecretValue,
 };
 use omarchy_owui_storage::{
-    ConversationSearchResult, ConversationSummary, OpenWebUiAuthMode, OpenWebUiInstance,
-    ProviderProfile, SqliteRepository, StorageError, SyncObjectType, SyncOperation, SyncQueueItem,
-    SyncQueueState,
+    ConversationSearchResult, ConversationSummary, IncomingRemoteDeletion, OpenWebUiAuthMode,
+    OpenWebUiInstance, ProviderProfile, SqliteRepository, StorageError, SyncObjectType,
+    SyncOperation, SyncQueueItem, SyncQueueState, INCOMING_REMOTE_DELETION_CONFLICT,
 };
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -114,6 +114,10 @@ pub enum AppCoreError {
     SyncPolicyDoesNotAllowUpload,
     #[error("this conversation has no Open WebUI sync conflict to resolve")]
     SyncConflictNotFound,
+    #[error("this conversation has no confirmed remote deletion to resolve")]
+    RemoteDeletionNotFound,
+    #[error("this conversation has a confirmed remote deletion; upload is blocked")]
+    IncomingRemoteDeletionBlocksUpload,
     #[error("the selected Open WebUI instance does not advertise Web Search")]
     WebSearchUnavailable,
     #[error("the conversation has no synchronized Open WebUI chat mapping")]
@@ -802,6 +806,15 @@ impl AppCore {
         let client = self.openwebui_client_for_instance(&instance)?;
         let remote_chats = client.list_chats().await?;
         let instance_key = instance_id.to_string();
+        let remote_chat_ids = remote_chats
+            .iter()
+            .map(|chat| {
+                chat.get("id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or(omarchy_owui_openwebui_protocol::OpenWebUiError::MissingRemoteChatId)
+            })
+            .collect::<Result<HashSet<_>, _>>()?;
         let mut reconciled = Vec::new();
         for remote_chat in remote_chats {
             let remote_chat_id = remote_chat
@@ -911,11 +924,21 @@ impl AppCore {
                 {
                     continue;
                 }
+                let incoming_deletion = self
+                    .repository
+                    .load_incoming_remote_deletion(&instance_key, conversation.id)?;
                 let Some((base_json, observed_at_ms)) = self
                     .repository
                     .load_sync_base(&instance_key, conversation.id)?
                 else {
-                    if self
+                    if incoming_deletion.is_some() {
+                        self.repository
+                            .clear_incoming_remote_deletion_and_enqueue_sync(
+                                &instance_key,
+                                conversation.id,
+                                now_ms(),
+                            )?;
+                    } else if self
                         .openwebui_sync_status(instance_id, conversation.id)?
                         .is_none_or(|item| item.state != SyncQueueState::Conflict)
                     {
@@ -932,7 +955,10 @@ impl AppCore {
                 };
                 let base: Value = serde_json::from_str(&base_json)?;
                 if remote_chat == base {
-                    if task_status_changed {
+                    let deletion_cleared = self
+                        .repository
+                        .clear_incoming_remote_deletion(&instance_key, conversation.id)?;
+                    if task_status_changed || deletion_cleared {
                         reconciled.push(conversation);
                     }
                     continue;
@@ -947,13 +973,31 @@ impl AppCore {
                 let current_queue_item =
                     self.openwebui_sync_status(instance_id, conversation.id)?;
                 let queued_state = current_queue_item.as_ref().map(|item| item.state);
+                let deletion_conflict = incoming_deletion.is_some()
+                    && current_queue_item.as_ref().is_some_and(|item| {
+                        item.state == SyncQueueState::Conflict
+                            && item.last_error.as_deref() == Some(INCOMING_REMOTE_DELETION_CONFLICT)
+                    });
                 let current_queue_generation = current_queue_item.map(|item| item.generation);
                 let local_changes_pending = conversation.updated_at_ms != original_updated_at_ms
                     || current_queue_generation != original_queue_generation
                     || (conversation.updated_at_ms > observed_at_ms && !task_status_inactive)
-                    || queued_state.is_some_and(|state| state != SyncQueueState::Completed);
+                    || (queued_state.is_some_and(|state| state != SyncQueueState::Completed)
+                        && !deletion_conflict);
                 if local_changes_pending {
-                    if queued_state != Some(SyncQueueState::Conflict) {
+                    if incoming_deletion.is_some() {
+                        self.repository
+                            .clear_incoming_remote_deletion_and_enqueue_sync(
+                                &instance_key,
+                                conversation.id,
+                                now_ms(),
+                            )?;
+                    } else {
+                        self.repository
+                            .clear_incoming_remote_deletion(&instance_key, conversation.id)?;
+                    }
+                    if incoming_deletion.is_none() && queued_state != Some(SyncQueueState::Conflict)
+                    {
                         self.repository.enqueue_sync(
                             &instance_key,
                             SyncObjectType::Conversation,
@@ -993,6 +1037,8 @@ impl AppCore {
                     &remote_chat.to_string(),
                     now_ms(),
                 )?;
+                self.repository
+                    .clear_incoming_remote_deletion(&instance_key, updated.id)?;
                 reconciled.push(updated);
             } else {
                 reconciled.push(
@@ -1000,6 +1046,63 @@ impl AppCore {
                         .await?,
                 );
             }
+        }
+        for conversation_id in self
+            .repository
+            .list_synced_conversation_ids_for_instance(&instance_key)?
+        {
+            let Some(conversation) = self.repository.load_conversation(conversation_id)? else {
+                continue;
+            };
+            if conversation.sync_policy != SyncPolicy::Synced
+                || conversation.sync_instance_id.as_deref() != Some(instance_key.as_str())
+            {
+                continue;
+            }
+            let Some(remote_chat_id) = conversation.remote_mappings.get(&instance_key) else {
+                continue;
+            };
+            if remote_chat_ids.contains(remote_chat_id) {
+                continue;
+            }
+            let remote_chat_exists = client.get_chat_if_exists(remote_chat_id).await?.is_some();
+            let Some(current) = self.repository.load_conversation(conversation_id)? else {
+                continue;
+            };
+            if current.sync_policy != SyncPolicy::Synced
+                || current.sync_instance_id.as_deref() != Some(instance_key.as_str())
+                || current
+                    .remote_mappings
+                    .get(&instance_key)
+                    .map(String::as_str)
+                    != Some(remote_chat_id.as_str())
+            {
+                continue;
+            }
+            if remote_chat_exists {
+                if self
+                    .repository
+                    .clear_incoming_remote_deletion(&instance_key, conversation_id)?
+                {
+                    reconciled.push(current);
+                }
+                continue;
+            }
+            let existing_deletion = self
+                .repository
+                .load_incoming_remote_deletion(&instance_key, conversation_id)?;
+            if existing_deletion
+                .as_ref()
+                .is_none_or(|deletion| deletion.remote_chat_id != *remote_chat_id)
+            {
+                self.repository.record_incoming_remote_deletion(
+                    &instance_key,
+                    conversation_id,
+                    remote_chat_id,
+                    now_ms(),
+                )?;
+            }
+            reconciled.push(current);
         }
         Ok(reconciled)
     }
@@ -1064,6 +1167,84 @@ impl AppCore {
             .load_conversation_by_remote_mapping(&instance_id.to_string(), remote_chat_id)?)
     }
 
+    pub fn incoming_remote_deletion(
+        &self,
+        instance_id: Uuid,
+        conversation_id: ConversationId,
+    ) -> Result<Option<IncomingRemoteDeletion>, AppCoreError> {
+        Ok(self
+            .repository
+            .load_incoming_remote_deletion(&instance_id.to_string(), conversation_id)?)
+    }
+
+    pub fn restore_remote_deleted_conversation(
+        &mut self,
+        instance_id: Uuid,
+        conversation_id: ConversationId,
+    ) -> Result<Conversation, AppCoreError> {
+        let backend = instance_id.to_string();
+        let deletion = self
+            .repository
+            .load_incoming_remote_deletion(&backend, conversation_id)?
+            .ok_or(AppCoreError::RemoteDeletionNotFound)?;
+        let mut conversation = self
+            .repository
+            .load_conversation(conversation_id)?
+            .ok_or(AppCoreError::ConversationNotFound(conversation_id))?;
+        if conversation.sync_policy != SyncPolicy::Synced
+            || conversation.sync_instance_id.as_deref() != Some(backend.as_str())
+            || conversation
+                .remote_mappings
+                .get(&backend)
+                .map(String::as_str)
+                != Some(deletion.remote_chat_id.as_str())
+        {
+            return Err(AppCoreError::RemoteDeletionNotFound);
+        }
+        conversation.sync_policy = SyncPolicy::LocalOnly;
+        conversation.sync_instance_id = None;
+        conversation.remote_mappings.remove(&backend);
+        for message in &mut conversation.messages {
+            message.remote_mappings.remove(&backend);
+        }
+        conversation.updated_at_ms = conversation.updated_at_ms.max(now_ms());
+        self.repository
+            .restore_remote_deleted_conversation(&conversation, &backend)?;
+        Ok(conversation)
+    }
+
+    pub fn remove_remote_deleted_conversation(
+        &mut self,
+        instance_id: Uuid,
+        conversation_id: ConversationId,
+    ) -> Result<(), AppCoreError> {
+        let backend = instance_id.to_string();
+        let deletion = self
+            .repository
+            .load_incoming_remote_deletion(&backend, conversation_id)?
+            .ok_or(AppCoreError::RemoteDeletionNotFound)?;
+        let conversation = self
+            .repository
+            .load_conversation(conversation_id)?
+            .ok_or(AppCoreError::ConversationNotFound(conversation_id))?;
+        if conversation.sync_policy != SyncPolicy::Synced
+            || conversation.sync_instance_id.as_deref() != Some(backend.as_str())
+            || conversation
+                .remote_mappings
+                .get(&backend)
+                .map(String::as_str)
+                != Some(deletion.remote_chat_id.as_str())
+        {
+            return Err(AppCoreError::RemoteDeletionNotFound);
+        }
+        self.repository.delete_conversation(conversation_id)?;
+        temporary_conversations()
+            .lock()
+            .expect("temporary conversation mutex poisoned")
+            .remove(&conversation_id);
+        Ok(())
+    }
+
     pub async fn sync_openwebui_conversation(
         &mut self,
         instance_id: Uuid,
@@ -1082,6 +1263,13 @@ impl AppCore {
             || conversation.sync_instance_id.as_deref() != Some(instance_key.as_str())
         {
             return Err(AppCoreError::SyncPolicyDoesNotAllowUpload);
+        }
+        if self
+            .repository
+            .load_incoming_remote_deletion(&instance_key, conversation_id)?
+            .is_some()
+        {
+            return Err(AppCoreError::IncomingRemoteDeletionBlocksUpload);
         }
         let initial_updated_at_ms = conversation.updated_at_ms;
         let queued_generation = self
@@ -1129,6 +1317,13 @@ impl AppCore {
             preserve_openwebui_chat_metadata(&mut payload, &base)?;
             preserved_base = Some(base);
         }
+        if self
+            .repository
+            .load_incoming_remote_deletion(&instance_key, conversation_id)?
+            .is_some()
+        {
+            return Err(AppCoreError::IncomingRemoteDeletionBlocksUpload);
+        }
         let remote_chat_id = match conversation.remote_mappings.get(&instance_key) {
             Some(remote_chat_id) => {
                 client.update_chat(remote_chat_id, &payload).await?;
@@ -1147,6 +1342,13 @@ impl AppCore {
                     .to_owned()
             }
         };
+        if self
+            .repository
+            .load_incoming_remote_deletion(&instance_key, conversation_id)?
+            .is_some()
+        {
+            return Err(AppCoreError::IncomingRemoteDeletionBlocksUpload);
+        }
         let mut latest = self
             .repository
             .load_conversation(conversation_id)?
@@ -1166,7 +1368,6 @@ impl AppCore {
                     .insert(instance_key.clone(), remote_id.clone());
             }
         }
-        self.repository.save_conversation(&latest)?;
         conversation = latest;
 
         let remote_chat = client.get_chat(&remote_chat_id).await?;
@@ -1177,6 +1378,13 @@ impl AppCore {
         let current_generation = self
             .openwebui_sync_status(instance_id, conversation_id)?
             .map(|item| item.generation);
+        if self
+            .repository
+            .load_incoming_remote_deletion(&instance_key, conversation_id)?
+            .is_some()
+        {
+            return Err(AppCoreError::IncomingRemoteDeletionBlocksUpload);
+        }
         if current.sync_policy != SyncPolicy::Synced
             || current.sync_instance_id.as_deref() != Some(instance_key.as_str())
         {
@@ -1227,13 +1435,17 @@ impl AppCore {
         {
             return Err(AppCoreError::ConcurrentConversationEdit);
         }
-        self.repository.save_conversation(&synchronized)?;
-        self.repository.save_sync_base(
-            &instance_key,
-            conversation.id,
-            &remote_chat.to_string(),
-            now_ms(),
-        )?;
+        if !self
+            .repository
+            .save_conversation_and_sync_base_if_not_deleted(
+                &synchronized,
+                &instance_key,
+                &remote_chat.to_string(),
+                now_ms(),
+            )?
+        {
+            return Err(AppCoreError::IncomingRemoteDeletionBlocksUpload);
+        }
         Ok(synchronized)
     }
 

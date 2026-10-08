@@ -1,6 +1,28 @@
 use conversation_model::{Conversation, SyncPolicy};
 use omarchy_owui_storage::{SqliteRepository, SyncObjectType, SyncOperation, SyncQueueState};
+use std::path::PathBuf;
 use uuid::Uuid;
+
+struct TemporaryDatabase(PathBuf);
+
+impl TemporaryDatabase {
+    fn new() -> Self {
+        let directory = std::env::var_os("TMPDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        Self(directory.join(format!("omarchy-remote-delete-{}.sqlite3", Uuid::new_v4())))
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TemporaryDatabase {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
 
 #[test]
 fn sync_queue_recovers_expired_leases_and_honors_retry_times() {
@@ -195,4 +217,138 @@ fn sync_queue_identity_is_scoped_by_backend_instance() {
         .claim_next_sync("instance-b", 0, 100)
         .unwrap()
         .is_some());
+}
+
+#[test]
+fn confirmed_remote_deletion_blocks_sync_and_survives_repository_reopen() {
+    let database = TemporaryDatabase::new();
+    let conversation_id;
+    {
+        let mut repository = SqliteRepository::open(database.path()).unwrap();
+        let mut conversation = Conversation::new("Deleted remotely");
+        conversation.sync_policy = SyncPolicy::Synced;
+        conversation.sync_instance_id = Some("instance-a".into());
+        conversation
+            .remote_mappings
+            .insert("instance-a".into(), "remote-chat-1".into());
+        conversation_id = conversation.id;
+        repository
+            .save_conversation_and_enqueue_sync(&conversation, "instance-a", 1)
+            .unwrap();
+
+        repository
+            .record_incoming_remote_deletion("instance-a", conversation.id, "remote-chat-1", 10)
+            .unwrap();
+        let queued = repository
+            .enqueue_sync(
+                "instance-a",
+                SyncObjectType::Conversation,
+                &conversation.id.to_string(),
+                SyncOperation::Upsert,
+                11,
+            )
+            .unwrap();
+        conversation.title = "Local edit retained".into();
+        repository.save_conversation(&conversation).unwrap();
+
+        assert_eq!(queued.state, SyncQueueState::Conflict);
+        assert_eq!(
+            queued.last_error.as_deref(),
+            Some("Remote chat was deleted; restore or remove the local copy")
+        );
+        assert!(repository
+            .claim_next_sync("instance-a", 100, 100)
+            .unwrap()
+            .is_none());
+    }
+
+    let repository = SqliteRepository::open(database.path()).unwrap();
+    assert_eq!(
+        repository
+            .load_incoming_remote_deletion("instance-a", conversation_id)
+            .unwrap()
+            .unwrap()
+            .remote_chat_id,
+        "remote-chat-1"
+    );
+    assert_eq!(
+        repository
+            .load_conversation(conversation_id)
+            .unwrap()
+            .unwrap()
+            .title,
+        "Local edit retained"
+    );
+}
+
+#[test]
+fn incoming_deletion_prevents_atomic_conversation_and_base_commit() {
+    let mut repository = SqliteRepository::open_in_memory().unwrap();
+    let mut conversation = Conversation::new("Original title");
+    conversation.sync_policy = SyncPolicy::Synced;
+    conversation.sync_instance_id = Some("instance-a".into());
+    conversation
+        .remote_mappings
+        .insert("instance-a".into(), "remote-chat-1".into());
+    repository.save_conversation(&conversation).unwrap();
+    repository
+        .save_sync_base("instance-a", conversation.id, "{\"version\":1}", 1)
+        .unwrap();
+    repository
+        .record_incoming_remote_deletion("instance-a", conversation.id, "remote-chat-1", 2)
+        .unwrap();
+
+    conversation.title = "Must not commit".into();
+    let committed = repository
+        .save_conversation_and_sync_base_if_not_deleted(
+            &conversation,
+            "instance-a",
+            "{\"version\":2}",
+            3,
+        )
+        .unwrap();
+
+    assert!(!committed);
+    assert_eq!(
+        repository
+            .load_conversation(conversation.id)
+            .unwrap()
+            .unwrap()
+            .title,
+        "Original title"
+    );
+    assert_eq!(
+        repository
+            .load_sync_base("instance-a", conversation.id)
+            .unwrap()
+            .unwrap(),
+        ("{\"version\":1}".into(), 1)
+    );
+}
+
+#[test]
+fn reappearance_clears_deletion_and_requeues_in_one_transaction() {
+    let mut repository = SqliteRepository::open_in_memory().unwrap();
+    let mut conversation = Conversation::new("Reappeared chat");
+    conversation.sync_policy = SyncPolicy::Synced;
+    conversation.sync_instance_id = Some("instance-a".into());
+    conversation
+        .remote_mappings
+        .insert("instance-a".into(), "remote-chat-1".into());
+    repository
+        .save_conversation_and_enqueue_sync(&conversation, "instance-a", 1)
+        .unwrap();
+    repository
+        .record_incoming_remote_deletion("instance-a", conversation.id, "remote-chat-1", 2)
+        .unwrap();
+
+    let queued = repository
+        .clear_incoming_remote_deletion_and_enqueue_sync("instance-a", conversation.id, 3)
+        .unwrap();
+
+    assert_eq!(queued.state, SyncQueueState::Pending);
+    assert!(repository
+        .load_incoming_remote_deletion("instance-a", conversation.id)
+        .unwrap()
+        .is_none());
 }

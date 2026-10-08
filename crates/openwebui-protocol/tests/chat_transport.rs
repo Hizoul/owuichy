@@ -52,6 +52,29 @@ fn start_delete_status_server() -> (String, JoinHandle<Vec<String>>) {
     (format!("http://{address}"), worker)
 }
 
+fn start_get_chat_status_server() -> (String, JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let worker = thread::spawn(move || {
+        let mut requests = Vec::new();
+        for (status, reason) in [
+            (404, "Not Found"),
+            (410, "Gone"),
+            (403, "Forbidden"),
+            (503, "Service Unavailable"),
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            requests.push(read_request(&mut stream));
+            let response = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+        requests
+    });
+    (format!("http://{address}"), worker)
+}
+
 fn read_request(stream: &mut TcpStream) -> String {
     let mut bytes = Vec::new();
     let mut chunk = [0_u8; 2048];
@@ -140,6 +163,37 @@ async fn delete_chat_distinguishes_absence_from_success() {
     assert!(requests
         .iter()
         .all(|request| request.starts_with("DELETE /api/v1/chats/remote-chat-1 ")));
+}
+
+#[tokio::test]
+async fn get_chat_if_exists_only_treats_not_found_responses_as_absence() {
+    let (base_url, server) = start_get_chat_status_server();
+    let client = OpenWebUiClient::new(
+        &base_url,
+        OpenWebUiAuth::ApiKey(SecretValue::new("synthetic-api-key")),
+    )
+    .unwrap();
+
+    assert_eq!(
+        client.get_chat_if_exists("remote-chat-1").await.unwrap(),
+        None
+    );
+    assert_eq!(
+        client.get_chat_if_exists("remote-chat-1").await.unwrap(),
+        None
+    );
+    assert!(matches!(
+        client.get_chat_if_exists("remote-chat-1").await,
+        Err(OpenWebUiError::HttpStatus { status: 403, .. })
+    ));
+    assert!(matches!(
+        client.get_chat_if_exists("remote-chat-1").await,
+        Err(OpenWebUiError::HttpStatus { status: 503, .. })
+    ));
+    let requests = server.join().unwrap();
+    assert!(requests
+        .iter()
+        .all(|request| request.starts_with("GET /api/v1/chats/remote-chat-1 ")));
 }
 
 #[tokio::test]
