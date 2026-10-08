@@ -1061,6 +1061,9 @@ impl qobject::AppBackend {
                                     backend
                                         .as_mut()
                                         .set_sync_status(QString::from(state.as_str()));
+                                    backend.as_mut().select_conversation(QString::from(
+                                        conversation_id.as_str(),
+                                    ));
                                 }
                             });
                         });
@@ -2717,11 +2720,16 @@ where
             if should_discover_remote_chats(last_discovery, now) {
                 last_discovery = Some(now);
                 match runtime.block_on(app.reconcile_openwebui_chats(instance_id)) {
-                    Ok(discovered) if !discovered.is_empty() => notify(
-                        "__remote_discovery__".into(),
-                        "Discovered".into(),
-                        conversation_list_snapshot(&app).ok(),
-                    ),
+                    Ok(reconciled) if !reconciled.is_empty() => {
+                        for conversation in &reconciled {
+                            notify(conversation.id.to_string(), "Reconciled".into(), None);
+                        }
+                        notify(
+                            "__remote_discovery__".into(),
+                            "Discovered".into(),
+                            conversation_list_snapshot(&app).ok(),
+                        );
+                    }
                     Ok(_) => {}
                     Err(_) => notify(
                         "__remote_discovery__".into(),
@@ -3260,6 +3268,28 @@ fn render_message(message: &Message) -> String {
         (
             Some(GenerationRoute::OpenWebUi),
             Some(GenerationState::Interrupted | GenerationState::Failed),
+        ) if message
+            .metadata
+            .get("generation.remote_task_status")
+            .map(String::as_str)
+            == Some("active") =>
+        {
+            rendered.push_str("<p><em>Open WebUI confirms the remote task is still running. Do not retry this response yet.</em></p>");
+        }
+        (
+            Some(GenerationRoute::OpenWebUi),
+            Some(GenerationState::Interrupted | GenerationState::Failed),
+        ) if message
+            .metadata
+            .get("generation.remote_task_status")
+            .map(String::as_str)
+            == Some("inactive") =>
+        {
+            rendered.push_str("<p><em>No active Open WebUI task was found. Check Open WebUI history before retrying; it may contain newer output.</em></p>");
+        }
+        (
+            Some(GenerationRoute::OpenWebUi),
+            Some(GenerationState::Interrupted | GenerationState::Failed),
         ) => {
             rendered.push_str("<p><em>Open WebUI response ended locally; partial output was preserved. The remote task may still be running. Check Open WebUI history before retrying.</em></p>");
         }
@@ -3652,6 +3682,62 @@ red = "#ff4455"
         assert!(rendered.contains("remote task may still be running"));
         assert!(rendered.contains("Check Open WebUI history before retrying"));
         assert!(!rendered.contains("Edit &amp; Resubmit"));
+    }
+
+    #[test]
+    fn interrupted_openwebui_generation_reports_confirmed_active_remote_task() {
+        let mut message = Message {
+            id: MessageId(Uuid::new_v4()),
+            parent_id: None,
+            role: MessageRole::Assistant,
+            timestamp_ms: 1,
+            provider: Some("openwebui".into()),
+            model: Some("test-model".into()),
+            content_blocks: vec![ContentBlock::Text("partial remote answer".into())],
+            metadata: BTreeMap::new(),
+            remote_mappings: BTreeMap::new(),
+        };
+        message.set_generation_operation(
+            GenerationRoute::OpenWebUi,
+            GenerationState::Interrupted,
+            None,
+        );
+        message
+            .metadata
+            .insert("generation.remote_task_status".into(), "active".into());
+
+        let rendered = render_message(&message);
+
+        assert!(rendered.contains("Open WebUI confirms the remote task is still running"));
+        assert!(!rendered.contains("remote task may still be running"));
+    }
+
+    #[test]
+    fn interrupted_openwebui_generation_reports_no_active_remote_task() {
+        let mut message = Message {
+            id: MessageId(Uuid::new_v4()),
+            parent_id: None,
+            role: MessageRole::Assistant,
+            timestamp_ms: 1,
+            provider: Some("openwebui".into()),
+            model: Some("test-model".into()),
+            content_blocks: vec![ContentBlock::Text("partial remote answer".into())],
+            metadata: BTreeMap::new(),
+            remote_mappings: BTreeMap::new(),
+        };
+        message.set_generation_operation(
+            GenerationRoute::OpenWebUi,
+            GenerationState::Interrupted,
+            None,
+        );
+        message
+            .metadata
+            .insert("generation.remote_task_status".into(), "inactive".into());
+
+        let rendered = render_message(&message);
+
+        assert!(rendered.contains("No active Open WebUI task was found"));
+        assert!(rendered.contains("Check Open WebUI history before retrying"));
     }
 
     #[test]

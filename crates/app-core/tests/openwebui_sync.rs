@@ -1,4 +1,4 @@
-use conversation_model::{ContentBlock, MessageRole, SyncPolicy};
+use conversation_model::{ContentBlock, GenerationRoute, GenerationState, MessageRole, SyncPolicy};
 use omarchy_owui_app_core::AppCore;
 use omarchy_owui_openwebui_protocol::OpenWebUiAuth;
 use omarchy_owui_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
@@ -182,6 +182,110 @@ fn start_mapped_conflict_reconciliation_server() -> (String, JoinHandle<Vec<Stri
             requests.push(request);
         }
         requests
+    });
+    (format!("http://{address}"), worker)
+}
+
+fn start_task_reconciliation_server() -> (String, JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let worker = thread::spawn(move || {
+        let initial = r#"{"id":"remote-chat-reconcile","chat":{"title":"Task recovery","history":{"currentId":"remote-user","messages":{"remote-user":{"id":"remote-user","parentId":null,"childrenIds":[],"role":"user","content":"Original prompt","timestamp":1700000000}}}}}"#;
+        let responses = [
+            ("GET /api/v1/chats/remote-chat-reconcile", initial),
+            (
+                "GET /api/tasks/chat/remote-chat-reconcile",
+                r#"{"task_ids":["remote-task-1"]}"#,
+            ),
+            (
+                "GET /api/tasks/chat/remote-chat-reconcile",
+                r#"{"task_ids":["remote-task-1"]}"#,
+            ),
+        ];
+        let mut requests = Vec::new();
+        for (expected, body) in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let request = read_request(&mut stream);
+            assert!(request.starts_with(expected));
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(), body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            requests.push(request);
+        }
+        requests
+    });
+    (format!("http://{address}"), worker)
+}
+
+fn start_completed_task_reconciliation_server() -> (String, JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let worker = thread::spawn(move || {
+        let initial = r#"{"id":"remote-chat-reconcile","chat":{"title":"Task recovery","history":{"currentId":"remote-user","messages":{"remote-user":{"id":"remote-user","parentId":null,"childrenIds":[],"role":"user","content":"Original prompt","timestamp":1700000000}}}}}"#;
+        let completed = r#"{"id":"remote-chat-reconcile","chat":{"title":"Task recovery","history":{"currentId":"remote-assistant","messages":{"remote-user":{"id":"remote-user","parentId":null,"childrenIds":["remote-assistant"],"role":"user","content":"Original prompt","timestamp":1700000000},"remote-assistant":{"id":"remote-assistant","parentId":"remote-user","childrenIds":[],"role":"assistant","content":"Remote answer completed after restart","timestamp":1700000001,"done":true}}}}}"#;
+        let responses = [
+            ("GET /api/v1/chats/remote-chat-reconcile", initial),
+            ("GET /api/v1/chats/", r#"[{"id":"remote-chat-reconcile"}]"#),
+            (
+                "GET /api/tasks/chat/remote-chat-reconcile",
+                r#"{"task_ids":[]}"#,
+            ),
+            ("GET /api/v1/chats/remote-chat-reconcile", completed),
+        ];
+        let mut requests = Vec::new();
+        for (expected, body) in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let request = read_request(&mut stream);
+            assert!(request.starts_with(expected));
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(), body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            requests.push(request);
+        }
+        requests
+    });
+    (format!("http://{address}"), worker)
+}
+
+fn start_delayed_task_lookup_server(
+    request_seen: tokio::sync::oneshot::Sender<()>,
+    resume: std::sync::mpsc::Receiver<()>,
+) -> (String, JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let worker = thread::spawn(move || {
+        let initial = r#"{"id":"remote-chat-reconcile","chat":{"title":"Task recovery","history":{"currentId":"remote-user","messages":{"remote-user":{"id":"remote-user","parentId":null,"childrenIds":[],"role":"user","content":"Original prompt","timestamp":1700000000}}}}}"#;
+        let (mut stream, _) = listener.accept().unwrap();
+        let initial_request = read_request(&mut stream);
+        assert!(initial_request.starts_with("GET /api/v1/chats/remote-chat-reconcile "));
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            initial.len(), initial
+        );
+        stream.write_all(response.as_bytes()).unwrap();
+
+        let (mut stream, _) = listener.accept().unwrap();
+        let task_request = read_request(&mut stream);
+        assert!(task_request.starts_with("GET /api/tasks/chat/remote-chat-reconcile "));
+        request_seen.send(()).unwrap();
+        resume.recv().unwrap();
+        let body = r#"{"task_ids":[]}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(), body
+        );
+        stream.write_all(response.as_bytes()).unwrap();
+        vec![initial_request, task_request]
     });
     (format!("http://{address}"), worker)
 }
@@ -484,6 +588,197 @@ async fn remote_update_conflicts_with_local_edit_without_overwriting_it() {
     assert_eq!(local.messages.len(), 1);
     assert!(requests[3].starts_with("GET /api/v1/chats/remote-chat-reconcile "));
     assert!(requests.iter().all(|request| !request.starts_with("POST ")));
+}
+
+#[tokio::test]
+#[ignore = "requires an unlocked session Secret Service"]
+async fn reconciliation_marks_recovered_openwebui_generation_active_on_remote() {
+    let (base_url, server) = start_task_reconciliation_server();
+    let (mut app, _database_cleanup, _credential_cleanup, instance_id) =
+        app_with_instance(&base_url);
+    let mut conversation = app
+        .import_openwebui_chat(instance_id, "remote-chat-reconcile")
+        .await
+        .unwrap();
+    let parent_id = conversation.active_message_id;
+    let assistant_id = app
+        .append_message(
+            &mut conversation,
+            parent_id,
+            MessageRole::Assistant,
+            vec![ContentBlock::Text("partial remote answer".into())],
+            None,
+            None,
+        )
+        .unwrap();
+    app.start_generation(
+        &mut conversation,
+        assistant_id,
+        GenerationRoute::OpenWebUi,
+        "dead-owner",
+    )
+    .unwrap();
+    assert_eq!(app.recover_stale_generations(|_| false).unwrap(), 1);
+
+    let reconciled = app
+        .reconcile_openwebui_generation_tasks(instance_id, conversation.id)
+        .await
+        .unwrap();
+    let queued = app
+        .process_next_openwebui_sync(instance_id, 120_000)
+        .await
+        .unwrap()
+        .unwrap();
+    let server_requests = server.join().unwrap();
+
+    let assistant = reconciled
+        .messages
+        .iter()
+        .find(|message| message.id == assistant_id)
+        .unwrap();
+    assert_eq!(
+        assistant.generation_state(),
+        Some(GenerationState::Interrupted)
+    );
+    assert_eq!(
+        assistant.metadata.get("generation.remote_task_status"),
+        Some(&"active".to_owned())
+    );
+    assert_eq!(
+        assistant.content_blocks,
+        vec![ContentBlock::Text("partial remote answer".into())]
+    );
+    assert_eq!(queued.state, SyncQueueState::Pending);
+    assert!(server_requests[1].starts_with("GET /api/tasks/chat/remote-chat-reconcile "));
+    assert!(server_requests[2].starts_with("GET /api/tasks/chat/remote-chat-reconcile "));
+    assert!(server_requests
+        .iter()
+        .all(|request| !request.starts_with("POST ")));
+}
+
+#[tokio::test]
+#[ignore = "requires an unlocked session Secret Service"]
+async fn reconciliation_imports_remote_completion_after_task_stops() {
+    let (base_url, server) = start_completed_task_reconciliation_server();
+    let (mut app, database_cleanup, _credential_cleanup, instance_id) =
+        app_with_instance(&base_url);
+    let mut conversation = app
+        .import_openwebui_chat(instance_id, "remote-chat-reconcile")
+        .await
+        .unwrap();
+    let parent_id = conversation.active_message_id;
+    let assistant_id = app
+        .append_message(
+            &mut conversation,
+            parent_id,
+            MessageRole::Assistant,
+            vec![ContentBlock::Text("partial remote answer".into())],
+            None,
+            None,
+        )
+        .unwrap();
+    conversation
+        .messages
+        .last_mut()
+        .unwrap()
+        .remote_mappings
+        .insert(instance_id.to_string(), "remote-assistant".into());
+    app.start_generation(
+        &mut conversation,
+        assistant_id,
+        GenerationRoute::OpenWebUi,
+        "dead-owner",
+    )
+    .unwrap();
+    let mut repository = SqliteRepository::open(&database_cleanup.0).unwrap();
+    let item = repository
+        .claim_next_sync(&instance_id.to_string(), i64::MAX - 10_000, 1_000)
+        .unwrap()
+        .unwrap();
+    repository.mark_sync_completed(&item).unwrap();
+    assert_eq!(app.recover_stale_generations(|_| false).unwrap(), 1);
+
+    let reconciled = app.reconcile_openwebui_chats(instance_id).await.unwrap();
+    let requests = server.join().unwrap();
+    let assistant = reconciled[0]
+        .messages
+        .iter()
+        .find(|message| message.id == assistant_id)
+        .unwrap();
+
+    assert_eq!(
+        assistant.content_blocks,
+        vec![ContentBlock::Text(
+            "Remote answer completed after restart".into()
+        )]
+    );
+    assert_eq!(
+        assistant.generation_state(),
+        Some(GenerationState::Completed)
+    );
+    assert!(requests[2].starts_with("GET /api/tasks/chat/remote-chat-reconcile "));
+    assert!(requests.iter().all(|request| !request.starts_with("POST ")));
+}
+
+#[tokio::test]
+#[ignore = "requires an unlocked session Secret Service"]
+async fn task_lookup_preserves_local_edits_made_while_request_is_in_flight() {
+    let (request_seen_tx, request_seen_rx) = tokio::sync::oneshot::channel();
+    let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+    let (base_url, server) = start_delayed_task_lookup_server(request_seen_tx, resume_rx);
+    let (mut app, database_cleanup, _credential_cleanup, instance_id) =
+        app_with_instance(&base_url);
+    let mut conversation = app
+        .import_openwebui_chat(instance_id, "remote-chat-reconcile")
+        .await
+        .unwrap();
+    let parent_id = conversation.active_message_id;
+    let assistant_id = app
+        .append_message(
+            &mut conversation,
+            parent_id,
+            MessageRole::Assistant,
+            vec![ContentBlock::Text("partial remote answer".into())],
+            None,
+            None,
+        )
+        .unwrap();
+    app.start_generation(
+        &mut conversation,
+        assistant_id,
+        GenerationRoute::OpenWebUi,
+        "dead-owner",
+    )
+    .unwrap();
+    app.recover_stale_generations(|_| false).unwrap();
+
+    let reconciliation = app.reconcile_openwebui_generation_tasks(instance_id, conversation.id);
+    tokio::pin!(reconciliation);
+    tokio::select! {
+        _ = request_seen_rx => {},
+        result = &mut reconciliation => panic!("task lookup unexpectedly finished: {result:?}"),
+    }
+
+    let mut repository = SqliteRepository::open(&database_cleanup.0).unwrap();
+    let mut edited = repository
+        .load_conversation(conversation.id)
+        .unwrap()
+        .unwrap();
+    edited.title = "Edited during task lookup".into();
+    edited.updated_at_ms += 1;
+    repository.save_conversation(&edited).unwrap();
+    resume_tx.send(()).unwrap();
+
+    let reconciled = reconciliation.await.unwrap();
+    let requests = server.join().unwrap();
+    assert_eq!(reconciled.title, "Edited during task lookup");
+    assert_eq!(
+        reconciled.messages[1]
+            .metadata
+            .get("generation.remote_task_status"),
+        Some(&"inactive".to_owned())
+    );
+    assert_eq!(requests.len(), 2);
 }
 
 #[tokio::test]

@@ -386,7 +386,7 @@ impl AppCore {
                 recovered_count += 1;
             }
             if changed {
-                self.save_conversation_by_policy(&conversation)?;
+                self.repository.save_conversation(&conversation)?;
             }
         }
         Ok(recovered_count)
@@ -812,11 +812,86 @@ impl AppCore {
             let existing = self
                 .repository
                 .load_conversation_by_remote_mapping(&instance_key, &remote_chat_id)?;
-            if let Some(conversation) = existing {
+            if let Some(mut conversation) = existing {
                 if conversation.sync_policy != SyncPolicy::Synced
                     || conversation.sync_instance_id.as_deref() != Some(instance_key.as_str())
                 {
                     continue;
+                }
+                let has_interrupted_openwebui_generation =
+                    conversation.messages.iter().any(|message| {
+                        message.role == MessageRole::Assistant
+                            && message.generation_route() == Some(GenerationRoute::OpenWebUi)
+                            && matches!(
+                                message.generation_state(),
+                                Some(GenerationState::Interrupted | GenerationState::Failed)
+                            )
+                    });
+                let mut task_status_changed = false;
+                let mut task_status_inactive = false;
+                if has_interrupted_openwebui_generation {
+                    let previous_task_statuses = conversation
+                        .messages
+                        .iter()
+                        .filter(|message| {
+                            message.role == MessageRole::Assistant
+                                && message.generation_route() == Some(GenerationRoute::OpenWebUi)
+                                && matches!(
+                                    message.generation_state(),
+                                    Some(GenerationState::Interrupted | GenerationState::Failed)
+                                )
+                        })
+                        .map(|message| {
+                            (
+                                message.id,
+                                message
+                                    .metadata
+                                    .get("generation.remote_task_status")
+                                    .cloned(),
+                            )
+                        })
+                        .collect::<HashMap<_, _>>();
+                    conversation = self
+                        .reconcile_openwebui_generation_tasks(instance_id, conversation.id)
+                        .await?;
+                    let recoverable_messages = conversation.messages.iter().filter(|message| {
+                        message.role == MessageRole::Assistant
+                            && message.generation_route() == Some(GenerationRoute::OpenWebUi)
+                            && matches!(
+                                message.generation_state(),
+                                Some(GenerationState::Interrupted | GenerationState::Failed)
+                            )
+                    });
+                    task_status_changed = recoverable_messages.clone().any(|message| {
+                        previous_task_statuses.get(&message.id).cloned().flatten()
+                            != message
+                                .metadata
+                                .get("generation.remote_task_status")
+                                .cloned()
+                    });
+                    task_status_inactive = recoverable_messages.clone().all(|message| {
+                        message
+                            .metadata
+                            .get("generation.remote_task_status")
+                            .map(String::as_str)
+                            == Some("inactive")
+                    });
+                    if conversation.messages.iter().any(|message| {
+                        message.role == MessageRole::Assistant
+                            && message.generation_route() == Some(GenerationRoute::OpenWebUi)
+                            && matches!(
+                                message.generation_state(),
+                                Some(GenerationState::Interrupted | GenerationState::Failed)
+                            )
+                            && message
+                                .metadata
+                                .get("generation.remote_task_status")
+                                .map(String::as_str)
+                                == Some("active")
+                    }) {
+                        reconciled.push(conversation);
+                        continue;
+                    }
                 }
                 let original_updated_at_ms = conversation.updated_at_ms;
                 let original_queue_generation = self
@@ -857,6 +932,9 @@ impl AppCore {
                 };
                 let base: Value = serde_json::from_str(&base_json)?;
                 if remote_chat == base {
+                    if task_status_changed {
+                        reconciled.push(conversation);
+                    }
                     continue;
                 }
                 if conversation
@@ -872,7 +950,7 @@ impl AppCore {
                 let current_queue_generation = current_queue_item.map(|item| item.generation);
                 let local_changes_pending = conversation.updated_at_ms != original_updated_at_ms
                     || current_queue_generation != original_queue_generation
-                    || conversation.updated_at_ms > observed_at_ms
+                    || (conversation.updated_at_ms > observed_at_ms && !task_status_inactive)
                     || queued_state.is_some_and(|state| state != SyncQueueState::Completed);
                 if local_changes_pending {
                     if queued_state != Some(SyncQueueState::Conflict) {
@@ -887,7 +965,27 @@ impl AppCore {
                     reconciled.push(conversation);
                     continue;
                 }
-                let updated = from_openwebui_chat(&remote_chat, &instance_key, Some(conversation))?;
+                let mut updated =
+                    from_openwebui_chat(&remote_chat, &instance_key, Some(conversation))?;
+                if task_status_inactive {
+                    for message in &mut updated.messages {
+                        if message.role == MessageRole::Assistant
+                            && message.generation_route() == Some(GenerationRoute::OpenWebUi)
+                            && matches!(
+                                message.generation_state(),
+                                Some(GenerationState::Interrupted | GenerationState::Failed)
+                            )
+                            && message
+                                .metadata
+                                .get("openwebui.incomplete")
+                                .map(String::as_str)
+                                == Some("false")
+                        {
+                            message.set_generation_state(GenerationState::Completed);
+                            message.metadata.remove("generation.remote_task_status");
+                        }
+                    }
+                }
                 self.repository.save_conversation(&updated)?;
                 self.repository.save_sync_base(
                     &instance_key,
@@ -1236,6 +1334,86 @@ impl AppCore {
             .ok_or(AppCoreError::OpenWebUiChatNotSynchronized)?;
         let client = self.openwebui_client_for_instance(&instance)?;
         Ok(client.list_chat_task_ids(remote_chat_id).await?)
+    }
+
+    pub async fn reconcile_openwebui_generation_tasks(
+        &mut self,
+        instance_id: Uuid,
+        conversation_id: ConversationId,
+    ) -> Result<Conversation, AppCoreError> {
+        let instance_key = instance_id.to_string();
+        let conversation = self
+            .repository
+            .load_conversation(conversation_id)?
+            .ok_or(AppCoreError::ConversationNotFound(conversation_id))?;
+        if conversation.sync_policy != SyncPolicy::Synced
+            || conversation.sync_instance_id.as_deref() != Some(instance_key.as_str())
+        {
+            return Err(AppCoreError::SyncPolicyDoesNotAllowUpload);
+        }
+        if !conversation.messages.iter().any(|message| {
+            message.role == MessageRole::Assistant
+                && message.generation_route() == Some(GenerationRoute::OpenWebUi)
+                && matches!(
+                    message.generation_state(),
+                    Some(GenerationState::Interrupted | GenerationState::Failed)
+                )
+        }) {
+            return Ok(conversation);
+        }
+        let remote_chat_id = conversation
+            .remote_mappings
+            .get(&instance_key)
+            .ok_or(AppCoreError::OpenWebUiChatNotSynchronized)?
+            .clone();
+        let instance = self
+            .repository
+            .load_openwebui_instance(instance_id)?
+            .ok_or(AppCoreError::OpenWebUiInstanceNotFound(instance_id))?;
+        let client = self.openwebui_client_for_instance(&instance)?;
+        let task_status = if client.list_chat_task_ids(&remote_chat_id).await?.is_empty() {
+            "inactive"
+        } else {
+            "active"
+        };
+        let mut latest = self
+            .repository
+            .load_conversation(conversation_id)?
+            .ok_or(AppCoreError::ConversationNotFound(conversation_id))?;
+        if latest.sync_policy != SyncPolicy::Synced
+            || latest.sync_instance_id.as_deref() != Some(instance_key.as_str())
+            || latest
+                .remote_mappings
+                .get(&instance_key)
+                .map(String::as_str)
+                != Some(remote_chat_id.as_str())
+        {
+            return Ok(latest);
+        }
+        let mut changed = false;
+        for message in &mut latest.messages {
+            if message.role == MessageRole::Assistant
+                && message.generation_route() == Some(GenerationRoute::OpenWebUi)
+                && matches!(
+                    message.generation_state(),
+                    Some(GenerationState::Interrupted | GenerationState::Failed)
+                )
+                && message
+                    .metadata
+                    .get("generation.remote_task_status")
+                    .map(String::as_str)
+                    != Some(task_status)
+            {
+                message
+                    .metadata
+                    .insert("generation.remote_task_status".into(), task_status.into());
+                changed = true;
+            }
+        }
+        if changed {
+            self.repository.save_conversation(&latest)?;
+        }
+        Ok(latest)
     }
 
     pub async fn start_openwebui_search(
@@ -1592,6 +1770,39 @@ impl AppCore {
                 if !selected_for_sync {
                     self.repository.mark_sync_completed(&item)?;
                     return self.load_processed_sync_item(item.id);
+                }
+                let has_recovered_openwebui_generation =
+                    conversation.as_ref().is_some_and(|conversation| {
+                        conversation.messages.iter().any(|message| {
+                            message.role == MessageRole::Assistant
+                                && message.generation_route() == Some(GenerationRoute::OpenWebUi)
+                                && matches!(
+                                    message.generation_state(),
+                                    Some(GenerationState::Interrupted | GenerationState::Failed)
+                                )
+                        })
+                    });
+                if has_recovered_openwebui_generation {
+                    match self.openwebui_chat_task_ids(instance_id, local_id).await {
+                        Ok(task_ids) if !task_ids.is_empty() => {
+                            self.repository.schedule_sync_retry(
+                                &item,
+                                now.saturating_add(60_000),
+                                "Open WebUI task remains active; postponing chat upload",
+                            )?;
+                            return self.load_processed_sync_item(item.id);
+                        }
+                        Err(error) => {
+                            let (_, safe_error) = classify_sync_failure(&error);
+                            self.repository.schedule_sync_retry(
+                                &item,
+                                now.saturating_add(60_000),
+                                &safe_error,
+                            )?;
+                            return self.load_processed_sync_item(item.id);
+                        }
+                        Ok(_) => {}
+                    }
                 }
                 let instance_key = instance_id.to_string();
                 if item.attempt_count > 1

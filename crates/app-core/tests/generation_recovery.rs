@@ -1,6 +1,6 @@
-use conversation_model::{ContentBlock, GenerationRoute, GenerationState, MessageRole};
+use conversation_model::{ContentBlock, GenerationRoute, GenerationState, MessageRole, SyncPolicy};
 use omarchy_owui_app_core::AppCore;
-use omarchy_owui_storage::SqliteRepository;
+use omarchy_owui_storage::{SqliteRepository, SyncQueueState};
 use std::path::PathBuf;
 use uuid::Uuid;
 
@@ -208,6 +208,76 @@ fn stale_openwebui_generation_is_interrupted_without_losing_partial_output() {
         vec![ContentBlock::Text("partial remote answer".into())]
     );
     assert_eq!(recovered.messages.len(), 2);
+}
+
+#[test]
+fn recovering_interrupted_openwebui_generation_does_not_enqueue_a_chat_upload() {
+    let directory = std::env::var_os("TMPDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let path = directory.join(format!("owui-generation-queue-{}.sqlite3", Uuid::new_v4()));
+    let _cleanup = TemporaryDatabase(path.clone());
+
+    let (conversation_id, assistant_id, queue_id) = {
+        let mut app = AppCore::open(&path).unwrap();
+        let mut conversation = app.create_conversation("Interrupted synced turn").unwrap();
+        conversation.sync_policy = SyncPolicy::Synced;
+        conversation.sync_instance_id = Some("test-instance".into());
+        let user_id = app
+            .append_message(
+                &mut conversation,
+                None,
+                MessageRole::User,
+                vec![ContentBlock::Text("Do not replay".into())],
+                None,
+                None,
+            )
+            .unwrap();
+        let assistant_id = app
+            .append_message(
+                &mut conversation,
+                Some(user_id),
+                MessageRole::Assistant,
+                vec![ContentBlock::Text("partial remote answer".into())],
+                None,
+                None,
+            )
+            .unwrap();
+        app.start_generation(
+            &mut conversation,
+            assistant_id,
+            GenerationRoute::OpenWebUi,
+            "dead-owner",
+        )
+        .unwrap();
+        let mut repository = SqliteRepository::open(&path).unwrap();
+        let item = repository
+            .claim_next_sync("test-instance", i64::MAX - 10_000, 1_000)
+            .unwrap()
+            .unwrap();
+        repository.mark_sync_completed(&item).unwrap();
+        (conversation.id, assistant_id, item.id)
+    };
+
+    let mut restarted = AppCore::open(&path).unwrap();
+    assert_eq!(restarted.recover_stale_generations(|_| false).unwrap(), 1);
+    let repository = SqliteRepository::open(&path).unwrap();
+    let queue_item = repository.load_sync_item(queue_id).unwrap().unwrap();
+    let recovered = restarted
+        .load_conversation(conversation_id)
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(queue_item.state, SyncQueueState::Completed);
+    assert_eq!(
+        recovered
+            .messages
+            .iter()
+            .find(|message| message.id == assistant_id)
+            .unwrap()
+            .generation_state(),
+        Some(GenerationState::Interrupted)
+    );
 }
 
 #[test]
