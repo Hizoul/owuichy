@@ -302,6 +302,7 @@ impl SqliteRepository {
                 state TEXT NOT NULL,
                 generation INTEGER NOT NULL DEFAULT 1,
                 lease_until_ms INTEGER,
+                remote_create_started INTEGER NOT NULL DEFAULT 0,
                 UNIQUE (backend, object_type, object_id, operation)
             );
             CREATE TABLE IF NOT EXISTS sync_bases (
@@ -324,6 +325,20 @@ impl SqliteRepository {
             CREATE INDEX IF NOT EXISTS sync_queue_by_object
                 ON sync_queue(backend, object_type, object_id);",
         )?;
+        let sync_queue_columns = {
+            let mut statement = connection.prepare("PRAGMA table_info(sync_queue)")?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if !sync_queue_columns
+            .iter()
+            .any(|column| column == "remote_create_started")
+        {
+            connection.execute(
+                "ALTER TABLE sync_queue ADD COLUMN remote_create_started INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
         let has_remote_mappings = {
             let mut statement = connection.prepare("PRAGMA table_info(messages)")?;
             let columns = statement

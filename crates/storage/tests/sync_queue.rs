@@ -106,6 +106,39 @@ fn sync_queue_recovers_expired_leases_and_honors_retry_times() {
 }
 
 #[test]
+fn remote_create_started_marker_survives_reenqueue_and_lease_recovery() {
+    let mut repo = SqliteRepository::open_in_memory().unwrap();
+    let queued = repo
+        .enqueue_sync(
+            "instance-a",
+            SyncObjectType::Conversation,
+            "conversation-a",
+            SyncOperation::Upsert,
+            0,
+        )
+        .unwrap();
+    let claimed = repo.claim_next_sync("instance-a", 0, 10).unwrap().unwrap();
+    assert!(!repo.remote_create_started(queued.id).unwrap());
+    assert!(repo.mark_remote_create_started(&claimed).unwrap());
+
+    let edited = repo
+        .enqueue_sync(
+            "instance-a",
+            SyncObjectType::Conversation,
+            "conversation-a",
+            SyncOperation::Upsert,
+            1,
+        )
+        .unwrap();
+    assert_eq!(edited.id, queued.id);
+    assert!(repo.remote_create_started(edited.id).unwrap());
+    let reclaimed = repo.claim_next_sync("instance-a", 1, 10).unwrap().unwrap();
+    assert!(repo.remote_create_started(reclaimed.id).unwrap());
+    assert!(repo.mark_sync_completed(&reclaimed).unwrap());
+    assert!(!repo.remote_create_started(reclaimed.id).unwrap());
+}
+
+#[test]
 fn expired_worker_cannot_complete_after_a_new_lease_claims_the_item() {
     let mut repository = SqliteRepository::open_in_memory().unwrap();
     let first = repository

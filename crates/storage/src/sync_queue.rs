@@ -342,6 +342,12 @@ impl SqliteRepository {
         }
         let transaction = self.connection.transaction()?;
         save_conversation_in_transaction(&transaction, conversation)?;
+        transaction.execute(
+            "UPDATE sync_queue SET remote_create_started = 0
+             WHERE backend = ?1 AND object_type = 'conversation' AND object_id = ?2
+                AND operation = 'upsert' AND state = 'conflict'",
+            params![backend, conversation.id.to_string()],
+        )?;
         let item = enqueue_sync_in_transaction(
             &transaction,
             backend,
@@ -433,6 +439,27 @@ impl SqliteRepository {
         self.update_claimed_item(item, "completed", None, None, None)
     }
 
+    pub fn mark_remote_create_started(
+        &mut self,
+        item: &SyncQueueItem,
+    ) -> Result<bool, StorageError> {
+        let changed = self.connection.execute(
+            "UPDATE sync_queue SET remote_create_started = 1
+             WHERE id = ?1 AND generation = ?2 AND state = 'processing'
+                AND lease_until_ms IS ?3",
+            params![item.id.to_string(), item.generation, item.lease_until_ms],
+        )?;
+        Ok(changed == 1)
+    }
+
+    pub fn remote_create_started(&self, id: Uuid) -> Result<bool, StorageError> {
+        Ok(self.connection.query_row(
+            "SELECT remote_create_started FROM sync_queue WHERE id = ?1",
+            [id.to_string()],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn mark_sync_conflict(
         &mut self,
         item: &SyncQueueItem,
@@ -460,7 +487,9 @@ impl SqliteRepository {
         let changed = self.connection.execute(
             "UPDATE sync_queue SET state = ?1,
                 next_attempt_at_ms = COALESCE(?2, next_attempt_at_ms),
-                last_error = ?3, lease_until_ms = ?4
+                last_error = ?3, lease_until_ms = ?4,
+                remote_create_started = CASE WHEN ?1 = 'completed' THEN 0
+                    ELSE remote_create_started END
              WHERE id = ?5 AND generation = ?6 AND state = 'processing'
                 AND lease_until_ms IS ?7",
             params![

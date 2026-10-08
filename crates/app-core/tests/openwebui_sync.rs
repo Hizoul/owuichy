@@ -11,7 +11,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 struct TemporaryDatabase(PathBuf);
@@ -1440,6 +1440,111 @@ async fn ambiguous_remote_create_is_blocked_instead_of_automatically_retried() {
     assert_eq!(processed.state, SyncQueueState::Conflict);
     assert!(processed.last_error.as_deref().unwrap().contains("outcome"));
     assert!(stored.remote_mappings.is_empty());
+    assert_eq!(stored.messages.len(), 1);
+}
+
+#[tokio::test]
+#[ignore = "requires an unlocked session Secret Service"]
+async fn remote_create_recovery_after_restart_conflicts_without_posting_again() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        listener.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + Duration::from_millis(250);
+        while Instant::now() < deadline {
+            match listener.accept() {
+                Ok((mut stream, _)) => return read_request(&mut stream),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("mock listener failed: {error}"),
+            }
+        }
+        String::new()
+    });
+    let base_url = format!("http://{address}");
+    let database_path = std::env::temp_dir().join(format!(
+        "omarchy-openwebui-create-recovery-{}.sqlite3",
+        Uuid::new_v4()
+    ));
+    let _database_cleanup = TemporaryDatabase(database_path.clone());
+    let mut app = AppCore::open(&database_path).unwrap();
+    let instance = app
+        .save_openwebui_instance(
+            "Mock Open WebUI",
+            &base_url,
+            OpenWebUiAuth::ApiKey(SecretValue::new("synthetic-api-key")),
+        )
+        .unwrap();
+    let _credential_cleanup = CredentialCleanup(instance.credential_id);
+    let mut conversation = app
+        .create_conversation("Ambiguous create recovery")
+        .unwrap();
+    app.append_message(
+        &mut conversation,
+        None,
+        MessageRole::User,
+        vec![ContentBlock::Text("Preserve this local turn".into())],
+        None,
+        None,
+    )
+    .unwrap();
+    let conversation_id = conversation.id;
+    app.set_conversation_sync_policy(conversation_id, SyncPolicy::Synced, Some(instance.id))
+        .unwrap();
+    let queued = app
+        .enqueue_openwebui_sync(instance.id, conversation_id)
+        .unwrap();
+    drop(app);
+
+    let mut repository = SqliteRepository::open(&database_path).unwrap();
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let claimed = repository
+        .claim_next_sync(&instance.id.to_string(), now_ms - 10, 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.id, queued.id);
+    assert!(repository.mark_remote_create_started(&claimed).unwrap());
+    let mut edited = repository
+        .load_conversation(conversation_id)
+        .unwrap()
+        .unwrap();
+    edited.title = "Edited while recovering".into();
+    let reenqueued = repository
+        .save_conversation_and_enqueue_sync(&edited, &instance.id.to_string(), 2)
+        .unwrap();
+    assert_eq!(reenqueued.id, queued.id);
+    assert!(repository.remote_create_started(queued.id).unwrap());
+    drop(repository);
+
+    let mut restarted_app = AppCore::open(&database_path).unwrap();
+    let recovered = restarted_app
+        .process_next_openwebui_sync(instance.id, 30_000)
+        .await
+        .unwrap()
+        .unwrap();
+    let request = server.join().unwrap();
+    let stored = restarted_app
+        .load_conversation(conversation_id)
+        .unwrap()
+        .unwrap();
+
+    assert!(request.is_empty(), "unexpected remote request: {request}");
+    assert_eq!(recovered.state, SyncQueueState::Conflict);
+    assert!(recovered
+        .last_error
+        .as_deref()
+        .unwrap()
+        .contains("outcome is unknown"));
+    assert!(restarted_app
+        .incoming_remote_deletion(instance.id, conversation_id)
+        .unwrap()
+        .is_none());
+    assert!(stored.remote_mappings.is_empty());
+    assert_eq!(stored.title, "Edited while recovering");
     assert_eq!(stored.messages.len(), 1);
 }
 

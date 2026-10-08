@@ -260,6 +260,51 @@ fn legacy_database_migrates_message_remote_mappings_column() {
 }
 
 #[test]
+fn legacy_sync_queue_migrates_remote_create_started_marker() {
+    let path = std::env::temp_dir().join(format!(
+        "omarchy-owui-queue-legacy-{}.sqlite3",
+        Uuid::new_v4()
+    ));
+    let _cleanup = TemporaryDatabase(path.clone());
+    {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE sync_queue (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    backend TEXT NOT NULL,
+                    object_type TEXT NOT NULL,
+                    object_id TEXT NOT NULL,
+                    operation TEXT NOT NULL,
+                    created_at_ms INTEGER NOT NULL,
+                    attempt_count INTEGER NOT NULL DEFAULT 0,
+                    next_attempt_at_ms INTEGER NOT NULL,
+                    last_error TEXT,
+                    state TEXT NOT NULL,
+                    generation INTEGER NOT NULL DEFAULT 1,
+                    lease_until_ms INTEGER,
+                    UNIQUE (backend, object_type, object_id, operation)
+                );",
+            )
+            .unwrap();
+    }
+
+    drop(SqliteRepository::open(&path).unwrap());
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    let migrated = connection
+        .query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM pragma_table_info('sync_queue')
+                WHERE name = 'remote_create_started'
+             )",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap();
+    assert!(migrated);
+}
+
+#[test]
 fn conversation_survives_database_reopen() {
     let path = std::env::temp_dir().join(format!("omarchy-owui-{}.sqlite3", Uuid::new_v4()));
     let _cleanup = TemporaryDatabase(path.clone());

@@ -1250,6 +1250,16 @@ impl AppCore {
         instance_id: Uuid,
         conversation_id: ConversationId,
     ) -> Result<Conversation, AppCoreError> {
+        self.sync_openwebui_conversation_with_queue(instance_id, conversation_id, None)
+            .await
+    }
+
+    async fn sync_openwebui_conversation_with_queue(
+        &mut self,
+        instance_id: Uuid,
+        conversation_id: ConversationId,
+        queue_item: Option<&SyncQueueItem>,
+    ) -> Result<Conversation, AppCoreError> {
         let instance = self
             .repository
             .load_openwebui_instance(instance_id)?
@@ -1330,6 +1340,11 @@ impl AppCore {
                 remote_chat_id.clone()
             }
             None => {
+                if let Some(item) = queue_item {
+                    if !self.repository.mark_remote_create_started(item)? {
+                        return Err(AppCoreError::AmbiguousRemoteCreate);
+                    }
+                }
                 let created = client
                     .create_chat(&payload)
                     .await
@@ -2017,18 +2032,17 @@ impl AppCore {
                     }
                 }
                 let instance_key = instance_id.to_string();
-                if item.attempt_count > 1
-                    && conversation.is_some_and(|conversation| {
-                        !conversation.remote_mappings.contains_key(&instance_key)
-                    })
-                {
+                let has_remote_mapping = conversation.as_ref().is_some_and(|conversation| {
+                    conversation.remote_mappings.contains_key(&instance_key)
+                });
+                if !has_remote_mapping && self.repository.remote_create_started(item.id)? {
                     self.repository.mark_sync_conflict(
                         &item,
                         "Remote chat creation outcome is unknown; check Open WebUI before resolving",
                     )?;
                     return self.load_processed_sync_item(item.id);
                 }
-                self.sync_openwebui_conversation(instance_id, local_id)
+                self.sync_openwebui_conversation_with_queue(instance_id, local_id, Some(&item))
                     .await
             }
             Err(error) => Err(error),
