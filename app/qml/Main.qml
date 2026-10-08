@@ -83,6 +83,17 @@ ApplicationWindow {
         sequence: "Ctrl+Shift+Space"
         onActivated: root.backend.toggleWindowPresentation()
     }
+
+    KeyboardShortcutHelp {
+        id: keyboardShortcutHelp
+        width: 0
+        height: 0
+        foreground: root.themeForeground
+        mutedColor: root.themeMuted
+        accentColor: root.themeAccent
+        surfaceColor: root.themeSurface
+    }
+
     property bool smokeProviderRequested: false
     property bool smokeMessageRequested: false
     property bool smokeRenameRequested: false

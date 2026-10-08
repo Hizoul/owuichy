@@ -4,7 +4,8 @@ fn main() {
     CxxQtBuilder::new_qml_module(
         QmlModule::new("org.omarchy.owui")
             .qml_file("qml/Main.qml")
-            .qml_file("qml/KeyboardConversationList.qml"),
+            .qml_file("qml/KeyboardConversationList.qml")
+            .qml_file("qml/KeyboardShortcutHelp.qml"),
     )
     .qt_module("Network")
     .files(["src/ui_backend.rs"])
