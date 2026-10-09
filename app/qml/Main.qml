@@ -144,6 +144,13 @@ ApplicationWindow {
     property var paletteActions: []
     KeyboardEditorRouter { id: editorRouter }
 
+    ComposerDraftLifecycle {
+        id: composerDraftLifecycle
+        backend: root.backend
+        composer: composer
+        editSourceMessageId: root.backend.edit_source_message_id
+    }
+
     function cursorConversationId() {
         if (localSearchField.activeFocus && localSearchList.currentIndex >= 0
                 && localSearchList.currentIndex < backend.local_search_ids.length)
@@ -688,10 +695,7 @@ ApplicationWindow {
     }
 
     function persistActiveComposerDraft() {
-        if (root.backend.active_conversation_id.length > 0
-                && editorRouter.canPersistComposerDraft(
-                    root.backend.edit_source_message_id))
-            root.backend.saveComposerDraft(root.backend.active_conversation_id, composer.text)
+        composerDraftLifecycle.persistActive()
     }
 
     function createNewConversation() {
@@ -875,6 +879,15 @@ ApplicationWindow {
                             }
                         }
                     }
+                    ConversationHistoryLoadMore {
+                        Layout.fillWidth: true
+                        visible: localSearchField.text.trim().length === 0
+                            && root.backend.conversation_history_has_more
+                        hasMore: root.backend.conversation_history_has_more
+                        loading: root.backend.conversation_history_loading
+                        onLoadRequested: root.backend.loadMoreConversations(
+                            root.backend.conversation_ids)
+                    }
                     Label {
                         Layout.fillWidth: true
                         visible: localSearchField.text.trim().length > 0
@@ -910,6 +923,7 @@ ApplicationWindow {
                         Layout.fillHeight: true
                         messageLines: root.backend.message_lines
                         messageRoles: root.backend.message_roles
+                        streamingText: root.backend.streaming_text
                         foreground: root.themeForeground
                         surface: root.themeSurface
                         surfaceAlt: root.themeSurfaceAlt
@@ -969,14 +983,6 @@ ApplicationWindow {
                         visible: root.backend.message_lines.length === 0
                     }
 
-                    Label {
-                        Layout.fillWidth: true
-                        text: root.backend.streaming_text
-                        color: root.themeForeground
-                        wrapMode: Text.Wrap
-                        visible: root.backend.streaming_text.length > 0
-                    }
-
                     RowLayout {
                         Layout.fillWidth: true
                         ComboBox {
@@ -988,6 +994,16 @@ ApplicationWindow {
                             onActivated: {
                                 root.backend.inference_route = currentText
                                 searchToggle.checked = false
+                            }
+                        }
+                        DirectModelSelector {
+                            Layout.preferredWidth: 210
+                            visible: root.backend.inference_route !== "Open WebUI"
+                            enabled: !root.backend.busy && root.backend.model_names.length > 0
+                            modelNames: root.backend.model_names
+                            selectedModel: root.backend.selected_model
+                            onModelSelected: function(modelId) {
+                                root.backend.selected_model = modelId
                             }
                         }
                         ComboBox {
@@ -1464,14 +1480,12 @@ ApplicationWindow {
         target: root.backend
         function onConversation_titlesChanged() { root.completeSmokeWhenReady() }
         function onActive_conversation_idChanged() {
+            composerDraftLifecycle.activateConversation(
+                root.backend.active_conversation_id)
             root.backend.edit_source_message_id = ""
             root.backend.edit_draft = ""
             root.backend.failed_draft = ""
             root.backend.regeneration_source_message_id = ""
-            composer.clear()
-            if (root.backend.active_conversation_id.length > 0)
-                composer.text = root.backend.loadComposerDraft(
-                    root.backend.active_conversation_id)
             root.completeSmokeWhenReady()
         }
         function onActive_profile_idChanged() { root.completeSmokeWhenReady() }
@@ -1493,8 +1507,7 @@ ApplicationWindow {
             }
         }
         function onCompletion_serialChanged() {
-            root.backend.clearComposerDraft(root.backend.active_conversation_id)
-            composer.clear()
+            composerDraftLifecycle.clearAfterSuccessfulSend()
             searchToggle.checked = false
         }
     }

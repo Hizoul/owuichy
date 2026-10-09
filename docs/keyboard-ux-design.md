@@ -90,8 +90,8 @@ Ctrl-based focus/navigation aliases are available in the composer and local sear
 
 ## Verification and remaining coverage
 
-- The full QML suite passes (44 tests), including list navigation, palette filtering/activation, shortcut conflict/reset handling, transcript row actions and Escape/editor routing. Rust workspace tests cover branch navigation and persistent/Temporary draft storage. Full workspace tests, formatting, Clippy, release build and native smoke passed; see `ROADMAP.md` for the exact commands and user acceptance record.
-- Storage/app-core tests cover per-conversation draft isolation, persistence across reopen, clearing, and Temporary exclusion from SQLite. Drafts live in a separate table from conversation/sync payload data, but there is no explicit test asserting remote-payload exclusion. The current QML suite does not directly exercise Main.qml's complete draft save/restore/clear lifecycle or assert single-Tab-stop/Tab/Shift+Tab traversal; those automated acceptance items remain open.
+- QML fixtures cover list↔composer Tab/Shift+Tab traversal, transcript single-stop traversal despite mouse-only row actions, palette filtering/activation, shortcut conflict/reset handling, row actions, Escape/editor routing, and the composer-draft controller transitions. The controller is used by Main.qml to save/restore on conversation switches, avoid persisting edit prompts, and clear after successful completion. An app-core/protocol test confirms unsent drafts do not appear in serialized Open WebUI chat payloads. See `ROADMAP.md` for the final suite totals and commands.
+- Storage/app-core tests cover per-conversation draft isolation, persistence across reopen, clearing, Temporary exclusion from SQLite, and absence from serialized remote payloads. Broader transcript copy/select/scroll behavior remains a separate Milestone 6 acceptance item.
 - The user completed the native visual/keyboard review before commit `02e601e`. No global Hyprland bindings or desktop configuration changes were made.
 
 ## Deliberate exclusions

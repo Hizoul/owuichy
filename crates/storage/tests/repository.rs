@@ -127,6 +127,38 @@ fn lists_conversations_by_recent_activity() {
 }
 
 #[test]
+fn excluding_loaded_conversations_pages_without_skips_after_activity_changes() {
+    let mut first = Conversation::new("First");
+    first.updated_at_ms = 400;
+    let mut second = Conversation::new("Second");
+    second.updated_at_ms = 300;
+    let mut third = Conversation::new("Third");
+    third.updated_at_ms = 200;
+    let mut fourth = Conversation::new("Fourth");
+    fourth.updated_at_ms = 100;
+    let mut repository = SqliteRepository::open_in_memory().unwrap();
+    for conversation in [&first, &second, &third, &fourth] {
+        repository.save_conversation(conversation).unwrap();
+    }
+
+    let page = repository.list_conversations(2).unwrap();
+    assert_eq!(
+        page.iter().map(|item| item.id).collect::<Vec<_>>(),
+        vec![first.id, second.id]
+    );
+
+    third.updated_at_ms = 500;
+    repository.save_conversation(&third).unwrap();
+    let next_page = repository
+        .list_conversations_excluding(2, &[first.id, second.id])
+        .unwrap();
+    assert_eq!(
+        next_page.iter().map(|item| item.id).collect::<Vec<_>>(),
+        vec![third.id, fourth.id]
+    );
+}
+
+#[test]
 fn searches_conversation_titles_and_message_text() {
     let mut matching = Conversation::new("Project notes");
     matching

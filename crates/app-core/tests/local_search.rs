@@ -142,3 +142,92 @@ fn local_search_finds_archived_chat_beyond_recent_sidebar_limit() {
     assert_eq!(results[0].conversation_id, archived_id);
     assert_eq!(results[0].message_id, Some(archived_message_id));
 }
+
+#[test]
+fn history_pages_include_renamed_unloaded_chats_without_repeating_loaded_ids() {
+    let path =
+        std::env::temp_dir().join(format!("omarchy-history-pages-{}.sqlite3", Uuid::new_v4()));
+    let _cleanup = TemporaryDatabase(path.clone());
+    let (archived_id, recent_ids) = {
+        let mut repository = SqliteRepository::open(&path).unwrap();
+        let mut archived = Conversation::new("Archived");
+        archived.updated_at_ms = 1;
+        let archived_id = archived.id;
+        repository.save_conversation(&archived).unwrap();
+
+        let mut recent_ids = Vec::new();
+        for index in 0..205 {
+            let mut recent = Conversation::new(format!("Recent {index}"));
+            recent.updated_at_ms = index + 2;
+            recent_ids.push(recent.id);
+            repository.save_conversation(&recent).unwrap();
+        }
+        (archived_id, recent_ids)
+    };
+
+    let mut app = AppCore::open(&path).unwrap();
+    let first_page = app.list_conversations(200).unwrap();
+    let loaded_ids = first_page
+        .iter()
+        .map(|conversation| conversation.id)
+        .collect::<Vec<_>>();
+    assert!(!loaded_ids.contains(&archived_id));
+
+    app.rename_conversation(archived_id, "Renamed while browsing")
+        .unwrap();
+    let older_page = app.list_conversations_excluding(201, &loaded_ids).unwrap();
+
+    assert_eq!(older_page.len(), 6);
+    assert_eq!(older_page[0].id, archived_id);
+    assert_eq!(older_page[0].title, "Renamed while browsing");
+    assert!(older_page
+        .iter()
+        .all(|conversation| !loaded_ids.contains(&conversation.id)));
+    let all_ids = loaded_ids
+        .iter()
+        .chain(older_page.iter().map(|conversation| &conversation.id))
+        .copied()
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(all_ids.len(), 206);
+    assert_eq!(recent_ids.len(), 205);
+}
+
+#[test]
+fn history_page_refresh_excludes_newly_created_recent_conversations() {
+    let path = std::env::temp_dir().join(format!(
+        "omarchy-history-refresh-{}.sqlite3",
+        Uuid::new_v4()
+    ));
+    let _cleanup = TemporaryDatabase(path.clone());
+    {
+        let mut repository = SqliteRepository::open(&path).unwrap();
+        for index in 0..205 {
+            let mut conversation = Conversation::new(format!("Recent {index}"));
+            conversation.updated_at_ms = index + 1;
+            repository.save_conversation(&conversation).unwrap();
+        }
+    }
+
+    let mut app = AppCore::open(&path).unwrap();
+    let loaded_ids = app
+        .list_conversations(200)
+        .unwrap()
+        .into_iter()
+        .map(|conversation| conversation.id)
+        .collect::<Vec<_>>();
+    let new_conversation = app.create_conversation("Created while browsing").unwrap();
+    let new_id = new_conversation.id;
+
+    let refreshed_head = app.list_conversations(200).unwrap();
+    assert_eq!(refreshed_head[0].id, new_id);
+    let mut excluded = loaded_ids;
+    excluded.extend(refreshed_head.iter().map(|conversation| conversation.id));
+    let older_page = app.list_conversations_excluding(201, &excluded).unwrap();
+
+    assert!(!older_page
+        .iter()
+        .any(|conversation| conversation.id == new_id));
+    assert!(older_page
+        .iter()
+        .all(|conversation| !excluded.contains(&conversation.id)));
+}

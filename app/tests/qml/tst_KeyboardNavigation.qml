@@ -92,6 +92,18 @@ Rectangle {
             compare(activatedConversation, "first-id")
             verify(!composer.activeFocus, "mouse selection should retain its existing focus behavior")
         }
+
+        function test_tabMovesFromConversationListToComposerAndShiftTabReturns() {
+            createConversationList()
+            conversationList.listView.forceActiveFocus()
+
+            keyClick(Qt.Key_Tab)
+            verify(composer.activeFocus, "Tab should advance from the list to the composer")
+
+            keyClick(Qt.Key_Tab, Qt.ShiftModifier)
+            verify(conversationList.listView.activeFocus,
+                   "Shift+Tab should return from the composer to the list")
+        }
     }
 
     TextField {

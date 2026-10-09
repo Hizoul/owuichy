@@ -6,6 +6,7 @@ FocusScope {
     id: root
     property var messageLines: []
     property var messageRoles: []
+    property string streamingText: ""
     property color foreground: "white"
     property color surface: "#20242b"
     property color surfaceAlt: "#292e37"
@@ -30,9 +31,11 @@ FocusScope {
         id: messageList
         anchors.fill: parent
         clip: true
+        focus: true
         spacing: 12
         model: root.messageLines
         currentIndex: count > 0 ? count - 1 : -1
+        activeFocusOnTab: true
         keyNavigationEnabled: false
         Accessible.role: Accessible.List
         Accessible.name: qsTr("Conversation transcript")
@@ -75,6 +78,10 @@ FocusScope {
             id: messageRow
             required property int index
             required property string modelData
+            readonly property bool isStreamingMessage:
+                index === messageList.count - 1
+                    && root.messageRoles[index] === "assistant"
+                    && root.streamingText.length > 0
             width: messageList.width
             height: messageContent.implicitHeight + 24
             highlighted: index === messageList.currentIndex && messageList.activeFocus
@@ -90,21 +97,42 @@ FocusScope {
             contentItem: ColumnLayout {
                 id: messageContent
                 spacing: 4
-                Label {
+                TextEdit {
+                    id: messageBody
+                    objectName: "messageBody"
                     Layout.fillWidth: true
+                    visible: !messageRow.isStreamingMessage
                     text: messageRow.modelData
-                    textFormat: Text.RichText
+                    textFormat: TextEdit.RichText
                     color: root.foreground
-                    wrapMode: Text.Wrap
-                    linkColor: root.accent
+                    wrapMode: TextEdit.Wrap
+                    readOnly: true
+                    selectByMouse: true
+                    persistentSelection: true
+                    activeFocusOnTab: false
                     onLinkActivated: function(link) {
                         if (link.startsWith("https://") || link.startsWith("http://"))
                             Qt.openUrlExternally(link)
                     }
                     padding: 12
                 }
+                TextEdit {
+                    objectName: "streamingBody"
+                    Layout.fillWidth: true
+                    visible: messageRow.isStreamingMessage
+                    text: root.streamingText
+                    textFormat: TextEdit.PlainText
+                    color: root.foreground
+                    wrapMode: TextEdit.Wrap
+                    readOnly: true
+                    selectByMouse: true
+                    persistentSelection: true
+                    activeFocusOnTab: false
+                    padding: 12
+                }
                 Button {
                     Layout.alignment: Qt.AlignRight
+                    activeFocusOnTab: false
                     visible: root.messageRoles[messageRow.index] === "user"
                     enabled: visible && !root.busy
                     text: qsTr("Edit & Resubmit")
@@ -112,6 +140,7 @@ FocusScope {
                 }
                 Button {
                     Layout.alignment: Qt.AlignRight
+                    activeFocusOnTab: false
                     visible: root.messageRoles[messageRow.index] === "assistant"
                     enabled: visible && !root.busy
                     text: qsTr("Regenerate")

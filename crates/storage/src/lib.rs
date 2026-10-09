@@ -906,6 +906,59 @@ impl SqliteRepository {
             .collect()
     }
 
+    pub fn list_conversations_excluding(
+        &mut self,
+        limit: usize,
+        excluded_ids: &[ConversationId],
+    ) -> Result<Vec<ConversationSummary>, StorageError> {
+        self.connection.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS history_page_excluded (
+                conversation_id TEXT PRIMARY KEY NOT NULL
+            );
+            DELETE FROM history_page_excluded;",
+        )?;
+        {
+            let mut statement = self.connection.prepare(
+                "INSERT OR IGNORE INTO history_page_excluded(conversation_id) VALUES (?1)",
+            )?;
+            for id in excluded_ids {
+                statement.execute([id.to_string()])?;
+            }
+        }
+
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let mut statement = self.connection.prepare(
+            "SELECT id, title, updated_at_ms, sync_policy, sync_instance_id
+             FROM conversations
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM history_page_excluded AS excluded
+                 WHERE excluded.conversation_id = conversations.id
+             )
+             ORDER BY updated_at_ms DESC, id DESC
+             LIMIT ?1",
+        )?;
+        let rows = statement.query_map([limit], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (id, title, updated_at_ms, sync_policy, sync_instance_id) = row?;
+            Ok(ConversationSummary {
+                id: ConversationId(Uuid::parse_str(&id)?),
+                title,
+                updated_at_ms,
+                sync_policy: parse_sync_policy(&sync_policy)?,
+                sync_instance_id,
+            })
+        })
+        .collect()
+    }
+
     pub fn list_synced_conversation_ids_for_instance(
         &self,
         backend: &str,

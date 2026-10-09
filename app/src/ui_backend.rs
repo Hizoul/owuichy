@@ -255,6 +255,8 @@ pub mod qobject {
         #[qproperty(bool, web_search_available)]
         #[qproperty(bool, openwebui_settings_loaded)]
         #[qproperty(QStringList, conversation_sync_states)]
+        #[qproperty(bool, conversation_history_has_more)]
+        #[qproperty(bool, conversation_history_loading)]
         #[qproperty(QStringList, local_search_ids)]
         #[qproperty(QStringList, local_search_titles)]
         #[qproperty(QStringList, local_search_excerpts)]
@@ -264,6 +266,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "loadConversations"]
         fn load_conversations(self: Pin<&mut AppBackend>);
+
+        #[qinvokable]
+        #[cxx_name = "loadMoreConversations"]
+        fn load_more_conversations(self: Pin<&mut AppBackend>, excluded_ids: QStringList);
 
         #[qinvokable]
         #[cxx_name = "searchConversations"]
@@ -496,6 +502,8 @@ pub struct AppBackendRust {
     web_search_available: bool,
     openwebui_settings_loaded: bool,
     conversation_sync_states: QStringList,
+    conversation_history_has_more: bool,
+    conversation_history_loading: bool,
     local_search_ids: QStringList,
     local_search_titles: QStringList,
     local_search_excerpts: QStringList,
@@ -562,6 +570,8 @@ impl Default for AppBackendRust {
             web_search_available: false,
             openwebui_settings_loaded: false,
             conversation_sync_states: QStringList::default(),
+            conversation_history_has_more: false,
+            conversation_history_loading: false,
             local_search_ids: QStringList::default(),
             local_search_titles: QStringList::default(),
             local_search_excerpts: QStringList::default(),
@@ -785,9 +795,11 @@ impl qobject::AppBackend {
                 let recovered_generations = app
                     .recover_stale_generations(generation_owner_is_alive)
                     .map_err(|error| error.to_string())?;
-                let conversations = app
-                    .list_conversations(200)
+                let mut conversations = app
+                    .list_conversations(201)
                     .map_err(|error| error.to_string())?;
+                let history_has_more = conversations.len() > 200;
+                conversations.truncate(200);
                 let title_refresh_targets = conversations
                     .iter()
                     .filter(|conversation| conversation.title == "New conversation")
@@ -822,20 +834,29 @@ impl qobject::AppBackend {
                     profiles.into_iter().next(),
                     title_refresh_targets,
                     recovered_generations,
+                    history_has_more,
                 ))
             })();
 
-            let (app, titles, ids, states, profile, title_refresh_targets, recovered_generations) =
-                match loaded {
-                    Ok(loaded) => loaded,
-                    Err(error) => {
-                        let _ = qt_thread.queue(move |mut backend| {
-                            backend.as_mut().set_busy(false);
-                            backend.as_mut().set_status(QString::from(error.as_str()));
-                        });
-                        return;
-                    }
-                };
+            let (
+                app,
+                titles,
+                ids,
+                states,
+                profile,
+                title_refresh_targets,
+                recovered_generations,
+                history_has_more,
+            ) = match loaded {
+                Ok(loaded) => loaded,
+                Err(error) => {
+                    let _ = qt_thread.queue(move |mut backend| {
+                        backend.as_mut().set_busy(false);
+                        backend.as_mut().set_status(QString::from(error.as_str()));
+                    });
+                    return;
+                }
+            };
 
             let profile_for_ui = profile.clone();
             let _ = qt_thread.queue(move |mut backend| {
@@ -847,6 +868,9 @@ impl qobject::AppBackend {
                 backend
                     .as_mut()
                     .set_conversation_sync_states(to_qstring_list(states));
+                backend
+                    .as_mut()
+                    .set_conversation_history_has_more(history_has_more);
                 let recovery_note = (recovered_generations > 0).then(|| {
                     format!(
                         "{} interrupted response(s) recovered; partial output preserved. No prompt was replayed.",
@@ -912,15 +936,7 @@ impl qobject::AppBackend {
                     })();
                     if let Ok(snapshot) = refreshed {
                         let _ = refresh_qt_thread.queue(move |mut backend| {
-                            backend
-                                .as_mut()
-                                .set_conversation_titles(to_qstring_list(snapshot.titles));
-                            backend
-                                .as_mut()
-                                .set_conversation_ids(to_qstring_list(snapshot.ids));
-                            backend
-                                .as_mut()
-                                .set_conversation_sync_states(to_qstring_list(snapshot.states));
+                            apply_conversation_list_snapshot(backend.as_mut(), snapshot, &[]);
                         });
                     }
                 });
@@ -970,6 +986,94 @@ impl qobject::AppBackend {
                     .set_selected_model(QString::from(selected_model.as_str()));
                 backend.as_mut().set_status(QString::from(status.as_str()));
             });
+        });
+    }
+
+    pub fn load_more_conversations(mut self: Pin<&mut Self>, excluded_ids: QStringList) {
+        if *self.conversation_history_loading() {
+            return;
+        }
+        let excluded_ids = match qstring_list_to_vec(&excluded_ids)
+            .into_iter()
+            .map(|id| {
+                Uuid::parse_str(&id)
+                    .map(ConversationId)
+                    .map_err(|error| error.to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()
+        {
+            Ok(ids) => ids,
+            Err(error) => {
+                self.as_mut().set_status(QString::from(error.as_str()));
+                return;
+            }
+        };
+        self.as_mut().set_conversation_history_loading(true);
+        let qt_thread = self.qt_thread();
+
+        thread::spawn(move || {
+            let loaded = (|| {
+                let mut app = AppCore::open(database_file()?).map_err(|error| error.to_string())?;
+                let mut recent = app
+                    .list_conversations(201)
+                    .map_err(|error| error.to_string())?;
+                let mut has_more = recent.len() > 200;
+                recent.truncate(200);
+                let mut excluded = excluded_ids.clone();
+                excluded.extend(recent.iter().map(|conversation| conversation.id));
+                excluded.sort_by_key(|id| id.to_string());
+                excluded.dedup();
+                let mut page = app
+                    .list_conversations_excluding(201, &excluded)
+                    .map_err(|error| error.to_string())?;
+                has_more |= page.len() > 200;
+                page.truncate(200);
+                let rows = recent
+                    .iter()
+                    .chain(page.iter())
+                    .map(|conversation| {
+                        Ok((
+                            conversation.id.to_string(),
+                            conversation.title.clone(),
+                            conversation_sync_status(&app, conversation)?,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                Ok::<_, String>((rows, has_more))
+            })();
+
+            match loaded {
+                Err(error) => {
+                    let _ = qt_thread.queue(move |mut backend| {
+                        backend.as_mut().set_conversation_history_loading(false);
+                        backend.as_mut().set_status(QString::from(error.as_str()));
+                    });
+                }
+                Ok((fresh_rows, has_more)) => {
+                    let _ = qt_thread.queue(move |mut backend| {
+                        let existing = qstring_list_to_vec(backend.conversation_titles())
+                            .into_iter()
+                            .zip(qstring_list_to_vec(backend.conversation_ids()))
+                            .zip(qstring_list_to_vec(backend.conversation_sync_states()))
+                            .map(|((title, id), state)| (id, title, state))
+                            .collect::<Vec<_>>();
+                        let merged = merge_conversation_rows(fresh_rows, existing, &[]);
+                        backend.as_mut().set_conversation_titles(to_qstring_list(
+                            merged.iter().map(|(_, title, _)| title.clone()).collect(),
+                        ));
+                        backend.as_mut().set_conversation_ids(to_qstring_list(
+                            merged.iter().map(|(id, _, _)| id.clone()).collect(),
+                        ));
+                        backend
+                            .as_mut()
+                            .set_conversation_sync_states(to_qstring_list(
+                                merged.iter().map(|(_, _, state)| state.clone()).collect(),
+                            ));
+                        backend.as_mut().set_conversation_history_has_more(has_more);
+                        backend.as_mut().set_conversation_history_loading(false);
+                    });
+                }
+            }
         });
     }
 
@@ -1079,16 +1183,13 @@ impl qobject::AppBackend {
                         start_sync_worker(instance_id, move |conversation_id, state, snapshot| {
                             let _ = worker_qt_thread.queue(move |mut backend| {
                                 if let Some(snapshot) = snapshot {
-                                    backend
-                                        .as_mut()
-                                        .set_conversation_titles(to_qstring_list(snapshot.titles));
-                                    backend
-                                        .as_mut()
-                                        .set_conversation_ids(to_qstring_list(snapshot.ids));
-                                    backend.as_mut().set_conversation_sync_states(
-                                        to_qstring_list(snapshot.states),
-                                    );
+                                    apply_conversation_list_snapshot(backend.as_mut(), snapshot, &[]);
                                 }
+                                apply_conversation_sync_state(
+                                    backend.as_mut(),
+                                    &conversation_id,
+                                    &state,
+                                );
                                 if conversation_id == "__remote_discovery__"
                                     && state == "Discovery unavailable"
                                 {
@@ -1264,16 +1365,9 @@ impl qobject::AppBackend {
                 start_sync_worker(instance_id, move |conversation_id, state, snapshot| {
                     let _ = worker_qt_thread.queue(move |mut backend| {
                         if let Some(snapshot) = snapshot {
-                            backend
-                                .as_mut()
-                                .set_conversation_titles(to_qstring_list(snapshot.titles));
-                            backend
-                                .as_mut()
-                                .set_conversation_ids(to_qstring_list(snapshot.ids));
-                            backend
-                                .as_mut()
-                                .set_conversation_sync_states(to_qstring_list(snapshot.states));
+                            apply_conversation_list_snapshot(backend.as_mut(), snapshot, &[]);
                         }
+                        apply_conversation_sync_state(backend.as_mut(), &conversation_id, &state);
                         if conversation_id == "__remote_discovery__"
                             && state == "Discovery unavailable"
                         {
@@ -1458,15 +1552,7 @@ impl qobject::AppBackend {
                 backend.as_mut().set_busy(false);
                 match result {
                     Ok((conversation, snapshot)) => {
-                        backend
-                            .as_mut()
-                            .set_conversation_titles(to_qstring_list(snapshot.titles));
-                        backend
-                            .as_mut()
-                            .set_conversation_ids(to_qstring_list(snapshot.ids));
-                        backend
-                            .as_mut()
-                            .set_conversation_sync_states(to_qstring_list(snapshot.states));
+                        apply_conversation_list_snapshot(backend.as_mut(), snapshot, &[]);
                         if backend.active_conversation_id().to_string()
                             == conversation.id.to_string()
                         {
@@ -1527,15 +1613,11 @@ impl qobject::AppBackend {
                 backend.as_mut().set_busy(false);
                 match result {
                     Ok(snapshot) => {
-                        backend
-                            .as_mut()
-                            .set_conversation_titles(to_qstring_list(snapshot.titles));
-                        backend
-                            .as_mut()
-                            .set_conversation_ids(to_qstring_list(snapshot.ids));
-                        backend
-                            .as_mut()
-                            .set_conversation_sync_states(to_qstring_list(snapshot.states));
+                        apply_conversation_list_snapshot(
+                            backend.as_mut(),
+                            snapshot,
+                            &[conversation_id],
+                        );
                         if backend.active_conversation_id().to_string()
                             == conversation_id.to_string()
                         {
@@ -2692,15 +2774,7 @@ impl qobject::AppBackend {
                     Ok((lines, roles, cancelled, snapshot)) => {
                         backend.as_mut().set_message_lines(to_qstring_list(lines));
                         backend.as_mut().set_message_roles(to_qstring_list(roles));
-                        backend
-                            .as_mut()
-                            .set_conversation_titles(to_qstring_list(snapshot.titles));
-                        backend
-                            .as_mut()
-                            .set_conversation_ids(to_qstring_list(snapshot.ids));
-                        backend
-                            .as_mut()
-                            .set_conversation_sync_states(to_qstring_list(snapshot.states));
+                        apply_conversation_list_snapshot(backend.as_mut(), snapshot, &[]);
                         backend.as_mut().set_streaming_text(QString::default());
                         let status = if cancelled {
                             "Generation stopped; partial response saved"
@@ -2732,15 +2806,7 @@ impl qobject::AppBackend {
                             backend.as_mut().set_message_lines(to_qstring_list(lines));
                             backend.as_mut().set_message_roles(to_qstring_list(roles));
                             if let Some(snapshot) = snapshot {
-                                backend
-                                    .as_mut()
-                                    .set_conversation_titles(to_qstring_list(snapshot.titles));
-                                backend
-                                    .as_mut()
-                                    .set_conversation_ids(to_qstring_list(snapshot.ids));
-                                backend
-                                    .as_mut()
-                                    .set_conversation_sync_states(to_qstring_list(snapshot.states));
+                                apply_conversation_list_snapshot(backend.as_mut(), snapshot, &[]);
                             }
                         }
                         backend.as_mut().set_status(QString::from(
@@ -2807,15 +2873,7 @@ impl qobject::AppBackend {
                     })();
                     if let Ok(Some(snapshot)) = refreshed {
                         let _ = refresh_qt_thread.queue(move |mut backend| {
-                            backend
-                                .as_mut()
-                                .set_conversation_titles(to_qstring_list(snapshot.titles));
-                            backend
-                                .as_mut()
-                                .set_conversation_ids(to_qstring_list(snapshot.ids));
-                            backend
-                                .as_mut()
-                                .set_conversation_sync_states(to_qstring_list(snapshot.states));
+                            apply_conversation_list_snapshot(backend.as_mut(), snapshot, &[]);
                         });
                     }
                 });
@@ -3005,6 +3063,7 @@ struct ConversationListSnapshot {
     titles: Vec<String>,
     ids: Vec<String>,
     states: Vec<String>,
+    history_has_more: bool,
 }
 
 const REMOTE_CHAT_DISCOVERY_INTERVAL: Duration = Duration::from_secs(60);
@@ -3015,9 +3074,11 @@ fn should_discover_remote_chats(last_discovery: Option<Instant>, now: Instant) -
 }
 
 fn conversation_list_snapshot(app: &AppCore) -> Result<ConversationListSnapshot, String> {
-    let conversations = app
-        .list_conversations(200)
+    let mut conversations = app
+        .list_conversations(201)
         .map_err(|error| error.to_string())?;
+    let history_has_more = conversations.len() > 200;
+    conversations.truncate(200);
     let titles = conversations
         .iter()
         .map(|conversation| conversation.title.clone())
@@ -3034,7 +3095,82 @@ fn conversation_list_snapshot(app: &AppCore) -> Result<ConversationListSnapshot,
         titles,
         ids,
         states,
+        history_has_more,
     })
+}
+
+fn apply_conversation_list_snapshot(
+    mut backend: Pin<&mut qobject::AppBackend>,
+    snapshot: ConversationListSnapshot,
+    removed_ids: &[ConversationId],
+) {
+    let existing = qstring_list_to_vec(backend.conversation_titles())
+        .into_iter()
+        .zip(qstring_list_to_vec(backend.conversation_ids()))
+        .zip(qstring_list_to_vec(backend.conversation_sync_states()))
+        .map(|((title, id), state)| (id, title, state))
+        .collect::<Vec<_>>();
+    let incoming = snapshot
+        .ids
+        .into_iter()
+        .zip(snapshot.titles)
+        .zip(snapshot.states)
+        .map(|((id, title), state)| (id, title, state))
+        .collect::<Vec<_>>();
+    let merged = merge_conversation_rows(
+        incoming,
+        existing,
+        &removed_ids
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+    );
+    let has_more = snapshot.history_has_more;
+    backend.as_mut().set_conversation_titles(to_qstring_list(
+        merged.iter().map(|(_, title, _)| title.clone()).collect(),
+    ));
+    backend.as_mut().set_conversation_ids(to_qstring_list(
+        merged.iter().map(|(id, _, _)| id.clone()).collect(),
+    ));
+    backend
+        .as_mut()
+        .set_conversation_sync_states(to_qstring_list(
+            merged.iter().map(|(_, _, state)| state.clone()).collect(),
+        ));
+    backend.as_mut().set_conversation_history_has_more(has_more);
+}
+
+fn merge_conversation_rows(
+    incoming: Vec<(String, String, String)>,
+    existing: Vec<(String, String, String)>,
+    removed_ids: &[String],
+) -> Vec<(String, String, String)> {
+    let mut rows = Vec::with_capacity(incoming.len() + existing.len());
+    let mut seen = HashSet::new();
+    let removed = removed_ids.iter().collect::<HashSet<_>>();
+    for row in incoming.into_iter().chain(existing) {
+        if !removed.contains(&row.0) && seen.insert(row.0.clone()) {
+            rows.push(row);
+        }
+    }
+    rows
+}
+
+fn apply_conversation_sync_state(
+    mut backend: Pin<&mut qobject::AppBackend>,
+    conversation_id: &str,
+    state: &str,
+) {
+    let ids = qstring_list_to_vec(backend.conversation_ids());
+    if let Some(index) = ids.iter().position(|id| id == conversation_id) {
+        let mut states = qstring_list_to_vec(backend.conversation_sync_states());
+        if let Some(existing) = states.get_mut(index) {
+            *existing = state.to_owned();
+            backend
+                .as_mut()
+                .set_conversation_sync_states(to_qstring_list(states));
+        }
+    }
 }
 
 fn start_sync_worker<F>(instance_id: Uuid, mut notify: F)
@@ -3212,6 +3348,12 @@ fn to_qstring_list(values: Vec<String>) -> QStringList {
     values
         .into_iter()
         .map(|value| QString::from(value.as_str()))
+        .collect()
+}
+
+fn qstring_list_to_vec(values: &QStringList) -> Vec<String> {
+    (0..values.len())
+        .filter_map(|index| values.get(index).map(String::from))
         .collect()
 }
 
@@ -3662,10 +3804,10 @@ fn render_message(message: &Message) -> String {
 mod tests {
     use super::{
         clear_pending_text_attachments, current_generation_owner, generation_owner_is_alive,
-        integration_enabled, is_bar_activation, new_conversation_defaults, parse_omarchy_palette,
-        pending_text_attachments, read_text_attachment, render_message, retry_sync_worker_startup,
-        should_discover_remote_chats, stage_text_attachment, AppCore, MAX_PENDING_TEXT_ATTACHMENTS,
-        MAX_TEXT_ATTACHMENT_BYTES,
+        integration_enabled, is_bar_activation, merge_conversation_rows, new_conversation_defaults,
+        parse_omarchy_palette, pending_text_attachments, read_text_attachment, render_message,
+        retry_sync_worker_startup, should_discover_remote_chats, stage_text_attachment, AppCore,
+        MAX_PENDING_TEXT_ATTACHMENTS, MAX_TEXT_ATTACHMENT_BYTES,
     };
     use conversation_model::{
         ContentBlock, ConversationId, GenerationRoute, GenerationState, Message, MessageId,
@@ -3676,6 +3818,40 @@ mod tests {
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
     use uuid::Uuid;
+
+    #[test]
+    fn refreshed_history_rows_update_values_and_precede_preserved_older_rows() {
+        let merged = merge_conversation_rows(
+            vec![
+                ("recent".into(), "Fresh title".into(), "Synced".into()),
+                ("new".into(), "New chat".into(), "Local Only".into()),
+            ],
+            vec![
+                ("recent".into(), "Stale title".into(), "Pending".into()),
+                ("older".into(), "Older chat".into(), "Conflict".into()),
+            ],
+            &[],
+        );
+        assert_eq!(
+            merged,
+            vec![
+                ("recent".into(), "Fresh title".into(), "Synced".into()),
+                ("new".into(), "New chat".into(), "Local Only".into()),
+                ("older".into(), "Older chat".into(), "Conflict".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn refreshed_history_rows_do_not_restore_removed_conversations() {
+        let merged = merge_conversation_rows(
+            vec![("recent".into(), "Recent".into(), "Synced".into())],
+            vec![("deleted".into(), "Deleted".into(), "Pending".into())],
+            &["deleted".into()],
+        );
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].0, "recent");
+    }
 
     struct TemporaryFiles(Vec<PathBuf>);
 

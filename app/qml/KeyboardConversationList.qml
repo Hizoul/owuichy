@@ -42,6 +42,7 @@ FocusScope {
         anchors.fill: parent
         model: root.titles
         focus: true
+        activeFocusOnTab: true
         keyNavigationEnabled: false
         currentIndex: root.conversationIds.indexOf(root.activeConversationId)
 

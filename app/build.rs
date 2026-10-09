@@ -9,7 +9,10 @@ fn main() {
             .qml_file("qml/KeyboardTranscript.qml")
             .qml_file("qml/ShortcutRegistry.qml")
             .qml_file("qml/KeyboardEscapeRouter.qml")
-            .qml_file("qml/KeyboardEditorRouter.qml"),
+            .qml_file("qml/KeyboardEditorRouter.qml")
+            .qml_file("qml/ComposerDraftLifecycle.qml")
+            .qml_file("qml/DirectModelSelector.qml")
+            .qml_file("qml/ConversationHistoryLoadMore.qml"),
     )
     .qt_module("Network")
     .files(["src/ui_backend.rs"])

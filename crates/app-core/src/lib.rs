@@ -675,7 +675,45 @@ impl AppCore {
                     sync_instance_id: None,
                 }),
         );
-        summaries.sort_by_key(|summary| std::cmp::Reverse(summary.updated_at_ms));
+        summaries.sort_by(|left, right| {
+            right
+                .updated_at_ms
+                .cmp(&left.updated_at_ms)
+                .then_with(|| right.id.to_string().cmp(&left.id.to_string()))
+        });
+        summaries.truncate(limit);
+        Ok(summaries)
+    }
+
+    pub fn list_conversations_excluding(
+        &mut self,
+        limit: usize,
+        excluded_ids: &[ConversationId],
+    ) -> Result<Vec<ConversationSummary>, AppCoreError> {
+        let excluded = excluded_ids.iter().copied().collect::<HashSet<_>>();
+        let mut summaries = self
+            .repository
+            .list_conversations_excluding(limit, excluded_ids)?;
+        summaries.extend(
+            temporary_conversations()
+                .lock()
+                .expect("temporary conversation mutex poisoned")
+                .values()
+                .filter(|conversation| !excluded.contains(&conversation.id))
+                .map(|conversation| ConversationSummary {
+                    id: conversation.id,
+                    title: conversation.title.clone(),
+                    updated_at_ms: conversation.updated_at_ms,
+                    sync_policy: SyncPolicy::Temporary,
+                    sync_instance_id: None,
+                }),
+        );
+        summaries.sort_by(|left, right| {
+            right
+                .updated_at_ms
+                .cmp(&left.updated_at_ms)
+                .then_with(|| right.id.to_string().cmp(&left.id.to_string()))
+        });
         summaries.truncate(limit);
         Ok(summaries)
     }
