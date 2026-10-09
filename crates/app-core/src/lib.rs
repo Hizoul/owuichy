@@ -281,28 +281,52 @@ impl AppCore {
         content_blocks: Vec<ContentBlock>,
         updated_at_ms: i64,
     ) -> Result<(), AppCoreError> {
-        if !conversation
-            .messages
-            .iter()
-            .any(|message| message.id == message_id)
-        {
-            return Err(StorageError::MessageNotFound {
-                conversation_id: conversation.id,
-                message_id,
-            }
-            .into());
-        }
-
+        let conversation_id = conversation.id;
         let updated_at_ms = conversation.updated_at_ms.max(updated_at_ms);
-        if let Some(message) = conversation
+        let policy = conversation.sync_policy;
+        let backend = if policy == SyncPolicy::Synced {
+            Some(
+                conversation
+                    .sync_instance_id
+                    .as_deref()
+                    .ok_or(AppCoreError::SyncInstanceRequired)?,
+            )
+        } else {
+            None
+        };
+        let message = conversation
             .messages
             .iter_mut()
             .find(|message| message.id == message_id)
-        {
-            message.content_blocks = content_blocks;
+            .ok_or(StorageError::MessageNotFound {
+                conversation_id,
+                message_id,
+            })?;
+        match policy {
+            SyncPolicy::LocalOnly => self.repository.update_message_content(
+                conversation_id,
+                message_id,
+                content_blocks.clone(),
+                updated_at_ms,
+            )?,
+            SyncPolicy::Synced => {
+                self.repository.update_message_content_and_enqueue_sync(
+                    conversation_id,
+                    message_id,
+                    content_blocks.clone(),
+                    backend.ok_or(AppCoreError::SyncInstanceRequired)?,
+                    updated_at_ms,
+                )?;
+            }
+            SyncPolicy::Temporary => {}
         }
+        message.content_blocks = content_blocks;
         conversation.updated_at_ms = updated_at_ms;
-        self.save_conversation_by_policy(conversation)
+        if policy == SyncPolicy::Temporary {
+            self.save_conversation_by_policy(conversation)
+        } else {
+            Ok(())
+        }
     }
 
     pub fn start_generation(
@@ -2067,10 +2091,18 @@ impl AppCore {
         if !message.remote_mappings.contains_key(&instance_key) {
             return Err(AppCoreError::OpenWebUiAssistantNotFound);
         }
-        message.content_blocks = vec![ContentBlock::Text(content)];
-        message.timestamp_ms = now_ms();
-        conversation.updated_at_ms = now_ms();
-        self.repository.save_conversation(conversation)?;
+        let timestamp_ms = now_ms();
+        let content_blocks = vec![ContentBlock::Text(content)];
+        self.repository.update_message_content_with_timestamp(
+            conversation.id,
+            message_id,
+            content_blocks.clone(),
+            timestamp_ms,
+            timestamp_ms,
+        )?;
+        message.content_blocks = content_blocks;
+        message.timestamp_ms = timestamp_ms;
+        conversation.updated_at_ms = timestamp_ms;
         Ok(())
     }
 

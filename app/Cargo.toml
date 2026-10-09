@@ -5,8 +5,8 @@ edition = "2021"
 rust-version = "1.85"
 
 [dependencies]
-# Match the CXX/C++ generator ABI used by CXX-Qt 0.10.
-cxx = "=1.0.176"
+# Keep the CXX runtime and C++ generator on matching ABI-family releases for CXX-Qt 0.10.
+cxx = "=1.0.195"
 cxx-qt = "=0.10.0"
 cxx-qt-lib = { version = "=0.10.0", features = ["qt_gui", "qt_qml", "qt_quickcontrols"] }
 conversation-model = { path = "../crates/conversation-model" }
@@ -22,6 +22,6 @@ uuid = { version = "1.26", features = ["v4"] }
 zbus = "=4.4.0"
 
 [build-dependencies]
-# cxx-qt 0.10's C++ generator must match the cxx 1.0.176 bridge ABI.
-cxx-gen = "=0.7.176"
+# cxx-qt 0.10's C++ generator must match the cxx 1.0.195 bridge ABI.
+cxx-gen = "=0.7.195"
 cxx-qt-build = "=0.10.0"

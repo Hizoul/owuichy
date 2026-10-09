@@ -1,6 +1,6 @@
 # Omarchy integration research
 
-**Status:** M7 in progress; installed Omarchy 4.0.4 and the local OmaChat plugin were inspected. The source adapter now opens the full native Qt UI directly from the bar and switches that same window between anchored-floating and normal compositor-managed modes. Headless QML/palette smoke and D-Bus request tests pass; live bar placement and Pop out visuals remain unconfirmed.
+**Status:** M7 in progress; installed Omarchy 4.0.4 and the local OmaChat plugin were inspected. The source adapter opens the full native Qt UI directly from the bar and switches that same window between anchored-floating and normal compositor-managed modes. Palette file reads now run off the UI thread, stale theme results are ignored, and Hyprland presentation failures are surfaced in the window header. Headless QML/palette smoke and D-Bus request tests pass; small-display fit and live bar placement/Pop out visuals remain open.
 
 ## Boundary
 The main product is a normal native Linux application and remains the only chat UI. The disposable shell integration is presentation-only: it sends an icon-relative bar toggle over app-owned D-Bus and contains no inference, SQLite, credentials, provider/Open WebUI networking, search, or sync logic. The app reads the active Omarchy `colors.toml` palette when available and remains usable with its native fallback palette elsewhere.
@@ -18,6 +18,7 @@ One long-running Quickshell process loads third-party QML plugins from `~/.confi
 
 ## Remaining M7 checks
 - The user should verify the updated bar button's anchor position, hide/show behavior, and **Pop out** mode in the live shell; source-level checks do not prove compositor visuals.
+- Verify behavior on a display smaller than the anchored window's 940×680 logical size; current clamping handles scale, monitor selection, and reserved work-area edges but does not resize the window to fit a smaller monitor.
 - `cargo test -p omarchy-owui`, `cargo clippy -p omarchy-owui --all-targets -- -D warnings`, rustfmt, native QML/history smoke, palette smoke, `qmllint`, `omarchy plugin validate`, and `git diff --check` have passed for the source tree.
 - A local cold-start `busctl` call exposed `ToggleAt` and `PopOut`, returned `b true`, and reported the app PID. The isolated headless activation attempt is not part of the smoke script because the session manager inherited desktop portal/display state rather than the test's offscreen environment.
 - No active user shell plugin or Hyprland configuration was modified during this source change. The optional global shortcut and manual install steps remain in the plugin README.
@@ -37,3 +38,5 @@ The app registers the user-session D-Bus name and exposes only presentation cont
 
 ## Milestone 7 source adapter
 `integrations/omarchy-plugin/` declares only a bar-widget entry point. The bar button calls the app-owned `ToggleAt` method directly; the former intermediate panel was removed. The app's **Pop out** control switches the same native window to a normal compositor-managed mode. A D-Bus activation descriptor starts the app on demand with Omarchy presentation enabled and the initial window hidden. `integrations/omarchy-plugin/README.md` documents manual installation, the mode preference, theme override, and a user-managed Hyprland binding (`SUPER+A` example). Live installed-shell appearance and Pop out behavior remain pending confirmation.
+
+Theme palette reads are asynchronous and serial-fenced so a slower earlier read cannot overwrite a newer theme; unavailable palettes keep the native fallback. Hyprland presentation errors are returned from the worker and displayed in the app header rather than discarded. This source-level error display does not replace live compositor acceptance.

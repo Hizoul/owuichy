@@ -31,6 +31,8 @@ pub enum StorageError {
         conversation_id: ConversationId,
         message_id: MessageId,
     },
+    #[error("conversation {0} not found")]
+    ConversationNotFound(ConversationId),
     #[error("a Synced conversation must select an Open WebUI instance")]
     SyncedPolicyRequiresInstance,
     #[error("only Synced conversations can be added to the synchronization queue")]
@@ -841,15 +843,62 @@ impl SqliteRepository {
         content_blocks: Vec<ContentBlock>,
         updated_at_ms: i64,
     ) -> Result<(), StorageError> {
+        self.update_message_content_internal(
+            conversation_id,
+            message_id,
+            content_blocks,
+            None,
+            updated_at_ms,
+        )
+    }
+
+    pub fn update_message_content_with_timestamp(
+        &mut self,
+        conversation_id: ConversationId,
+        message_id: MessageId,
+        content_blocks: Vec<ContentBlock>,
+        message_timestamp_ms: i64,
+        updated_at_ms: i64,
+    ) -> Result<(), StorageError> {
+        self.update_message_content_internal(
+            conversation_id,
+            message_id,
+            content_blocks,
+            Some(message_timestamp_ms),
+            updated_at_ms,
+        )
+    }
+
+    fn update_message_content_internal(
+        &mut self,
+        conversation_id: ConversationId,
+        message_id: MessageId,
+        content_blocks: Vec<ContentBlock>,
+        message_timestamp_ms: Option<i64>,
+        updated_at_ms: i64,
+    ) -> Result<(), StorageError> {
         let transaction = self.connection.transaction()?;
         let content_blocks_json = serde_json::to_string(&content_blocks)?;
         let conversation_id_text = conversation_id.to_string();
         let message_id_text = message_id.to_string();
-        let updated = transaction.execute(
-            "UPDATE messages SET content_blocks_json = ?1
-             WHERE conversation_id = ?2 AND message_id = ?3",
-            params![content_blocks_json, conversation_id_text, message_id_text],
-        )?;
+        let updated = if let Some(message_timestamp_ms) = message_timestamp_ms {
+            transaction.execute(
+                "UPDATE messages SET content_blocks_json = ?1, timestamp_ms = ?2
+                 WHERE conversation_id = ?3 AND message_id = ?4",
+                params![
+                    content_blocks_json,
+                    message_timestamp_ms,
+                    conversation_id_text,
+                    message_id_text
+                ],
+            )?
+        } else {
+            transaction.execute(
+                "UPDATE messages SET content_blocks_json = ?1
+                 WHERE conversation_id = ?2 AND message_id = ?3",
+                params![content_blocks_json, conversation_id_text, message_id_text],
+            )?
+        };
         if updated == 0 {
             return Err(StorageError::MessageNotFound {
                 conversation_id,

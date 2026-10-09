@@ -7,6 +7,13 @@ FocusScope {
     property var messageLines: []
     property var messageRoles: []
     property string streamingText: ""
+    property string conversationId: ""
+    property bool followingTail: true
+    property bool adjustingTail: false
+    property bool resettingConversation: false
+    property bool tailFollowPending: false
+    property real observedContentHeight: 0
+    readonly property int tailFollowThreshold: 36
     property color foreground: "white"
     property color surface: "#20242b"
     property color surfaceAlt: "#292e37"
@@ -27,6 +34,37 @@ FocusScope {
     signal regenerateRequested(int messageIndex)
     signal branchRequested(int direction, int messageIndex)
 
+    Component.onCompleted: observedContentHeight = messageList.contentHeight
+
+    function followTailIfNeeded() {
+        if (!followingTail || messageList.count === 0)
+            return
+        adjustingTail = true
+        messageList.positionViewAtEnd()
+        Qt.callLater(function() { root.adjustingTail = false })
+    }
+
+    function scheduleTailFollow() {
+        if (!followingTail || tailFollowPending)
+            return
+        tailFollowPending = true
+        Qt.callLater(function() {
+            root.tailFollowPending = false
+            root.followTailIfNeeded()
+        })
+    }
+
+    onConversationIdChanged: {
+        resettingConversation = true
+        followingTail = true
+        Qt.callLater(function() {
+            root.followTailIfNeeded()
+            Qt.callLater(function() { root.resettingConversation = false })
+        })
+    }
+    onMessageLinesChanged: scheduleTailFollow()
+    onStreamingTextChanged: scheduleTailFollow()
+
     ListView {
         id: messageList
         anchors.fill: parent
@@ -39,6 +77,18 @@ FocusScope {
         keyNavigationEnabled: false
         Accessible.role: Accessible.List
         Accessible.name: qsTr("Conversation transcript")
+        onCountChanged: root.scheduleTailFollow()
+        onContentHeightChanged: {
+            root.observedContentHeight = contentHeight
+            root.scheduleTailFollow()
+        }
+        onContentYChanged: {
+            if (root.adjustingTail || root.resettingConversation
+                    || Math.abs(contentHeight - root.observedContentHeight) > 0.5)
+                return
+            const tail = originY + contentHeight - height
+            root.followingTail = tail - contentY <= root.tailFollowThreshold
+        }
 
         Keys.onPressed: function(event) {
             const keyName = event.key === Qt.Key_Up ? "Up"

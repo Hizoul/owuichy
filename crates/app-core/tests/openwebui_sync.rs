@@ -7,7 +7,7 @@ use omarchy_owui_secret_storage::{CredentialId, KeyringSecretStore, SecretValue}
 use omarchy_owui_storage::{SqliteRepository, SyncQueueState};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -538,6 +538,77 @@ fn start_existing_update_server() -> (String, JoinHandle<Vec<String>>) {
         requests
     });
     (format!("http://{address}"), worker)
+}
+
+fn start_one_shot_import_server() -> (String, SocketAddr, JoinHandle<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let worker = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let request = read_request(&mut stream);
+        let body = r#"{"id":"remote-chat-existing","chat":{"title":"Existing","history":{"currentId":"remote-message-1","messages":{"remote-message-1":{"id":"remote-message-1","parentId":null,"childrenIds":[],"role":"user","content":"Keep this","timestamp":1700000000}}}}}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(), body
+        );
+        stream.write_all(response.as_bytes()).unwrap();
+        request
+    });
+    (format!("http://{address}"), address, worker)
+}
+
+fn start_reconnected_update_server(address: SocketAddr) -> JoinHandle<Vec<String>> {
+    let listener = TcpListener::bind(address).unwrap();
+    thread::spawn(move || {
+        let base = json!({
+            "id": "remote-chat-existing",
+            "chat": {
+                "title": "Existing",
+                "history": {
+                    "currentId": "remote-message-1",
+                    "messages": {
+                        "remote-message-1": {
+                            "id": "remote-message-1",
+                            "parentId": null,
+                            "childrenIds": [],
+                            "role": "user",
+                            "content": "Keep this",
+                            "timestamp": 1700000000
+                        }
+                    }
+                }
+            }
+        });
+        let mut requests = Vec::new();
+        let mut updated_chat = Value::Null;
+        for index in 0..3 {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let request = read_request(&mut stream);
+            if index == 1 {
+                let payload: Value =
+                    serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+                updated_chat = payload["chat"].clone();
+            }
+            let response_body = match index {
+                0 => base.to_string(),
+                1 => String::new(),
+                _ => json!({"id":"remote-chat-existing","chat":updated_chat}).to_string(),
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                response_body.len(), response_body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            requests.push(request);
+        }
+        requests
+    })
 }
 
 fn read_request(stream: &mut TcpStream) -> String {
@@ -1762,6 +1833,63 @@ async fn remote_append_edit_rename_and_branch_since_common_base_creates_conflict
         .iter()
         .all(|message| message.remote_mappings.is_empty()));
     assert_eq!(recovered_local.messages.len(), 2);
+}
+
+#[tokio::test]
+#[ignore = "requires an unlocked session Secret Service"]
+async fn mapped_sync_retries_after_outage_and_resumes_when_remote_returns() {
+    let (base_url, address, import_server) = start_one_shot_import_server();
+    let (mut app, _database_cleanup, _credential_cleanup, instance_id) =
+        app_with_instance(&base_url);
+    let imported = app
+        .import_openwebui_chat(instance_id, "remote-chat-existing")
+        .await
+        .unwrap();
+    let import_request = import_server.join().unwrap();
+    assert!(import_request.starts_with("GET /api/v1/chats/remote-chat-existing "));
+
+    app.rename_conversation(imported.id, "Updated after reconnect")
+        .unwrap();
+    let retried = app
+        .process_next_openwebui_sync(instance_id, 30_000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retried.state, SyncQueueState::Pending);
+    assert_eq!(retried.attempt_count, 1);
+    assert_eq!(
+        retried.last_error.as_deref(),
+        Some("Open WebUI connection unavailable")
+    );
+
+    let resume_server = start_reconnected_update_server(address);
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let retry_delay_ms = retried.next_attempt_at_ms.saturating_sub(now_ms).max(0) as u64;
+    thread::sleep(Duration::from_millis(retry_delay_ms + 20));
+
+    let completed = app
+        .process_next_openwebui_sync(instance_id, 30_000)
+        .await
+        .unwrap()
+        .unwrap();
+    let requests = resume_server.join().unwrap();
+    assert_eq!(completed.id, retried.id);
+    assert_eq!(completed.state, SyncQueueState::Completed);
+    assert_eq!(completed.attempt_count, 2);
+    assert_eq!(requests.len(), 3);
+    assert!(requests[0].starts_with("GET /api/v1/chats/remote-chat-existing "));
+    assert!(requests[1].starts_with("POST /api/v1/chats/remote-chat-existing "));
+    assert!(requests[2].starts_with("GET /api/v1/chats/remote-chat-existing "));
+    let payload: Value =
+        serde_json::from_str(requests[1].split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(payload["chat"]["title"], "Updated after reconnect");
+    assert_eq!(
+        app.load_conversation(imported.id).unwrap().unwrap().title,
+        "Updated after reconnect"
+    );
 }
 
 #[tokio::test]

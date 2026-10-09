@@ -205,6 +205,7 @@ pub mod qobject {
         #[qobject]
         #[qml_element]
         #[qproperty(QString, status)]
+        #[qproperty(QString, presentation_error)]
         #[qproperty(bool, presentation_visible)]
         #[qproperty(i32, presentation_serial)]
         #[qproperty(QString, presentation_mode)]
@@ -213,6 +214,7 @@ pub mod qobject {
         #[qproperty(bool, bar_click_restores_floating)]
         #[qproperty(bool, omarchy_integration_enabled)]
         #[qproperty(bool, omarchy_theme_available)]
+        #[qproperty(i32, theme_reload_serial)]
         #[qproperty(QString, theme_background)]
         #[qproperty(QString, theme_foreground)]
         #[qproperty(QString, theme_accent)]
@@ -452,6 +454,7 @@ pub mod qobject {
 
 pub struct AppBackendRust {
     status: QString,
+    presentation_error: QString,
     presentation_visible: bool,
     presentation_serial: i32,
     presentation_mode: QString,
@@ -460,6 +463,7 @@ pub struct AppBackendRust {
     bar_click_restores_floating: bool,
     omarchy_integration_enabled: bool,
     omarchy_theme_available: bool,
+    theme_reload_serial: i32,
     theme_background: QString,
     theme_foreground: QString,
     theme_accent: QString,
@@ -516,6 +520,7 @@ impl Default for AppBackendRust {
         let plugin_activation = is_bar_activation(bar_start.as_deref());
         Self {
             status: QString::from("Loading local history…"),
+            presentation_error: QString::default(),
             presentation_visible: !plugin_activation,
             presentation_serial: 0,
             presentation_mode: QString::from(if plugin_activation {
@@ -528,6 +533,7 @@ impl Default for AppBackendRust {
             bar_click_restores_floating: false,
             omarchy_integration_enabled: omarchy_integration_enabled(plugin_activation),
             omarchy_theme_available: false,
+            theme_reload_serial: 0,
             theme_background: QString::from("#17191f"),
             theme_foreground: QString::from("#f1f3f6"),
             theme_accent: QString::from("#8ab4ff"),
@@ -646,27 +652,50 @@ impl qobject::AppBackend {
         let floating = self.presentation_mode().to_string() == "anchored";
         let anchor = floating.then(|| (*self.anchor_x(), *self.anchor_y()));
         let process_id = std::process::id();
+        let qt_thread = self.qt_thread();
         thread::spawn(move || {
-            let _ = crate::window_presentation::apply_hyprland_mode(process_id, floating, anchor);
+            let result =
+                crate::window_presentation::apply_hyprland_mode(process_id, floating, anchor);
+            let _ = qt_thread.queue(move |mut backend| {
+                backend.as_mut().set_presentation_error(QString::from(
+                    result
+                        .err()
+                        .map(|error| format!("Presentation error: {error}"))
+                        .unwrap_or_default()
+                        .as_str(),
+                ));
+            });
         });
     }
 
     pub fn reload_omarchy_theme(mut self: Pin<&mut Self>) {
-        let palette = omarchy_theme_path()
-            .and_then(|path| fs::read_to_string(path).ok())
-            .and_then(|contents| parse_omarchy_palette(&contents));
-        if let Some([background, foreground, accent, muted, urgent]) = palette {
-            self.as_mut()
-                .set_theme_background(QString::from(background));
-            self.as_mut()
-                .set_theme_foreground(QString::from(foreground));
-            self.as_mut().set_theme_accent(QString::from(accent));
-            self.as_mut().set_theme_muted(QString::from(muted));
-            self.as_mut().set_theme_urgent(QString::from(urgent));
-            self.as_mut().set_omarchy_theme_available(true);
-        } else {
-            self.as_mut().set_omarchy_theme_available(false);
-        }
+        let serial = self.theme_reload_serial().wrapping_add(1);
+        self.as_mut().set_theme_reload_serial(serial);
+        let qt_thread = self.qt_thread();
+        thread::spawn(move || {
+            let palette = omarchy_theme_path()
+                .and_then(|path| fs::read_to_string(path).ok())
+                .and_then(|contents| parse_omarchy_palette(&contents));
+            let _ = qt_thread.queue(move |mut backend| {
+                if *backend.theme_reload_serial() != serial {
+                    return;
+                }
+                if let Some([background, foreground, accent, muted, urgent]) = palette {
+                    backend
+                        .as_mut()
+                        .set_theme_background(QString::from(background));
+                    backend
+                        .as_mut()
+                        .set_theme_foreground(QString::from(foreground));
+                    backend.as_mut().set_theme_accent(QString::from(accent));
+                    backend.as_mut().set_theme_muted(QString::from(muted));
+                    backend.as_mut().set_theme_urgent(QString::from(urgent));
+                    backend.as_mut().set_omarchy_theme_available(true);
+                } else {
+                    backend.as_mut().set_omarchy_theme_available(false);
+                }
+            });
+        });
     }
 
     pub fn toggle_window_presentation(mut self: Pin<&mut Self>) {
@@ -2545,38 +2574,106 @@ impl qobject::AppBackend {
                         .ok_or_else(|| "Open WebUI chat mapping is missing".to_owned())?;
                     let mut content = String::new();
                     let mut cancelled = false;
+                    let mut cadence = StreamUpdateCadence::new(Instant::now());
+                    let mut stream_error = None;
                     runtime.block_on(async {
                         loop {
-                            let Some(next) =
-                                next_or_cancel(&mut stream, &mut cancel_receiver).await
-                            else {
+                            let next = match next_or_cancel_or_deadline(
+                                &mut stream,
+                                &mut cancel_receiver,
+                                cadence.next_deadline(),
+                            )
+                            .await
+                            {
+                                StreamWait::Deadline => {
+                                    let now = Instant::now();
+                                    if cadence.should_persist(now) {
+                                        app.update_openwebui_assistant_content(
+                                            &mut conversation,
+                                            assistant_message_id,
+                                            instance_uuid,
+                                            content.clone(),
+                                        )
+                                        .map_err(|error| error.to_string())?;
+                                        cadence.mark_persisted(now);
+                                    }
+                                    if cadence.should_publish_ui(now) {
+                                        let partial = content.clone();
+                                        let _ = qt_thread.queue(move |mut backend| {
+                                            backend.as_mut().set_streaming_text(QString::from(
+                                                partial.as_str(),
+                                            ));
+                                        });
+                                        cadence.mark_ui_published(now);
+                                    }
+                                    continue;
+                                }
+                                StreamWait::Item(next) => next,
+                            };
+                            let Some(next) = next else {
                                 cancelled = *cancel_receiver.borrow();
                                 break;
                             };
-                            let delta = next.map_err(|error| error.to_string())?;
+                            let delta = match next {
+                                Ok(delta) => delta,
+                                Err(error) => {
+                                    stream_error = Some(error.to_string());
+                                    break;
+                                }
+                            };
                             if let Some(text) = delta.content {
                                 if delta.replace {
                                     content = text;
                                 } else {
                                     content.push_str(&text);
                                 }
-                                app.update_openwebui_assistant_content(
-                                    &mut conversation,
-                                    assistant_message_id,
-                                    instance_uuid,
-                                    content.clone(),
-                                )
-                                .map_err(|error| error.to_string())?;
-                                let partial = content.clone();
-                                let _ = qt_thread.queue(move |mut backend| {
-                                    backend
-                                        .as_mut()
-                                        .set_streaming_text(QString::from(partial.as_str()));
-                                });
+                                cadence.record_update();
+                                let now = Instant::now();
+                                if cadence.should_persist(now) {
+                                    app.update_openwebui_assistant_content(
+                                        &mut conversation,
+                                        assistant_message_id,
+                                        instance_uuid,
+                                        content.clone(),
+                                    )
+                                    .map_err(|error| error.to_string())?;
+                                    cadence.mark_persisted(now);
+                                }
+                                if cadence.should_publish_ui(now) {
+                                    let partial = content.clone();
+                                    let _ = qt_thread.queue(move |mut backend| {
+                                        backend
+                                            .as_mut()
+                                            .set_streaming_text(QString::from(partial.as_str()));
+                                    });
+                                    cadence.mark_ui_published(now);
+                                }
                             }
                         }
                         Ok::<(), String>(())
                     })?;
+                    if cadence.has_pending_flush() {
+                        app.update_openwebui_assistant_content(
+                            &mut conversation,
+                            assistant_message_id,
+                            instance_uuid,
+                            content.clone(),
+                        )
+                        .map_err(|error| error.to_string())?;
+                        cadence.mark_persisted(Instant::now());
+                    }
+                    if cadence.has_pending_ui() {
+                        let partial = content.clone();
+                        let _ = qt_thread.queue(move |mut backend| {
+                            backend
+                                .as_mut()
+                                .set_streaming_text(QString::from(partial.as_str()));
+                        });
+                        cadence.mark_ui_published(Instant::now());
+                    }
+                    if let Some(error) = stream_error {
+                        return Err(error);
+                    }
                     if cancelled {
                         cancelled = runtime
                             .block_on(app.stop_openwebui_chat_task(
@@ -2667,14 +2764,56 @@ impl qobject::AppBackend {
                 let mut content = String::new();
                 let mut reasoning = String::new();
                 let mut cancelled = false;
+                let mut cadence = StreamUpdateCadence::new(Instant::now());
+                let mut pending_blocks: Option<Vec<ContentBlock>> = None;
+                let mut stream_error = None;
                 runtime.block_on(async {
                     loop {
-                        let Some(next) = next_or_cancel(&mut stream, &mut cancel_receiver).await
-                        else {
+                        let next = match next_or_cancel_or_deadline(
+                            &mut stream,
+                            &mut cancel_receiver,
+                            cadence.next_deadline(),
+                        )
+                        .await
+                        {
+                            StreamWait::Deadline => {
+                                let now = Instant::now();
+                                if cadence.should_persist(now) {
+                                    if let Some(blocks) = pending_blocks.as_ref() {
+                                        app.update_message_content(
+                                            &mut conversation,
+                                            assistant_message_id,
+                                            blocks.clone(),
+                                            now_ms(),
+                                        )
+                                        .map_err(|error| error.to_string())?;
+                                        cadence.mark_persisted(now);
+                                    }
+                                }
+                                if cadence.should_publish_ui(now) {
+                                    let partial = content.clone();
+                                    let _ = qt_thread.queue(move |mut backend| {
+                                        backend
+                                            .as_mut()
+                                            .set_streaming_text(QString::from(partial.as_str()));
+                                    });
+                                    cadence.mark_ui_published(now);
+                                }
+                                continue;
+                            }
+                            StreamWait::Item(next) => next,
+                        };
+                        let Some(next) = next else {
                             cancelled = *cancel_receiver.borrow();
                             break;
                         };
-                        let delta = next.map_err(|error| error.to_string())?;
+                        let delta = match next {
+                            Ok(delta) => delta,
+                            Err(error) => {
+                                stream_error = Some(error.to_string());
+                                break;
+                            }
+                        };
                         let mut changed = false;
                         if let Some(text) = delta.content {
                             content.push_str(&text);
@@ -2690,23 +2829,57 @@ impl qobject::AppBackend {
                                 blocks.push(ContentBlock::Reasoning(reasoning.clone()));
                             }
                             blocks.push(ContentBlock::Text(content.clone()));
-                            app.update_message_content(
-                                &mut conversation,
-                                assistant_message_id,
-                                blocks,
-                                now_ms(),
-                            )
-                            .map_err(|error| error.to_string())?;
-                            let partial = content.clone();
-                            let _ = qt_thread.queue(move |mut backend| {
-                                backend
-                                    .as_mut()
-                                    .set_streaming_text(QString::from(partial.as_str()));
-                            });
+                            pending_blocks = Some(blocks.clone());
+                            cadence.record_update();
+                            let now = Instant::now();
+                            if cadence.should_persist(now) {
+                                app.update_message_content(
+                                    &mut conversation,
+                                    assistant_message_id,
+                                    blocks,
+                                    now_ms(),
+                                )
+                                .map_err(|error| error.to_string())?;
+                                cadence.mark_persisted(now);
+                            }
+                            if cadence.should_publish_ui(now) {
+                                let partial = content.clone();
+                                let _ = qt_thread.queue(move |mut backend| {
+                                    backend
+                                        .as_mut()
+                                        .set_streaming_text(QString::from(partial.as_str()));
+                                });
+                                cadence.mark_ui_published(now);
+                            }
                         }
                     }
                     Ok::<(), String>(())
                 })?;
+
+                if cadence.has_pending_flush() {
+                    if let Some(blocks) = pending_blocks.take() {
+                        app.update_message_content(
+                            &mut conversation,
+                            assistant_message_id,
+                            blocks,
+                            now_ms(),
+                        )
+                        .map_err(|error| error.to_string())?;
+                        cadence.mark_persisted(Instant::now());
+                    }
+                }
+                if cadence.has_pending_ui() {
+                    let partial = content.clone();
+                    let _ = qt_thread.queue(move |mut backend| {
+                        backend
+                            .as_mut()
+                            .set_streaming_text(QString::from(partial.as_str()));
+                    });
+                    cadence.mark_ui_published(Instant::now());
+                }
+                if let Some(error) = stream_error {
+                    return Err(error);
+                }
 
                 app.finish_generation(
                     &mut conversation,
@@ -3173,6 +3346,73 @@ fn apply_conversation_sync_state(
     }
 }
 
+const STREAM_PERSIST_INTERVAL: Duration = Duration::from_millis(50);
+const STREAM_UI_INTERVAL: Duration = Duration::from_millis(33);
+
+struct StreamUpdateCadence {
+    last_persisted_at: Instant,
+    last_ui_update_at: Instant,
+    has_pending_flush: bool,
+    has_pending_ui: bool,
+}
+
+impl StreamUpdateCadence {
+    fn new(now: Instant) -> Self {
+        Self {
+            last_persisted_at: now,
+            last_ui_update_at: now,
+            has_pending_flush: false,
+            has_pending_ui: false,
+        }
+    }
+
+    fn record_update(&mut self) {
+        self.has_pending_flush = true;
+        self.has_pending_ui = true;
+    }
+
+    fn has_pending_flush(&self) -> bool {
+        self.has_pending_flush
+    }
+
+    fn should_persist(&self, now: Instant) -> bool {
+        self.has_pending_flush
+            && now.saturating_duration_since(self.last_persisted_at) >= STREAM_PERSIST_INTERVAL
+    }
+
+    fn mark_persisted(&mut self, now: Instant) {
+        self.last_persisted_at = now;
+        self.has_pending_flush = false;
+    }
+
+    fn should_publish_ui(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.last_ui_update_at) >= STREAM_UI_INTERVAL
+    }
+
+    fn mark_ui_published(&mut self, now: Instant) {
+        self.last_ui_update_at = now;
+        self.has_pending_ui = false;
+    }
+
+    fn has_pending_ui(&self) -> bool {
+        self.has_pending_ui
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        let persist_deadline = self
+            .has_pending_flush
+            .then_some(self.last_persisted_at + STREAM_PERSIST_INTERVAL);
+        let ui_deadline = self
+            .has_pending_ui
+            .then_some(self.last_ui_update_at + STREAM_UI_INTERVAL);
+        match (persist_deadline, ui_deadline) {
+            (Some(persist), Some(ui)) => Some(persist.min(ui)),
+            (Some(deadline), None) | (None, Some(deadline)) => Some(deadline),
+            (None, None) => None,
+        }
+    }
+}
+
 fn start_sync_worker<F>(instance_id: Uuid, mut notify: F)
 where
     F: FnMut(String, String, Option<ConversationListSnapshot>) + Send + 'static,
@@ -3376,6 +3616,28 @@ where
                 }
             }
         }
+    }
+}
+
+enum StreamWait<T> {
+    Item(Option<T>),
+    Deadline,
+}
+
+async fn next_or_cancel_or_deadline<S>(
+    stream: &mut S,
+    cancel: &mut tokio::sync::watch::Receiver<bool>,
+    deadline: Option<Instant>,
+) -> StreamWait<S::Item>
+where
+    S: futures_util::Stream + Unpin,
+{
+    let Some(deadline) = deadline else {
+        return StreamWait::Item(next_or_cancel(stream, cancel).await);
+    };
+    tokio::select! {
+        item = next_or_cancel(stream, cancel) => StreamWait::Item(item),
+        _ = tokio::time::sleep_until(deadline.into()) => StreamWait::Deadline,
     }
 }
 
@@ -3805,9 +4067,10 @@ mod tests {
     use super::{
         clear_pending_text_attachments, current_generation_owner, generation_owner_is_alive,
         integration_enabled, is_bar_activation, merge_conversation_rows, new_conversation_defaults,
-        parse_omarchy_palette, pending_text_attachments, read_text_attachment, render_message,
-        retry_sync_worker_startup, should_discover_remote_chats, stage_text_attachment, AppCore,
-        MAX_PENDING_TEXT_ATTACHMENTS, MAX_TEXT_ATTACHMENT_BYTES,
+        next_or_cancel_or_deadline, parse_omarchy_palette, pending_text_attachments,
+        read_text_attachment, render_message, retry_sync_worker_startup,
+        should_discover_remote_chats, stage_text_attachment, AppCore, StreamUpdateCadence,
+        StreamWait, MAX_PENDING_TEXT_ATTACHMENTS, MAX_TEXT_ATTACHMENT_BYTES,
     };
     use conversation_model::{
         ContentBlock, ConversationId, GenerationRoute, GenerationState, Message, MessageId,
@@ -3818,6 +4081,51 @@ mod tests {
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
     use uuid::Uuid;
+
+    #[test]
+    fn streaming_persistence_is_bounded_and_keeps_a_final_flush_pending() {
+        let started = Instant::now();
+        let mut cadence = StreamUpdateCadence::new(started);
+        cadence.record_update();
+        assert!(cadence.has_pending_flush());
+        assert_eq!(
+            cadence.next_deadline(),
+            Some(started + Duration::from_millis(33))
+        );
+        cadence.mark_ui_published(started + Duration::from_millis(33));
+        assert_eq!(
+            cadence.next_deadline(),
+            Some(started + Duration::from_millis(50))
+        );
+        assert!(!cadence.should_persist(started + Duration::from_millis(49)));
+        assert!(cadence.should_persist(started + Duration::from_millis(50)));
+
+        let persisted_at = started + Duration::from_millis(50);
+        cadence.mark_persisted(persisted_at);
+        assert!(!cadence.has_pending_flush());
+        assert_eq!(cadence.next_deadline(), None);
+        cadence.record_update();
+        assert!(cadence.has_pending_flush());
+        assert!(!cadence.should_persist(persisted_at + Duration::from_millis(49)));
+        assert!(cadence.should_publish_ui(persisted_at + Duration::from_millis(33)));
+    }
+
+    #[test]
+    fn streaming_wait_wakes_for_persistence_deadline_when_provider_is_idle() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let (_cancel, mut receiver) = tokio::sync::watch::channel(false);
+        let mut stream = futures_util::stream::pending::<()>();
+        let deadline = Instant::now() + Duration::from_millis(1);
+        let event = runtime.block_on(next_or_cancel_or_deadline(
+            &mut stream,
+            &mut receiver,
+            Some(deadline),
+        ));
+        assert!(matches!(event, StreamWait::Deadline));
+    }
 
     #[test]
     fn refreshed_history_rows_update_values_and_precede_preserved_older_rows() {
@@ -4310,8 +4618,8 @@ red = "#ff4455"
             content_blocks: vec![
                 ContentBlock::Text("Please summarize".into()),
                 ContentBlock::Attachment(TextAttachment {
-                    name: "notes.md".into(),
-                    media_type: "text/markdown".into(),
+                    name: "<img src=x onerror=alert(1)>.md".into(),
+                    media_type: "text/markdown\"><script>".into(),
                     contents: "# private details".into(),
                 }),
             ],
@@ -4321,8 +4629,10 @@ red = "#ff4455"
 
         let rendered = render_message(&message);
 
-        assert!(rendered.contains("notes.md"));
-        assert!(rendered.contains("text/markdown"));
+        assert!(rendered.contains("&lt;img src=x onerror=alert(1)&gt;.md"));
+        assert!(rendered.contains("text/markdown&quot;&gt;&lt;script&gt;"));
+        assert!(!rendered.contains("<img"));
+        assert!(!rendered.contains("<script>"));
         assert!(!rendered.contains("private details"));
     }
 

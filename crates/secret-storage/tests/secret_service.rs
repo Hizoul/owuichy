@@ -1,4 +1,5 @@
 use omarchy_owui_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
+use std::process::Command;
 
 struct Cleanup<'a> {
     store: &'a KeyringSecretStore,
@@ -37,4 +38,38 @@ fn secret_service_round_trip_and_delete() {
 
     assert!(matches);
     assert!(removed);
+}
+
+#[test]
+fn unavailable_secret_service_fails_closed_without_a_plaintext_fallback() {
+    const PROBE: &str = "OMARCHY_SECRET_SERVICE_UNAVAILABLE_PROBE";
+    if std::env::var_os(PROBE).is_some() {
+        let store = KeyringSecretStore;
+        let id = CredentialId::new();
+        let secret = SecretValue::new("synthetic-unavailable-service-probe");
+        let result = store.store(id, &secret);
+        if result.is_ok() {
+            let _ = store.delete(id);
+        }
+        assert!(
+            result.is_err(),
+            "credential storage must fail when D-Bus is unavailable"
+        );
+        return;
+    }
+
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "unavailable_secret_service_fails_closed_without_a_plaintext_fallback",
+            "--nocapture",
+        ])
+        .env(PROBE, "1")
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            "unix:path=/nonexistent/hermes-test-bus",
+        )
+        .status()
+        .unwrap();
+    assert!(status.success(), "unavailable-service probe failed");
 }

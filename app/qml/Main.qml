@@ -20,6 +20,7 @@ ApplicationWindow {
     property string pendingRenameConversationId: ""
     property string recordingShortcutActionId: ""
     property bool shortcutSettingsLoaded: false
+
     readonly property color themeBackground: root.backend.omarchy_theme_available
         ? root.backend.theme_background : "#17191f"
     readonly property color themeSurface: Qt.darker(themeBackground, 1.18)
@@ -546,8 +547,10 @@ ApplicationWindow {
                 root.toggleSettingsView()
                 root.setBarClickRestoresFloating(true)
                 root.backend.reportSettingsSmoke(settingsPanel.visible && !chatPanel.visible)
+                Qt.quit()
             } else if (Qt.application.arguments.includes("--smoke-settings-read")) {
                 root.backend.reportSettingsSmoke(false)
+                Qt.quit()
             } else {
                 const initialSerial = root.backend.presentation_serial
                 const initialActivations = root.presentationActivationCount
@@ -556,8 +559,8 @@ ApplicationWindow {
                 if (root.visible && root.backend.presentation_serial === initialSerial + 2
                         && root.presentationActivationCount === initialActivations + 2)
                     root.backend.reportPresentationSmoke()
+                Qt.quit()
             }
-            Qt.quit()
         }
     }
 
@@ -736,8 +739,10 @@ ApplicationWindow {
                 Item { Layout.fillWidth: true }
                 Label {
                     Layout.maximumWidth: 460
-                    text: root.backend.status
-                    color: root.backend.status.startsWith("Error:")
+                    text: root.backend.presentation_error.length > 0
+                        ? root.backend.presentation_error : root.backend.status
+                    color: root.backend.presentation_error.length > 0
+                        || root.backend.status.startsWith("Error:")
                         ? root.themeUrgent : root.themeMuted
                     elide: Text.ElideRight
                 }
@@ -924,6 +929,7 @@ ApplicationWindow {
                         messageLines: root.backend.message_lines
                         messageRoles: root.backend.message_roles
                         streamingText: root.backend.streaming_text
+                        conversationId: root.backend.active_conversation_id
                         foreground: root.themeForeground
                         surface: root.themeSurface
                         surfaceAlt: root.themeSurfaceAlt

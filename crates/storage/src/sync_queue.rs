@@ -2,7 +2,7 @@ use super::{
     save_conversation_in_transaction, SqliteRepository, StorageError,
     INCOMING_REMOTE_DELETION_CONFLICT,
 };
-use conversation_model::{Conversation, ConversationId};
+use conversation_model::{ContentBlock, Conversation, ConversationId, MessageId, SyncPolicy};
 use rusqlite::{params, OptionalExtension, Transaction};
 use uuid::Uuid;
 
@@ -295,6 +295,62 @@ impl SqliteRepository {
             &conversation_id,
             SyncOperation::Upsert,
             now_ms,
+            true,
+        )?;
+        transaction.commit()?;
+        Ok(item)
+    }
+
+    pub fn update_message_content_and_enqueue_sync(
+        &mut self,
+        conversation_id: ConversationId,
+        message_id: MessageId,
+        content_blocks: Vec<ContentBlock>,
+        backend: &str,
+        updated_at_ms: i64,
+    ) -> Result<SyncQueueItem, StorageError> {
+        let transaction = self.connection.transaction()?;
+        let conversation_id_text = conversation_id.to_string();
+        let (policy, instance_id) = transaction
+            .query_row(
+                "SELECT sync_policy, sync_instance_id FROM conversations WHERE id = ?1",
+                [&conversation_id_text],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+            )
+            .optional()?
+            .ok_or(StorageError::ConversationNotFound(conversation_id))?;
+        if super::parse_sync_policy(&policy)? != SyncPolicy::Synced {
+            return Err(StorageError::SyncPolicyDoesNotAllowUpload);
+        }
+        if instance_id.as_deref() != Some(backend) {
+            return Err(StorageError::SyncInstanceMismatch);
+        }
+
+        let content_blocks_json = serde_json::to_string(&content_blocks)?;
+        let message_id_text = message_id.to_string();
+        let updated = transaction.execute(
+            "UPDATE messages SET content_blocks_json = ?1
+             WHERE conversation_id = ?2 AND message_id = ?3",
+            params![content_blocks_json, conversation_id_text, message_id_text],
+        )?;
+        if updated == 0 {
+            return Err(StorageError::MessageNotFound {
+                conversation_id,
+                message_id,
+            });
+        }
+        transaction.execute(
+            "UPDATE conversations SET updated_at_ms = MAX(updated_at_ms, ?1)
+             WHERE id = ?2",
+            params![updated_at_ms, conversation_id_text],
+        )?;
+        let item = enqueue_sync_in_transaction(
+            &transaction,
+            backend,
+            SyncObjectType::Conversation,
+            &conversation_id_text,
+            SyncOperation::Upsert,
+            updated_at_ms,
             true,
         )?;
         transaction.commit()?;

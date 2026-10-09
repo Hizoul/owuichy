@@ -1,5 +1,9 @@
-use conversation_model::{ContentBlock, ConversationId, MessageRole, TextAttachment};
+use conversation_model::{ContentBlock, ConversationId, MessageRole, SyncPolicy, TextAttachment};
 use omarchy_owui_app_core::AppCore;
+use omarchy_owui_storage::{
+    OpenWebUiAuthMode, OpenWebUiInstance, SqliteRepository, StorageError, SyncQueueState,
+};
+use rusqlite::Connection;
 use std::path::PathBuf;
 use uuid::Uuid;
 
@@ -434,4 +438,310 @@ fn app_core_updates_streaming_content_in_place() {
         vec![ContentBlock::Text("partial response".into())]
     );
     assert_eq!(loaded.updated_at_ms, updated_at);
+}
+
+#[test]
+fn local_streaming_content_update_does_not_rewrite_conversation_metadata() {
+    let path = std::env::temp_dir().join(format!(
+        "omarchy-targeted-stream-{}.sqlite3",
+        Uuid::new_v4()
+    ));
+    let _cleanup = TemporaryDatabase(path.clone());
+    let (conversation_id, assistant_id) = {
+        let mut app = AppCore::open(&path).unwrap();
+        let mut conversation = app.create_conversation("Targeted stream update").unwrap();
+        let assistant = app
+            .append_message(
+                &mut conversation,
+                None,
+                MessageRole::Assistant,
+                vec![ContentBlock::Text("partial".into())],
+                Some("benchmark".into()),
+                Some("synthetic".into()),
+            )
+            .unwrap();
+        (conversation.id, assistant)
+    };
+
+    let connection = Connection::open(&path).unwrap();
+    let latest_activity = i64::MAX - 2;
+    connection
+        .execute(
+            "UPDATE conversations SET updated_at_ms = ?1 WHERE id = ?2",
+            (latest_activity, conversation_id.to_string()),
+        )
+        .unwrap();
+    connection
+        .execute_batch(
+            "CREATE TRIGGER reject_full_conversation_save
+             BEFORE UPDATE OF title ON conversations
+             BEGIN SELECT RAISE(ABORT, 'full conversation rewrite'); END;",
+        )
+        .unwrap();
+    drop(connection);
+
+    let mut app = AppCore::open(&path).unwrap();
+    let mut conversation = app.load_conversation(conversation_id).unwrap().unwrap();
+    app.update_message_content(
+        &mut conversation,
+        assistant_id,
+        vec![ContentBlock::Text("latest partial".into())],
+        1,
+    )
+    .unwrap();
+    drop(app);
+
+    let app = AppCore::open(&path).unwrap();
+    let persisted = app.load_conversation(conversation_id).unwrap().unwrap();
+    assert_eq!(persisted.title, "Targeted stream update");
+    assert_eq!(
+        persisted.messages[0].content_blocks,
+        vec![ContentBlock::Text("latest partial".into())]
+    );
+    assert_eq!(persisted.updated_at_ms, latest_activity);
+}
+
+#[test]
+fn openwebui_streaming_content_update_does_not_rewrite_conversation_metadata() {
+    let path = std::env::temp_dir().join(format!(
+        "omarchy-targeted-openwebui-stream-{}.sqlite3",
+        Uuid::new_v4()
+    ));
+    let _cleanup = TemporaryDatabase(path.clone());
+    let instance_id = Uuid::new_v4();
+    let instance_key = instance_id.to_string();
+    let (conversation_id, assistant_id) = {
+        let mut app = AppCore::open(&path).unwrap();
+        let mut conversation = app
+            .create_conversation("Targeted Open WebUI update")
+            .unwrap();
+        conversation.sync_policy = SyncPolicy::Synced;
+        conversation.sync_instance_id = Some(instance_key.clone());
+        let assistant = conversation
+            .append_message(
+                None,
+                MessageRole::Assistant,
+                vec![ContentBlock::Text("partial".into())],
+                Some("benchmark".into()),
+                Some("openwebui".into()),
+            )
+            .unwrap();
+        conversation.messages[0]
+            .remote_mappings
+            .insert(instance_key, "remote-assistant-id".into());
+        SqliteRepository::open(&path)
+            .unwrap()
+            .save_conversation(&conversation)
+            .unwrap();
+        (conversation.id, assistant)
+    };
+
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TRIGGER reject_full_openwebui_conversation_save
+             BEFORE UPDATE OF title ON conversations
+             BEGIN SELECT RAISE(ABORT, 'full conversation rewrite'); END;",
+        )
+        .unwrap();
+    drop(connection);
+
+    let mut app = AppCore::open(&path).unwrap();
+    let mut conversation = app.load_conversation(conversation_id).unwrap().unwrap();
+    app.update_openwebui_assistant_content(
+        &mut conversation,
+        assistant_id,
+        instance_id,
+        "latest partial".into(),
+    )
+    .unwrap();
+    drop(app);
+
+    let app = AppCore::open(&path).unwrap();
+    let persisted = app.load_conversation(conversation_id).unwrap().unwrap();
+    assert_eq!(persisted.title, "Targeted Open WebUI update");
+    assert_eq!(
+        persisted.messages[0].content_blocks,
+        vec![ContentBlock::Text("latest partial".into())]
+    );
+    assert_eq!(persisted.messages[0].timestamp_ms, persisted.updated_at_ms);
+    assert!(app
+        .search_conversations("latest partial", 10)
+        .unwrap()
+        .iter()
+        .any(|result| result.conversation_id == conversation_id));
+}
+
+#[test]
+fn synced_streaming_update_targets_one_message_and_preserves_outbox_state() {
+    let path = std::env::temp_dir().join(format!(
+        "omarchy-targeted-synced-stream-{}.sqlite3",
+        Uuid::new_v4()
+    ));
+    let _cleanup = TemporaryDatabase(path.clone());
+    let instance_id = Uuid::new_v4();
+    let mut repository = SqliteRepository::open(&path).unwrap();
+    repository
+        .save_openwebui_instance(&OpenWebUiInstance {
+            id: instance_id,
+            name: "Offline sync target".into(),
+            base_url: "http://127.0.0.1:9".into(),
+            email: None,
+            auth_mode: OpenWebUiAuthMode::ApiKey,
+            credential_id: omarchy_owui_secret_storage::CredentialId::new(),
+            server_version: None,
+            web_search: None,
+            websocket: None,
+            model_ids: Vec::new(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .unwrap();
+    drop(repository);
+
+    let mut app = AppCore::open(&path).unwrap();
+    let mut conversation = app.create_conversation("Synced Direct stream").unwrap();
+    conversation = app
+        .set_conversation_sync_policy(conversation.id, SyncPolicy::Synced, Some(instance_id))
+        .unwrap();
+    let assistant_id = app
+        .append_message(
+            &mut conversation,
+            None,
+            MessageRole::Assistant,
+            vec![ContentBlock::Text("partial".into())],
+            Some("direct".into()),
+            Some("local-model".into()),
+        )
+        .unwrap();
+    let before = app
+        .openwebui_sync_status(instance_id, conversation.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(before.state, SyncQueueState::Pending);
+
+    let mut repository = SqliteRepository::open(&path).unwrap();
+    assert!(matches!(
+        repository.update_message_content_and_enqueue_sync(
+            conversation.id,
+            assistant_id,
+            vec![ContentBlock::Text("wrong backend".into())],
+            "wrong-instance",
+            2,
+        ),
+        Err(StorageError::SyncInstanceMismatch)
+    ));
+    drop(repository);
+
+    let mut local_only = app.create_conversation("Local Only guard").unwrap();
+    let local_message_id = app
+        .append_message(
+            &mut local_only,
+            None,
+            MessageRole::Assistant,
+            vec![ContentBlock::Text("local".into())],
+            None,
+            None,
+        )
+        .unwrap();
+    let mut repository = SqliteRepository::open(&path).unwrap();
+    assert!(matches!(
+        repository.update_message_content_and_enqueue_sync(
+            local_only.id,
+            local_message_id,
+            vec![ContentBlock::Text("must not upload".into())],
+            &instance_id.to_string(),
+            3,
+        ),
+        Err(StorageError::SyncPolicyDoesNotAllowUpload)
+    ));
+    drop(repository);
+
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TRIGGER reject_full_synced_conversation_save
+             BEFORE UPDATE OF title ON conversations
+             BEGIN SELECT RAISE(ABORT, 'full conversation rewrite'); END;",
+        )
+        .unwrap();
+    drop(connection);
+
+    app.update_message_content(
+        &mut conversation,
+        assistant_id,
+        vec![ContentBlock::Text("latest partial".into())],
+        i64::MAX - 1,
+    )
+    .unwrap();
+    let after = app
+        .openwebui_sync_status(instance_id, conversation.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.state, SyncQueueState::Pending);
+    assert_eq!(after.generation, before.generation + 1);
+
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute(
+            "UPDATE sync_queue SET state = 'conflict', last_error = ?1
+             WHERE backend = ?2 AND object_type = 'conversation' AND object_id = ?3",
+            ("synthetic conflict", &after.backend, &after.object_id),
+        )
+        .unwrap();
+    drop(connection);
+    app.update_message_content(
+        &mut conversation,
+        assistant_id,
+        vec![ContentBlock::Text("partial after conflict".into())],
+        i64::MAX,
+    )
+    .unwrap();
+    let after_conflict = app
+        .openwebui_sync_status(instance_id, conversation.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(after_conflict.state, SyncQueueState::Conflict);
+    assert_eq!(
+        after_conflict.last_error.as_deref(),
+        Some("synthetic conflict")
+    );
+
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TRIGGER reject_outbox_generation_update
+             BEFORE UPDATE OF generation ON sync_queue
+             BEGIN SELECT RAISE(ABORT, 'outbox unavailable'); END;",
+        )
+        .unwrap();
+    drop(connection);
+    assert!(app
+        .update_message_content(
+            &mut conversation,
+            assistant_id,
+            vec![ContentBlock::Text("must roll back".into())],
+            i64::MAX,
+        )
+        .is_err());
+    let after_failed_flush = app
+        .openwebui_sync_status(instance_id, conversation.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(after_failed_flush.state, SyncQueueState::Conflict);
+    assert_eq!(after_failed_flush.generation, after_conflict.generation);
+    drop(app);
+
+    let app = AppCore::open(&path).unwrap();
+    let persisted = app.load_conversation(conversation.id).unwrap().unwrap();
+    assert_eq!(persisted.title, "Synced Direct stream");
+    assert_eq!(
+        persisted.messages[0].content_blocks,
+        vec![ContentBlock::Text("partial after conflict".into())]
+    );
+    assert!(app
+        .search_conversations("partial after conflict", 10)
+        .unwrap()
+        .iter()
+        .any(|result| result.conversation_id == conversation.id));
 }

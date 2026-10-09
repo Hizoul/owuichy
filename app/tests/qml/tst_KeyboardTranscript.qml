@@ -55,6 +55,9 @@ Rectangle {
             editedIndex = -1
             regeneratedIndex = -1
             branchDirection = 0
+            transcript.followingTail = true
+            transcript.streamingText = ""
+            transcript.conversationId = "test-conversation"
             transcript.messageLines = ["Question", "Answer", "Another question"]
             transcript.messageRoles = ["user", "assistant", "user"]
             transcript.listView.currentIndex = 0
@@ -174,6 +177,73 @@ Rectangle {
             compare(body.textFormat, TextEdit.PlainText)
             body.selectAll()
             compare(body.selectedText, "partial response")
+        }
+
+        function test_liveOutputFollowsTailWhenAlreadyAtTail() {
+            transcript.messageLines = [""]
+            transcript.messageRoles = ["assistant"]
+            transcript.streamingText = Array(20).fill("initial response").join("\n")
+            wait(100)
+            transcript.listView.positionViewAtEnd()
+            wait(0)
+            verify(transcript.followingTail,
+                   "moving to the tail should enable automatic following")
+            const before = transcript.listView.contentY
+
+            transcript.streamingText = Array(80).fill("live output line").join("\n")
+            wait(100)
+
+            const tail = transcript.listView.originY
+                + transcript.listView.contentHeight - transcript.listView.height
+
+            verify(transcript.listView.contentY > before,
+                   "growing live output should scroll when the reader was at the tail")
+            verify(tail - transcript.listView.contentY <= 2,
+                   "the viewport should remain at the transcript tail")
+        }
+
+        function test_liveOutputDoesNotMoveReaderAwayFromEarlierMessages() {
+            transcript.messageLines = Array(12).fill("Earlier message").concat([""])
+            transcript.messageRoles = Array(12).fill("user").concat(["assistant"])
+            transcript.streamingText = "first line"
+            wait(0)
+            transcript.listView.positionViewAtEnd()
+            wait(0)
+            transcript.listView.contentY = Math.max(
+                transcript.listView.originY,
+                transcript.listView.contentY - 100)
+            wait(0)
+            verify(!transcript.followingTail,
+                   "scrolling upward should disable automatic tail following")
+            const readerPosition = transcript.listView.contentY
+
+            transcript.streamingText = Array(80).fill("live output line").join("\n")
+            wait(100)
+
+            compare(transcript.listView.contentY, readerPosition,
+                    "live output should not pull a reader back to the tail")
+        }
+
+        function test_switchingConversationResetsTailFollowing() {
+            transcript.messageLines = Array(12).fill("Earlier message").concat([""])
+            transcript.messageRoles = Array(12).fill("user").concat(["assistant"])
+            transcript.streamingText = Array(20).fill("old response").join("\n")
+            wait(100)
+            transcript.listView.contentY = transcript.listView.originY
+            wait(0)
+            verify(!transcript.followingTail)
+
+            transcript.conversationId = "next-conversation"
+            transcript.messageLines = [""]
+            transcript.messageRoles = ["assistant"]
+            transcript.streamingText = Array(80).fill("new response").join("\n")
+            wait(100)
+
+            verify(transcript.followingTail)
+            const tail = transcript.listView.originY
+                + transcript.listView.contentHeight - transcript.listView.height
+            verify(tail - transcript.listView.contentY <= 2,
+                   "a newly selected conversation should open at its newest output")
         }
     }
 }
