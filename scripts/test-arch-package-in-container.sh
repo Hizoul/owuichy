@@ -84,7 +84,13 @@ dbus-run-session -- bash -c '
 upgrade="$package_dir/omarchy-owui-0.1.0-2-x86_64.pkg.tar.zst"
 [[ -f "$upgrade" ]]
 before_db="$(sqlite3 "$XDG_DATA_HOME/omarchy-owui/client.sqlite3" '.dump')"
+historical_db="$XDG_DATA_HOME/omarchy-owui/historical.sqlite3"
+sqlite3 "$historical_db" < /historical.sql
+historical_hash="$(sha256sum "$historical_db")"
 pacman --config "$profile/pacman.conf" -U --noconfirm "$upgrade"
+historical_after="$(sha256sum "$historical_db")"
+[[ "$historical_after" == "$historical_hash" ]]
+bash /schema-probe.sh /usr/bin/omarchy-owui /historical.sql "$historical_db"
 [[ "$(pacman -Q omarchy-owui)" == 'omarchy-owui 0.1.0-2' ]]
 [[ "$(sqlite3 "$XDG_DATA_HOME/omarchy-owui/client.sqlite3" '.dump')" == "$before_db" ]]
 [[ "$(sha256sum "$XDG_CONFIG_HOME/user-sentinel")" == "$config_hash" ]]
@@ -93,6 +99,8 @@ pacman --config "$profile/pacman.conf" -U --noconfirm "$upgrade"
 pacman --config "$profile/pacman.conf" -R --noconfirm omarchy-owui
 [[ ! -e /usr/bin/omarchy-owui ]]
 [[ ! -e /usr/share/dbus-1/services/org.omarchy.OmarchyChat.service ]]
+historical_after="$(sha256sum "$historical_db")"
+[[ "$historical_after" == "$historical_hash" ]]
 [[ "$(sqlite3 "$XDG_DATA_HOME/omarchy-owui/client.sqlite3" '.dump')" == "$before_db" ]]
 [[ "$(sha256sum "$XDG_CONFIG_HOME/user-sentinel")" == "$config_hash" ]]
 [[ "$(sha256sum "$XDG_DATA_HOME/omarchy-owui/user-sentinel")" == "$data_hash" ]]

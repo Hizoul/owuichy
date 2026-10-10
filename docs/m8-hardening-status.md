@@ -1,17 +1,24 @@
 # M8 hardening continuation checkpoint
 
-**Updated:** 2026-10-10 10:25 CEST
+**Updated:** 2026-10-10
 **Purpose:** Durable handoff for the active M8 work; update this file in place as gates close. This is not a release-complete claim.
 
 ## Workspace state
 
 - Repository: `/home/mmb/git/omarchy-owui`
-- Branch: `main`; committed HEAD: `3506f3d` (verified native-startup checkpoint)
+- Branch: `main`; committed HEAD: `2429739` (verified native Direct crash-recovery checkpoint)
 - M7 robustness, M8 benchmark/security/streaming, and related docs/tests form this checkpoint. The user authorized committing this checkpoint without pushing on 2026-10-09; that approval does not authorize subsequent commits or a push.
-- Full Qt Direct generation process-death/relaunch evidence is host/Qt 6.8 verified and independently reviewed with no blockers, ready for its authorized checkpoint. Startup and notice/package-guide work are committed separately. No repository was created, no push occurred, and no host package/desktop configuration was changed.
+- Populated historical-schema migration coverage is host/installed-Arch verified and final staged review found no blockers; ready for its authorized local checkpoint. Direct crash-recovery, startup and notice/package-guide work are committed separately. No repository was created, no push occurred, and no host package/desktop configuration was changed.
 - The user authorized autonomous continuation and verified local checkpoint commits on 2026-10-10. Repository creation, all pushes/publication, and hosted CI are deferred until the user is confident the application is ready to release; do not treat an implementation checkpoint as permission to publish.
 
 ## Verified since the previous checkpoint
+
+- Final shutdown refinement passed on host and installed Arch runtime; `owui-arch-schema-final-lifecycle.log` records latest helper/lifecycle exit0. Final staged review found no blockers and independently reran the release helper, shell/staged checks and DDL provenance comparison. The ERR diagnostic for standalone timeout124 is expected and does not negate the final lifecycle success. The installed guide predates the latest documentation-only acceptance update.
+
+- Historical-schema review found no blockers, confirmed byte-for-byte historical DDL and successfully tested both direct and clone paths without changing the source database. Its nonblocking shutdown concern is addressed with a short SIGTERM grace period and SIGKILL fallback; the latest helper passes again on the host. Reopen's existing schema marker plus bounded process observation is explicitly not a fresh UI-ready acknowledgment; storage API reopen semantics are checked separately. Fresh Arch runtime verification mounts the current helper read-only; the build source archive predates this script-only cleanup refinement, with compiled application code unchanged.
+
+- Historical schema fixture copies exact M1 DDL from `e425223cd83e1b40137a514d9a535d4b43b0194c`, with synthetic branched messages and credential-null loopback provider. Storage regression, storage suite/Clippy, formatting and full host verification pass. The ordinary release-native first-open/reopen probe preserves every original-column projection and validates private defaults, title/text/reasoning FTS backfill, index counts/version, integrity/FKs and config sentinel. No production migration algorithm changed; this adds previously absent populated-data coverage, not a newly reproduced migration bug.
+- Refreshed Arch build/lifecycle/migration `proc_abad235e4e46` exited0: populated storage regression, native startup failure/valid-root checks and all68 QML cases passed in the builder; installed-release historical migration and complete lifecycle markers passed in runtime, with no namcap E findings. Logs: `owui-arch-schema-build.log` / `owui-arch-schema-lifecycle.log`. The latest helper was mounted read-only for runtime; its cleanup refinement postdates the archive but compiled app code is unchanged. No migration/package job remains active. This tests the native M1-history baseline, not actual old-release-package provenance, old queue rows, nonnull historical credentials, remote or visual behavior.
 
 - The existing debug loopback server now supports a held EOF-delimited SSE delta and a static completion-receipt log, without headers/body logging; production release builds exclude it. `scripts/test-native-generation-recovery.sh` uses the real native smoke send route and read-only SQL assertions, verifies Running/partial/Direct ownership by the actual Qt PID, SIGKILLs and reaps only that child, then ordinarily relaunches its isolated profile. Host checks pass Interrupted/cleared owner, exact title/content/IDs/parents/active tip/policy preservation and one completion receipt after the restarted startup window. All profiles/HOME/XDG/DBus/Hyprland state are isolated; no existing chat/account is used.
 - Focused fixture and full host verification pass (68 QML cases plus the composed recovery fixture). The initial immediate-completion stub exited before a Running checkpoint; the held-stream instrumentation makes this previously unexercised Qt gate runnable. This is debug/local Direct/Local Only evidence, not release-packaged or Open WebUI task/leased-sync recovery.
@@ -52,13 +59,13 @@
 
 ## Next steps (do not repeat completed verification)
 
-1. Checkpoint the verified recovery fixture, then inspect the existing historical-schema migration coverage before selecting the next bounded local upgrade/recovery gap. Do not repeat finished source/CI research. Repository creation/push/hosted CI remain deferred.
+1. Checkpoint reviewed historical migration, then inspect real pre-marker queue schema and populated-row coverage for the next bounded upgrade/recovery slice. Do not repeat finished source/CI research. Repository creation/push/hosted CI remain deferred.
 2. Keep linux-keyutils original-attribution evidence explicitly blocked pending upstream-provided files/clarification; do not keep looping on the already inspected pinned source. Continue the other locally testable native startup/recovery/platform gates after the notice/package checkpoint. Keep public source fetching pending publication approval.
 3. Keep M7 live bar click, anchor placement, Pop out, and small-monitor visual acceptance pending for the user. Headless tests do not close this gate.
 
 ## M8 gates still open
 
-- Public package source fetching, historical-schema migration, optional live-plugin/compositor verification and complete third-party notices; local install/revision-upgrade/uninstall tests now pass.
+- Public package source fetching, broader historical queue/credential migrations, optional live-plugin/compositor verification and complete third-party notices; local install/revision-upgrade/uninstall and populated M1-history migration pass.
 - Hosted GitHub Actions run.
 - Complete third-party distribution notices and dynamic/native runtime license/source obligations; the Cargo Linux license/ban/source/advisory policy now passes with documented duplicate warnings.
 - Actual Qt background-worker reconnect timer/restart and live remote-outage testing.

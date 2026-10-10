@@ -26,8 +26,15 @@ build. Review the generated recipe and `.SRCINFO` alongside the artifact.
 The separate lifecycle probe installs only into a disposable container. It
 checks the actual installed release binary, standalone startup, settings reopen,
 cold D-Bus activation, upgrade to a second package revision and uninstall,
-including synthetic SQLite/config preservation. Revision upgrade is not proof
-of a historical database-schema migration. No host package, display, personal
+including synthetic SQLite/config preservation. A separate populated historical
+fixture copies the native M1 schema from commit
+`e425223cd83e1b40137a514d9a535d4b43b0194c`. The probe preserves its bytes through
+revision upgrade/uninstall and ordinarily launches the installed release on a
+private clone, checking original history/provider fields, private defaults,
+search backfill and integrity. This is a tested native-history baseline, not
+provenance of an actual historical release package or blanket support for older
+queue/credential schemas. Reopen process observation is not a UI-ready assertion.
+No host package, display, personal
 profile, host D-Bus socket or Secret Service is exposed. Ignored live tests do
 not run. `namcap` provides additional package/recipe inspection; inspect its
 warnings rather than treating its exit code alone as a clean bill of health.

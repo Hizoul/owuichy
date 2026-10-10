@@ -31,4 +31,6 @@ podman build --tag localhost/omarchy-owui-arch-runtime \
     --file packaging/arch/Runtime.Containerfile .
 podman run --rm --volume "$output:/artifacts:ro" \
     --volume "$repo_root/scripts/test-arch-package-in-container.sh:/probe.sh:ro" \
+    --volume "$repo_root/scripts/test-native-schema-upgrade.sh:/schema-probe.sh:ro" \
+    --volume "$repo_root/crates/storage/tests/fixtures/m1-e425223.sql:/historical.sql:ro" \
     localhost/omarchy-owui-arch-runtime bash /probe.sh /artifacts
