@@ -1478,9 +1478,17 @@ impl AppCore {
             return Err(AppCoreError::IncomingRemoteDeletionBlocksUpload);
         }
         let initial_updated_at_ms = conversation.updated_at_ms;
-        let queued_generation = self
-            .openwebui_sync_status(instance_id, conversation_id)?
-            .map(|item| item.generation);
+        let queued_status = self.openwebui_sync_status(instance_id, conversation_id)?;
+        if !conversation.remote_mappings.contains_key(&instance_key) {
+            if let Some(item) = &queued_status {
+                if self.repository.remote_create_started(item.id)? {
+                    // A direct API call is not explicit conflict resolution.
+                    // Reject before credentials or network can bypass quarantine.
+                    return Err(AppCoreError::AmbiguousRemoteCreate);
+                }
+            }
+        }
+        let queued_generation = queued_status.map(|item| item.generation);
         let local_to_remote = conversation
             .messages
             .iter()

@@ -6,6 +6,65 @@ use conversation_model::{ContentBlock, Conversation, ConversationId, MessageId, 
 use rusqlite::{params, OptionalExtension, Transaction};
 use uuid::Uuid;
 
+// The column and classification are one migration: never expose default-zero legacy
+// rows if classification fails. Re-check under the write lock for concurrent opens.
+pub(super) fn migrate_legacy_remote_creates(
+    connection: &mut rusqlite::Connection,
+) -> Result<(), StorageError> {
+    let transaction =
+        connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let has_marker = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('sync_queue')
+         WHERE name = 'remote_create_started')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !has_marker {
+        transaction.execute(
+            "ALTER TABLE sync_queue ADD COLUMN remote_create_started INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+        let candidates = {
+            let mut statement = transaction.prepare(
+                "SELECT q.id, q.backend, c.remote_mappings_json
+                 FROM sync_queue q LEFT JOIN conversations c ON c.id = q.object_id
+                 WHERE q.object_type = 'conversation' AND q.operation = 'upsert'",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (id, backend, mappings_json) in candidates {
+            // Match canonical mapping semantics (literal backend key, string values).
+            // Malformed mappings abort/roll back rather than guessing remote identity.
+            let mappings = mappings_json
+                .map(|json| {
+                    serde_json::from_str::<std::collections::BTreeMap<String, String>>(&json)
+                })
+                .transpose()?
+                .unwrap_or_default();
+            if !mappings.contains_key(&backend) {
+                transaction.execute(
+                    "UPDATE sync_queue SET remote_create_started = 1, state = 'conflict',
+                        last_error = ?2, generation = generation + 1, lease_until_ms = NULL
+                     WHERE id = ?1",
+                    params![
+                        id,
+                        "Legacy remote chat creation outcome is unknown; check Open WebUI before explicitly resolving"
+                    ],
+                )?;
+            }
+        }
+    }
+    transaction.commit()?;
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SyncObjectType {
     Conversation,
@@ -193,18 +252,18 @@ fn enqueue_sync_in_transaction(
         ON CONFLICT (backend, object_type, object_id, operation) DO UPDATE SET
             attempt_count = CASE
                 WHEN ?8 THEN sync_queue.attempt_count
-                WHEN ?7 AND sync_queue.state = 'conflict' THEN sync_queue.attempt_count
+                WHEN (?7 OR sync_queue.remote_create_started) AND sync_queue.state = 'conflict' THEN sync_queue.attempt_count
                 ELSE 0
             END,
             next_attempt_at_ms = excluded.next_attempt_at_ms,
             last_error = CASE
                 WHEN ?8 THEN ?9
-                WHEN ?7 AND sync_queue.state = 'conflict' THEN sync_queue.last_error
+                WHEN (?7 OR sync_queue.remote_create_started) AND sync_queue.state = 'conflict' THEN sync_queue.last_error
                 ELSE NULL
             END,
             state = CASE
                 WHEN ?8 THEN 'conflict'
-                WHEN ?7 AND sync_queue.state = 'conflict' THEN 'conflict'
+                WHEN (?7 OR sync_queue.remote_create_started) AND sync_queue.state = 'conflict' THEN 'conflict'
                 ELSE 'pending'
             END,
             generation = sync_queue.generation + 1,

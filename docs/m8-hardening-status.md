@@ -6,12 +6,16 @@
 ## Workspace state
 
 - Repository: `/home/mmb/git/omarchy-owui`
-- Branch: `main`; committed HEAD: `2429739` (verified native Direct crash-recovery checkpoint)
+- Branch: `main`; committed HEAD: `d8e66fe` (verified populated M1-history upgrade checkpoint)
 - M7 robustness, M8 benchmark/security/streaming, and related docs/tests form this checkpoint. The user authorized committing this checkpoint without pushing on 2026-10-09; that approval does not authorize subsequent commits or a push.
-- Populated historical-schema migration coverage is host/installed-Arch verified and final staged review found no blockers; ready for its authorized local checkpoint. Direct crash-recovery, startup and notice/package-guide work are committed separately. No repository was created, no push occurred, and no host package/desktop configuration was changed.
+- M1-history upgrade is committed. Approved legacy quarantine is implemented and verified on host, Qt 6.8 Podman, and a fresh Arch package/lifecycle gate; independent review found no blockers. The working tree remains uncommitted. No repository was created, no push occurred, and no host package/desktop configuration was changed.
 - The user authorized autonomous continuation and verified local checkpoint commits on 2026-10-10. Repository creation, all pushes/publication, and hosted CI are deferred until the user is confident the application is ready to release; do not treat an implementation checkpoint as permission to publish.
 
 ## Verified since the previous checkpoint
+
+- Legacy queue fixture copies actual DDL from pre-marker `39a8b26c5f23e76ee3cada66994bd531f94b68ce`. Observed RED found both default-zero legacy replay eligibility and ordinary re-enqueue clearing quarantine; atomic migration plus marker-backed Conflict retention now passes four storage regressions, including rollback/malformed mappings/concurrent opens. All unmapped legacy conversation-upserts are quarantined regardless of state/attempts; literal backend-key mapping, original identities/times/attempts and bases are preserved. Explicit existing resolution alone permits a new copy. No guess/adoption is introduced.
+- Parent independently reran four storage tests and added a passing app-core regression proving legacy Pending/Processing/Error remain unclaimable across reopen and ordinary rename/enqueue, with no connection to a loopback upload listener. A random credential reference is synthetic and never fetched; no Secret Service is needed. Fresh `bash scripts/verify-workspace.sh` exits 0 and includes the populated queue tests, 68 QML cases and native Direct recovery fixture. This is storage/API evidence, not a Qt worker/live legacy outage test.
+- Independent review `deleg_ed36ce7b` found no blockers; its unaffected-row count suggestion was added. The fresh exact Qt 6.8 gate `podman run --rm localhost/omarchy-owui-ci` exited 0 with 68 QML cases and native history/recovery smoke. Fresh `scripts/build-arch-package.sh` and `scripts/verify-arch-package.sh` exited 0 with 68 QML cases, installed release lifecycle, revision upgrade/uninstall and populated M1-schema probe; Namcap reported no E findings. The lifecycle's ERR-trap diagnostic for the expected standalone timeout status 124 appeared, but it completed with `ARCH_PACKAGE_LIFECYCLE_PASSED`. Already-upgraded marker0 rows cannot be distinguished from legitimate new work and are intentionally not guessed/quarantined; malformed historical mappings fail closed and roll back this migration. No verification job remains active.
 
 - Final shutdown refinement passed on host and installed Arch runtime; `owui-arch-schema-final-lifecycle.log` records latest helper/lifecycle exit0. Final staged review found no blockers and independently reran the release helper, shell/staged checks and DDL provenance comparison. The ERR diagnostic for standalone timeout124 is expected and does not negate the final lifecycle success. The installed guide predates the latest documentation-only acceptance update.
 
@@ -52,6 +56,8 @@
 
 ## User decisions and repository setup
 
+- 2026-10-10 legacy queue decision: quarantine **all pre-marker unmapped conversation-upserts, including Pending/zero-attempt rows**, requiring explicit review/resolution. Old re-enqueue resets attempts/state, so these fields cannot prove a create was never sent. Mapped rows, other operations/backends and new post-upgrade rows must remain unaffected. Migration/classification must be atomic and protection must survive ordinary edits/re-enqueue. Existing already-upgraded rows cannot be recognized as legacy solely from marker0; keep that repair boundary explicit.
+
 - CI provider selected: **GitHub Actions**.
 - The supplied package-source URL is exactly `https://github.com/hizoul/owui-desktop`.
 - The user confirmed on 2026-10-09 that this is the intended repository in their account, but it has not been created yet. Prepare CI and packaging locally first; repository creation and hosted verification come afterward. Do not repeat the failed repository lookups or guess a replacement name. A distributable source-fetching package remains unverified until the repository exists with the required revision.
@@ -59,7 +65,7 @@
 
 ## Next steps (do not repeat completed verification)
 
-1. Checkpoint reviewed historical migration, then inspect real pre-marker queue schema and populated-row coverage for the next bounded upgrade/recovery slice. Do not repeat finished source/CI research. Repository creation/push/hosted CI remain deferred.
+1. Legacy quarantine review and host/Qt 6.8/Arch gates are complete; preserve the verified uncommitted checkpoint. Repository creation/push/hosted CI remain deferred.
 2. Keep linux-keyutils original-attribution evidence explicitly blocked pending upstream-provided files/clarification; do not keep looping on the already inspected pinned source. Continue the other locally testable native startup/recovery/platform gates after the notice/package checkpoint. Keep public source fetching pending publication approval.
 3. Keep M7 live bar click, anchor placement, Pop out, and small-monitor visual acceptance pending for the user. Headless tests do not close this gate.
 

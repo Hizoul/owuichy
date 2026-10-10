@@ -154,7 +154,7 @@ impl SqliteRepository {
         Self::from_connection(Connection::open_in_memory()?)
     }
 
-    fn from_connection(connection: Connection) -> Result<Self, StorageError> {
+    fn from_connection(mut connection: Connection) -> Result<Self, StorageError> {
         connection.pragma_update(None, "foreign_keys", "ON")?;
         connection.execute_batch(
             "CREATE TABLE IF NOT EXISTS conversations (
@@ -332,20 +332,7 @@ impl SqliteRepository {
             CREATE INDEX IF NOT EXISTS sync_queue_by_object
                 ON sync_queue(backend, object_type, object_id);",
         )?;
-        let sync_queue_columns = {
-            let mut statement = connection.prepare("PRAGMA table_info(sync_queue)")?;
-            let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        if !sync_queue_columns
-            .iter()
-            .any(|column| column == "remote_create_started")
-        {
-            connection.execute(
-                "ALTER TABLE sync_queue ADD COLUMN remote_create_started INTEGER NOT NULL DEFAULT 0",
-                [],
-            )?;
-        }
+        sync_queue::migrate_legacy_remote_creates(&mut connection)?;
         let has_remote_mappings = {
             let mut statement = connection.prepare("PRAGMA table_info(messages)")?;
             let columns = statement
