@@ -481,6 +481,8 @@ ApplicationWindow {
     property bool smokeRenameRequested: false
     property bool smokeSearchRequested: false
     property bool smokeTitleSeeded: false
+    property bool smokeOpenWebUiConversationSelectionRequested: false
+    property bool smokeOpenWebUiMessageRequested: false
 
     property string pendingTemporaryConversationId: ""
     property string pendingConflictConversationId: ""
@@ -490,6 +492,14 @@ ApplicationWindow {
         repeat: true
         running: Qt.application.arguments.includes("--smoke-test")
         onTriggered: root.completeSmokeWhenReady()
+    }
+
+    Timer {
+        interval: 100
+        repeat: true
+        running: root.backend.debug_smoke_test_enabled
+            && root.smokeOpenWebUiRecoveryConversationId().length > 0
+        onTriggered: root.completeOpenWebUiRecoverySmokeWhenReady()
     }
 
     Timer {
@@ -691,6 +701,44 @@ ApplicationWindow {
                     root.backend.active_conversation_id, "Smoke renamed")
             }
         }
+    }
+
+    function smokeOpenWebUiRecoveryConversationId() {
+        const prefix = "--smoke-openwebui-recovery="
+        for (let index = 0; index < Qt.application.arguments.length; index++) {
+            const argument = Qt.application.arguments[index]
+            if (argument.indexOf(prefix) === 0)
+                return argument.substring(prefix.length)
+        }
+        return ""
+    }
+
+    function completeOpenWebUiRecoverySmokeWhenReady() {
+        const conversationId = root.smokeOpenWebUiRecoveryConversationId()
+        if (conversationId.length === 0
+                || !root.backend.openwebui_settings_loaded
+                || root.backend.active_openwebui_instance_id.length === 0
+                || root.backend.openwebui_model_names.length === 0
+                || root.backend.conversation_ids.indexOf(conversationId) < 0
+                || root.backend.busy) {
+            return
+        }
+        if (root.backend.active_conversation_id !== conversationId) {
+            if (!root.smokeOpenWebUiConversationSelectionRequested) {
+                root.smokeOpenWebUiConversationSelectionRequested = true
+                root.selectConversation(conversationId)
+            }
+            return
+        }
+        if (root.backend.sync_policy !== "Synced"
+                || root.smokeOpenWebUiMessageRequested) {
+            return
+        }
+        root.smokeOpenWebUiMessageRequested = true
+        root.backend.inference_route = "Open WebUI"
+        root.backend.selected_openwebui_model = root.backend.openwebui_model_names[0]
+        root.backend.sendMessage(
+            "Reply with exactly Partial OpenWebUI response.", false, true, false)
     }
 
     function toggleSettingsView() {

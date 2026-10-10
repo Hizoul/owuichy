@@ -57,6 +57,10 @@ fn is_bar_activation(value: Option<&str>) -> bool {
     value == Some("1")
 }
 
+fn debug_smoke_test_enabled(debug_build: bool, ipc_isolated: bool) -> bool {
+    debug_build && ipc_isolated
+}
+
 fn integration_enabled(
     mode_override: Option<&str>,
     plugin_activation: bool,
@@ -256,6 +260,7 @@ pub mod qobject {
         #[qproperty(QString, sync_status)]
         #[qproperty(bool, web_search_available)]
         #[qproperty(bool, openwebui_settings_loaded)]
+        #[qproperty(bool, debug_smoke_test_enabled)]
         #[qproperty(QStringList, conversation_sync_states)]
         #[qproperty(bool, conversation_history_has_more)]
         #[qproperty(bool, conversation_history_loading)]
@@ -505,6 +510,7 @@ pub struct AppBackendRust {
     sync_status: QString,
     web_search_available: bool,
     openwebui_settings_loaded: bool,
+    debug_smoke_test_enabled: bool,
     conversation_sync_states: QStringList,
     conversation_history_has_more: bool,
     conversation_history_loading: bool,
@@ -575,6 +581,10 @@ impl Default for AppBackendRust {
             sync_status: QString::from("Local Only"),
             web_search_available: false,
             openwebui_settings_loaded: false,
+            debug_smoke_test_enabled: debug_smoke_test_enabled(
+                cfg!(debug_assertions),
+                std::env::var_os("OMARCHY_OWUI_TEST_DISABLE_IPC").is_some(),
+            ),
             conversation_sync_states: QStringList::default(),
             conversation_history_has_more: false,
             conversation_history_loading: false,
@@ -4097,12 +4107,13 @@ fn render_message(message: &Message) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        clear_pending_text_attachments, current_generation_owner, generation_owner_is_alive,
-        integration_enabled, is_bar_activation, merge_conversation_rows, new_conversation_defaults,
-        next_or_cancel_or_deadline, parse_omarchy_palette, parse_test_sync_worker_lease_ms,
-        pending_text_attachments, read_text_attachment, render_message, retry_sync_worker_startup,
-        should_discover_remote_chats, stage_text_attachment, AppCore, StreamUpdateCadence,
-        StreamWait, MAX_PENDING_TEXT_ATTACHMENTS, MAX_TEXT_ATTACHMENT_BYTES,
+        clear_pending_text_attachments, current_generation_owner, debug_smoke_test_enabled,
+        generation_owner_is_alive, integration_enabled, is_bar_activation, merge_conversation_rows,
+        new_conversation_defaults, next_or_cancel_or_deadline, parse_omarchy_palette,
+        parse_test_sync_worker_lease_ms, pending_text_attachments, read_text_attachment,
+        render_message, retry_sync_worker_startup, should_discover_remote_chats,
+        stage_text_attachment, AppCore, StreamUpdateCadence, StreamWait,
+        MAX_PENDING_TEXT_ATTACHMENTS, MAX_TEXT_ATTACHMENT_BYTES,
     };
     use conversation_model::{
         ContentBlock, ConversationId, GenerationRoute, GenerationState, Message, MessageId,
@@ -4113,6 +4124,13 @@ mod tests {
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
     use uuid::Uuid;
+
+    #[test]
+    fn openwebui_recovery_smoke_requires_debug_build_and_ipc_isolation() {
+        assert!(debug_smoke_test_enabled(true, true));
+        assert!(!debug_smoke_test_enabled(false, true));
+        assert!(!debug_smoke_test_enabled(true, false));
+    }
 
     #[test]
     fn streaming_persistence_is_bounded_and_keeps_a_final_flush_pending() {

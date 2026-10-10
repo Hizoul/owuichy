@@ -40,11 +40,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut server = MockServer::start()?;
     let database = profile.data.join("omarchy-owui/client.sqlite3");
     let mut core = AppCore::open(&database)?;
-    let instance = core.save_openwebui_instance(
+    let mut instance = core.save_openwebui_instance(
         "Native worker recovery probe",
         server.url(),
         OpenWebUiAuth::ApiKey(SecretValue::new("synthetic-native-worker-token")),
     )?;
+    instance.model_ids = vec!["smoke-model".into()];
+    SqliteRepository::open(&database)?.save_openwebui_instance(&instance)?;
     let mut credential_cleanup = CredentialCleanup(Some(instance.credential_id));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -379,6 +381,231 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         task_events.iter().all(|event| event.method == "GET"),
         "task recovery must not upload partial output or unrelated chat state",
     )?;
+
+    let generation_phase_start = server.event_count();
+    let smoke_arguments = [format!("--smoke-openwebui-recovery={conversation_id}")];
+    server.hold_next_completion();
+    let mut native_generation = NativeApp::spawn_with_args(&binary, &profile, &smoke_arguments)?;
+    let generation_request = server.wait_for_request(
+        generation_phase_start,
+        "POST",
+        "/api/chat/completions",
+        &mut native_generation,
+        Duration::from_secs(8),
+    )?;
+    ensure(
+        generation_request.planned_status == 200,
+        "native QML smoke should start an Open WebUI completion",
+    )?;
+    let generation_response =
+        server.wait_for_response(generation_request.sequence, Duration::from_secs(5))?;
+    ensure(
+        generation_response.response_written == Some(true),
+        "mock should write the initial Open WebUI stream delta",
+    )?;
+    let running_assistant_id = wait_for_native_openwebui_generation(
+        &database,
+        conversation_id,
+        &mut native_generation,
+        Duration::from_secs(5),
+    )?;
+    thread::sleep(Duration::from_millis(200));
+    let generation_conversation = AppCore::open(&database)?
+        .load_conversation(conversation_id)?
+        .ok_or("generation-smoke conversation disappeared after stream start")?;
+    let generation_assistant = generation_conversation
+        .messages
+        .iter()
+        .find(|message| message.id == running_assistant_id)
+        .ok_or("streaming OpenWebUI assistant disappeared")?;
+    ensure(
+        generation_assistant.generation_state() == Some(GenerationState::Running),
+        "OpenWebUI stream should remain in Running until the Qt child is killed",
+    )?;
+    let instance_key = instance.id.to_string();
+    let remote_assistant_id = generation_assistant
+        .remote_mappings
+        .get(&instance_key)
+        .ok_or("streaming assistant has no remote message mapping")?;
+    ensure(
+        server
+            .current_chat()
+            .pointer("/chat/history/currentId")
+            .and_then(Value::as_str)
+            == Some(remote_assistant_id.as_str()),
+        "streaming assistant should be present in the synchronized remote chat",
+    )?;
+    let generation_tree = conversation_tree_signature(&generation_conversation, &instance_key);
+    let generation_queue = AppCore::open(&database)?
+        .openwebui_sync_status(instance.id, conversation_id)?
+        .ok_or("OpenWebUI generation outbox item disappeared")?;
+    ensure(
+        generation_queue.state == SyncQueueState::Completed,
+        "OpenWebUI completion should start after its mapped placeholder upload completes",
+    )?;
+    let generation_queue_number = generation_queue.generation;
+    let remote_assistant_id = remote_assistant_id.clone();
+    native_generation.kill()?;
+
+    let active_restart_start = server.event_count();
+    let mut active_restart = NativeApp::spawn(&binary, &profile)?;
+    let active_task_path = format!("/api/tasks/chat/{REMOTE_ID}");
+    let active_restart_task = server.wait_for_request(
+        active_restart_start,
+        "GET",
+        &active_task_path,
+        &mut active_restart,
+        Duration::from_secs(20),
+    )?;
+    ensure(
+        active_restart_task.task_active == Some(true),
+        "remote task should remain active after the Qt generation owner is killed",
+    )?;
+    let active_restart_response =
+        server.wait_for_response(active_restart_task.sequence, Duration::from_secs(5))?;
+    ensure(
+        active_restart_response.response_written == Some(true),
+        "active-task status should reach the restarted Qt app",
+    )?;
+    wait_for_generation_state(
+        &database,
+        GenerationExpectation {
+            conversation_id,
+            message_id: running_assistant_id,
+            state: GenerationState::Interrupted,
+            task_status: Some("active"),
+            text: "Partial OpenWebUI response",
+        },
+        &mut active_restart,
+        Duration::from_secs(15),
+    )?;
+    let active_recovered = AppCore::open(&database)?
+        .load_conversation(conversation_id)?
+        .ok_or("active-task restart lost its conversation")?;
+    let active_assistant = active_recovered
+        .messages
+        .iter()
+        .find(|message| message.id == running_assistant_id)
+        .ok_or("active-task restart lost its assistant")?;
+    ensure(
+        active_assistant.generation_owner().is_none(),
+        "recovered Interrupted assistant must release the dead Qt owner",
+    )?;
+    ensure(
+        conversation_tree_signature(&active_recovered, &instance_key) == generation_tree,
+        "active task recovery must preserve the exact local message tree and sync policy",
+    )?;
+    let active_queue = AppCore::open(&database)?
+        .openwebui_sync_status(instance.id, conversation_id)?
+        .ok_or("active-task recovery lost its sync queue item")?;
+    ensure(
+        active_queue.state == SyncQueueState::Completed
+            && active_queue.generation == generation_queue_number,
+        "active task recovery must not enqueue or upload the partial output",
+    )?;
+    let active_restart_events = server
+        .events()
+        .into_iter()
+        .skip(active_restart_start)
+        .collect::<Vec<_>>();
+    ensure(
+        !active_restart_events.iter().any(|event| {
+            event.sequence > active_restart_task.sequence
+                && event.method == "GET"
+                && event.path == format!("/api/v1/chats/{REMOTE_ID}")
+        }),
+        "active remote task must defer chat readback after task discovery",
+    )?;
+    ensure(
+        !active_restart_events
+            .iter()
+            .any(|event| event.method == "POST"),
+        "active task recovery must not upload or replay the generation",
+    )?;
+    active_restart.kill()?;
+
+    let mut remote_completed_chat = server.current_chat();
+    remote_completed_chat["chat"]["history"]["messages"][remote_assistant_id.as_str()]["content"] =
+        json!(REMOTE_TASK_RESULT);
+    remote_completed_chat["chat"]["history"]["messages"][remote_assistant_id.as_str()]["done"] =
+        json!(true);
+    server.set_current_chat(remote_completed_chat);
+    let inactive_restart_start = server.event_count();
+    server.set_task_active(false);
+    let mut inactive_restart = NativeApp::spawn(&binary, &profile)?;
+    let inactive_restart_task = server.wait_for_request(
+        inactive_restart_start,
+        "GET",
+        &active_task_path,
+        &mut inactive_restart,
+        Duration::from_secs(20),
+    )?;
+    ensure(
+        inactive_restart_task.task_active == Some(false),
+        "third startup should observe that the remote task has completed",
+    )?;
+    let inactive_restart_response =
+        server.wait_for_response(inactive_restart_task.sequence, Duration::from_secs(5))?;
+    ensure(
+        inactive_restart_response.response_written == Some(true),
+        "inactive-task status should reach the restarted Qt app",
+    )?;
+    wait_for_generation_state(
+        &database,
+        GenerationExpectation {
+            conversation_id,
+            message_id: running_assistant_id,
+            state: GenerationState::Completed,
+            task_status: None,
+            text: REMOTE_TASK_RESULT,
+        },
+        &mut inactive_restart,
+        Duration::from_secs(20),
+    )?;
+    let inactive_recovered = AppCore::open(&database)?
+        .load_conversation(conversation_id)?
+        .ok_or("inactive-task restart lost its conversation")?;
+    ensure(
+        conversation_tree_signature(&inactive_recovered, &instance_key) == generation_tree,
+        "completed task import must preserve all original and generated message IDs, parents, tip, and sync policy",
+    )?;
+    let inactive_queue = AppCore::open(&database)?
+        .openwebui_sync_status(instance.id, conversation_id)?
+        .ok_or("inactive-task recovery lost its sync queue item")?;
+    ensure(
+        inactive_queue.state == SyncQueueState::Completed
+            && inactive_queue.generation == generation_queue_number,
+        "completed remote task import must leave the outbox generation unchanged",
+    )?;
+    let inactive_restart_events = server
+        .events()
+        .into_iter()
+        .skip(inactive_restart_start)
+        .collect::<Vec<_>>();
+    ensure(
+        inactive_restart_events.iter().any(|event| {
+            event.sequence > inactive_restart_task.sequence
+                && event.method == "GET"
+                && event.path == format!("/api/v1/chats/{REMOTE_ID}")
+        }),
+        "completed task should be imported only after the inactive-task response",
+    )?;
+    ensure(
+        !inactive_restart_events
+            .iter()
+            .any(|event| event.method == "POST"),
+        "completed task readback must not upload partial local output",
+    )?;
+    inactive_restart.kill()?;
+    ensure(
+        server
+            .events()
+            .iter()
+            .filter(|event| event.method == "POST" && event.path == "/api/chat/completions")
+            .count()
+            == 1,
+        "the Qt-owned OpenWebUI completion must never be replayed after either restart",
+    )?;
     server.stop()?;
 
     let updates = server
@@ -389,7 +616,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         })
         .collect::<Vec<_>>();
     ensure(
-        updates.len() == 4,
+        updates.len() >= 4,
         "expected outage retry and active-lease recovery update pairs",
     )?;
     ensure(
@@ -403,6 +630,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     ensure(
         updates[2].planned_status == 503 && updates[3].planned_status == 200,
         "expired active lease should be retried once and complete",
+    )?;
+    ensure(
+        updates
+            .iter()
+            .filter(|event| event.sequence >= generation_phase_start)
+            .count()
+            >= 1
+            && updates
+                .iter()
+                .skip(4)
+                .all(|event| event.planned_status == 200),
+        "the QML-triggered Open WebUI turn should sync its placeholder successfully",
     )?;
     ensure(
         server
@@ -446,7 +685,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     drop(core);
     credential_cleanup.delete_now()?;
-    println!("Native Qt sync worker/task recovery passed: outage retry, expired lease, active task protection, and completed task import after restart");
+    println!("Native Qt recovery passed: outage retry, active-lease recovery, persisted task reconciliation, and Qt-owned OpenWebUI generation kill/relaunch without replay");
     Ok(())
 }
 
@@ -592,6 +831,75 @@ fn wait_for_generation_state(
     }
 }
 
+fn wait_for_native_openwebui_generation(
+    database: &Path,
+    conversation_id: conversation_model::ConversationId,
+    child: &mut NativeApp,
+    timeout: Duration,
+) -> Result<conversation_model::MessageId, Box<dyn std::error::Error>> {
+    let expected_pid = child.0.id();
+    let deadline = Instant::now() + timeout;
+    loop {
+        let core = AppCore::open(database)?;
+        let conversation = core
+            .load_conversation(conversation_id)?
+            .ok_or("generation-smoke conversation disappeared")?;
+        if let Some(message) = conversation.messages.iter().rev().find(|message| {
+            message.role == MessageRole::Assistant
+                && message.generation_route() == Some(GenerationRoute::OpenWebUi)
+                && message.generation_state() == Some(GenerationState::Running)
+                && message.content_blocks
+                    == vec![ContentBlock::Text("Partial OpenWebUI response".into())]
+        }) {
+            let owner_pid = message
+                .generation_owner()
+                .and_then(|owner| owner.split('|').nth(1))
+                .and_then(|pid| pid.parse::<u32>().ok());
+            if owner_pid == Some(expected_pid) {
+                return Ok(message.id);
+            }
+        }
+        if let Some(exit) = child.0.try_wait()? {
+            return Err(format!(
+                "native app exited before persisting a Running OpenWebUI partial: {exit}"
+            )
+            .into());
+        }
+        if Instant::now() >= deadline {
+            return Err(
+                "native Qt child did not persist a Running OpenWebUI partial owned by its PID"
+                    .into(),
+            );
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn conversation_tree_signature(
+    conversation: &conversation_model::Conversation,
+    instance_key: &str,
+) -> Value {
+    let messages = conversation
+        .messages
+        .iter()
+        .map(|message| {
+            json!({
+                "id": message.id.to_string(),
+                "role": format!("{:?}", message.role),
+                "parent_id": message.parent_id.as_ref().map(ToString::to_string),
+                "remote_id": message.remote_mappings.get(instance_key),
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "active_tip": conversation.active_message_id.as_ref().map(ToString::to_string),
+        "sync_policy": format!("{:?}", conversation.sync_policy),
+        "sync_instance_id": conversation.sync_instance_id,
+        "remote_chat_id": conversation.remote_mappings.get(instance_key),
+        "messages": messages,
+    })
+}
+
 struct Profile {
     root: PathBuf,
     config: PathBuf,
@@ -656,26 +964,33 @@ impl Drop for CredentialCleanup {
 struct NativeApp(Child);
 impl NativeApp {
     fn spawn(binary: &Path, p: &Profile) -> Result<Self, Box<dyn std::error::Error>> {
-        Ok(Self(
-            Command::new(binary)
-                .env("HOME", &p.root)
-                .env("XDG_CONFIG_HOME", &p.config)
-                .env("XDG_DATA_HOME", &p.data)
-                .env("XDG_CACHE_HOME", p.root.join("cache"))
-                .env("XDG_STATE_HOME", p.root.join("state"))
-                .env("XDG_RUNTIME_DIR", &p.runtime)
-                .env("QT_QPA_PLATFORM", "offscreen")
-                .env("QT_QUICK_BACKEND", "software")
-                .env("QT_STYLE_OVERRIDE", "Fusion")
-                .env("OMARCHY_OWUI_PRESENTATION", "native")
-                .env("OMARCHY_OWUI_TEST_DISABLE_IPC", "1")
-                .env("OMARCHY_OWUI_TEST_SYNC_LEASE_MS", "800")
-                .env_remove("QT_QPA_PLATFORMTHEME")
-                .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()?,
-        ))
+        Self::spawn_with_args(binary, p, &[])
+    }
+    fn spawn_with_args(
+        binary: &Path,
+        p: &Profile,
+        args: &[String],
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let mut command = Command::new(binary);
+        command
+            .args(args)
+            .env("HOME", &p.root)
+            .env("XDG_CONFIG_HOME", &p.config)
+            .env("XDG_DATA_HOME", &p.data)
+            .env("XDG_CACHE_HOME", p.root.join("cache"))
+            .env("XDG_STATE_HOME", p.root.join("state"))
+            .env("XDG_RUNTIME_DIR", &p.runtime)
+            .env("QT_QPA_PLATFORM", "offscreen")
+            .env("QT_QUICK_BACKEND", "software")
+            .env("QT_STYLE_OVERRIDE", "Fusion")
+            .env("OMARCHY_OWUI_PRESENTATION", "native")
+            .env("OMARCHY_OWUI_TEST_DISABLE_IPC", "1")
+            .env("OMARCHY_OWUI_TEST_SYNC_LEASE_MS", "800")
+            .env_remove("QT_QPA_PLATFORMTHEME")
+            .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        Ok(Self(command.spawn()?))
     }
     fn kill(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         if self.0.try_wait()?.is_none() {
@@ -710,6 +1025,9 @@ struct MockServer {
     task_active: Arc<AtomicBool>,
     hold_next_update: Arc<AtomicBool>,
     release_held_update: Arc<AtomicBool>,
+    hold_next_completion: Arc<AtomicBool>,
+    release_held_completion: Arc<AtomicBool>,
+    held_streams: Arc<Mutex<Vec<JoinHandle<()>>>>,
     rx: mpsc::Receiver<Result<Event, String>>,
     worker: Option<JoinHandle<()>>,
 }
@@ -727,16 +1045,22 @@ impl MockServer {
         let task_active = Arc::new(AtomicBool::new(false));
         let hold_next_update = Arc::new(AtomicBool::new(false));
         let release_held_update = Arc::new(AtomicBool::new(false));
+        let hold_next_completion = Arc::new(AtomicBool::new(false));
+        let release_held_completion = Arc::new(AtomicBool::new(false));
+        let held_streams = Arc::new(Mutex::new(Vec::new()));
         let (tx, rx) = mpsc::channel::<Result<Event, String>>();
-        let (is_online, stop, recorded, hold, release) = (
+        let (is_online, stop, recorded, hold, release, hold_completion) = (
             online.clone(),
             stopped.clone(),
             events.clone(),
             hold_next_update.clone(),
             release_held_update.clone(),
+            hold_next_completion.clone(),
         );
         let server_current_chat = Arc::clone(&current_chat);
         let server_task_active = Arc::clone(&task_active);
+        let server_release_completion = Arc::clone(&release_held_completion);
+        let server_held_streams = Arc::clone(&held_streams);
         let worker = thread::spawn(move || {
             while !stop.load(Ordering::Acquire) {
                 let (mut stream, _) = match listener.accept() {
@@ -774,6 +1098,33 @@ impl MockServer {
                         json!([])
                     };
                     (200, json!({"task_ids": task_ids}).to_string(), false)
+                } else if method == "POST" && path == "/api/chat/completions" {
+                    let payload = match serde_json::from_str::<Value>(&body) {
+                        Ok(payload) => payload,
+                        Err(error) => {
+                            let _ =
+                                tx.send(Err(format!("mock completion JSON was invalid: {error}")));
+                            break;
+                        }
+                    };
+                    if payload["chat_id"].as_str() != Some(REMOTE_ID)
+                        || payload["model"].as_str() != Some("smoke-model")
+                        || payload["stream"] != true
+                    {
+                        let _ = tx.send(Err(
+                            "mock completion request did not match the synthetic chat/model".into(),
+                        ));
+                        break;
+                    }
+                    server_task_active.store(true, Ordering::Release);
+                    (
+                        200,
+                        format!(
+                            "data: {}\n\n",
+                            json!({"choices":[{"delta":{"content":"Partial OpenWebUI response"}}]})
+                        ),
+                        false,
+                    )
                 } else if method == "POST" && path == format!("/api/v1/chats/{REMOTE_ID}") {
                     if hold.swap(false, Ordering::AcqRel) {
                         (503, "{}".to_owned(), true)
@@ -818,10 +1169,26 @@ impl MockServer {
                         thread::sleep(Duration::from_millis(5));
                     }
                 }
-                let response_written = respond(&mut stream, status, &response);
+                let hold_completion_stream = event.method == "POST"
+                    && event.path == "/api/chat/completions"
+                    && hold_completion.swap(false, Ordering::AcqRel);
+                let response_written =
+                    if event.method == "POST" && event.path == "/api/chat/completions" {
+                        respond_sse(&mut stream, status, &response)
+                    } else {
+                        respond(&mut stream, status, &response)
+                    };
                 if let Some(event) = recorded.lock().unwrap().get_mut(event.sequence) {
                     event.response_attempted_at_ms = epoch_millis_if_available();
                     event.response_written = Some(response_written);
+                }
+                if hold_completion_stream && response_written {
+                    let release = Arc::clone(&server_release_completion);
+                    let stop = Arc::clone(&stop);
+                    let handler = thread::spawn(move || {
+                        hold_stream_until_peer_closes(stream, release, stop);
+                    });
+                    server_held_streams.lock().unwrap().push(handler);
                 }
             }
         });
@@ -834,6 +1201,9 @@ impl MockServer {
             task_active,
             hold_next_update,
             release_held_update,
+            hold_next_completion,
+            release_held_completion,
+            held_streams,
             rx,
             worker: Some(worker),
         })
@@ -856,6 +1226,10 @@ impl MockServer {
     }
     fn release_held_update(&self) {
         self.release_held_update.store(true, Ordering::Release);
+    }
+    fn hold_next_completion(&self) {
+        self.release_held_completion.store(false, Ordering::Release);
+        self.hold_next_completion.store(true, Ordering::Release);
     }
     fn events(&self) -> Vec<Event> {
         self.events.lock().unwrap().clone()
@@ -927,9 +1301,16 @@ impl MockServer {
     }
     fn stop(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         self.release_held_update.store(true, Ordering::Release);
+        self.release_held_completion.store(true, Ordering::Release);
         self.stopped.store(true, Ordering::Release);
         if let Some(worker) = self.worker.take() {
             worker.join().map_err(|_| "mock server panicked")?;
+        }
+        let handlers = std::mem::take(&mut *self.held_streams.lock().unwrap());
+        for handler in handlers {
+            handler
+                .join()
+                .map_err(|_| "held completion stream panicked")?;
         }
         Ok(())
     }
@@ -997,4 +1378,34 @@ fn respond(stream: &mut TcpStream, status: u16, body: &str) -> bool {
     };
     let response = format!("HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
     stream.write_all(response.as_bytes()).is_ok()
+}
+
+fn respond_sse(stream: &mut TcpStream, status: u16, body: &str) -> bool {
+    let response = format!(
+        "HTTP/1.1 {status} OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
+    );
+    stream.write_all(response.as_bytes()).is_ok()
+}
+
+fn hold_stream_until_peer_closes(
+    mut stream: TcpStream,
+    release: Arc<AtomicBool>,
+    stopped: Arc<AtomicBool>,
+) {
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+    let mut byte = [0_u8; 1];
+    while !release.load(Ordering::Acquire) && !stopped.load(Ordering::Acquire) {
+        match stream.read(&mut byte) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) => {}
+            Err(_) => break,
+        }
+    }
 }
