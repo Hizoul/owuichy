@@ -4281,6 +4281,7 @@ mod tests {
     const LIVE_TASK_CHILD_INSTANCE_ENV: &str = "OMARCHY_OWUI_LIVE_TASK_CHILD_INSTANCE";
     const LIVE_TASK_CHILD_CONVERSATION_ENV: &str = "OMARCHY_OWUI_LIVE_TASK_CHILD_CONVERSATION";
     const LIVE_TASK_CHILD_READY_ENV: &str = "OMARCHY_OWUI_LIVE_TASK_CHILD_READY";
+    const LIVE_TASK_CHILD_COMPLETE_ENV: &str = "OMARCHY_OWUI_LIVE_TASK_CHILD_COMPLETE";
 
     struct LiveCredentialCleanup(CredentialId);
 
@@ -4536,14 +4537,18 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires OWUI_API_KEY, live network, and unlocked Secret Service; creates/deletes one disposable chat"]
     async fn live_task_recovery_reconciles_after_generation_owner_process_is_killed() {
-        if std::env::var_os(LIVE_TASK_CHILD_DB_ENV).is_some() {
-            run_live_task_generation_child().await;
-            return;
-        }
+        run_live_task_process_probe(false).await;
+    }
 
+    #[tokio::test]
+    #[ignore = "requires OWUI_API_KEY, live network, and unlocked Secret Service; creates/deletes one disposable chat"]
+    async fn live_completed_task_content_imports_after_generation_owner_process_is_killed() {
+        run_live_task_process_probe(true).await;
+    }
+
+    async fn run_live_task_process_probe(import_completed_remote_answer: bool) {
         const MODEL: &str = "nemotron-3-nano:30b";
-        const TEST_NAME: &str =
-            "ui_backend::tests::live_task_recovery_reconciles_after_generation_owner_process_is_killed";
+        const TEST_NAME: &str = "ui_backend::tests::live_task_generation_child_process";
         let base_url =
             std::env::var("OWUI_BASE_URL").unwrap_or_else(|_| "https://chat.mmb2.click".into());
         let api_key = std::env::var("OWUI_API_KEY")
@@ -4640,12 +4645,25 @@ mod tests {
                     conversation_id.to_string(),
                 )
                 .env(LIVE_TASK_CHILD_READY_ENV, &ready_file)
+                .env(
+                    LIVE_TASK_CHILD_COMPLETE_ENV,
+                    if import_completed_remote_answer {
+                        "1"
+                    } else {
+                        "0"
+                    },
+                )
                 .stdout(Stdio::null())
                 .stderr(Stdio::inherit())
                 .spawn()
                 .unwrap(),
         );
-        let deadline = Instant::now() + Duration::from_secs(90);
+        let ready_timeout = if import_completed_remote_answer {
+            Duration::from_secs(240)
+        } else {
+            Duration::from_secs(90)
+        };
+        let deadline = Instant::now() + ready_timeout;
         while !ready_file.exists() && Instant::now() < deadline {
             if let Some(status) = child.0.try_wait().unwrap() {
                 panic!("live generation child exited before persisting partial output: {status}");
@@ -4715,8 +4733,69 @@ mod tests {
             .find(|message| message.id == assistant_id)
             .unwrap();
         assert_eq!(reconciled_assistant.content_blocks, partial);
+        let partial_text = partial
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<String>();
 
-        if status == "active" {
+        if import_completed_remote_answer {
+            assert_eq!(status, "inactive");
+            assert!(restarted
+                .openwebui_chat_task_ids(instance.id, conversation_id)
+                .await
+                .unwrap()
+                .is_empty());
+            let imported = restarted
+                .import_openwebui_chat(instance.id, remote_cleanup.chat_id.as_deref().unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                imported
+                    .messages
+                    .iter()
+                    .filter(|message| message.role == MessageRole::User)
+                    .count(),
+                2,
+                "the seed and one Search prompt should remain; restart must not replay the user's turn"
+            );
+            let imported_assistant = imported
+                .messages
+                .iter()
+                .find(|message| message.id == assistant_id)
+                .expect("exact-chat import should preserve the interrupted assistant identity");
+            let imported_text = imported_assistant
+                .content_blocks
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::Text(text) => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<String>();
+            assert!(!imported_text.trim().is_empty());
+            assert_ne!(imported_text, partial_text);
+            assert_eq!(
+                imported_assistant.generation_state(),
+                Some(GenerationState::Interrupted),
+                "the targeted importer updates remote content but does not finalize local generation state"
+            );
+            assert_eq!(
+                imported_assistant
+                    .metadata
+                    .get("openwebui.incomplete")
+                    .map(String::as_str),
+                Some("false")
+            );
+            assert_eq!(
+                imported_assistant
+                    .metadata
+                    .get("generation.remote_task_status")
+                    .map(String::as_str),
+                Some("inactive")
+            );
+        } else if status == "active" {
             let _stopped = restarted
                 .stop_openwebui_chat_task(instance.id, conversation_id)
                 .await
@@ -4757,9 +4836,19 @@ mod tests {
         remote_cleanup.chat_id = None;
     }
 
+    #[tokio::test]
+    #[ignore = "child process helper for the ignored live OpenWebUI task probes"]
+    async fn live_task_generation_child_process() {
+        if std::env::var_os(LIVE_TASK_CHILD_DB_ENV).is_some() {
+            run_live_task_generation_child().await;
+        }
+    }
+
     async fn run_live_task_generation_child() {
         const MODEL: &str = "nemotron-3-nano:30b";
         let database = std::env::var(LIVE_TASK_CHILD_DB_ENV).unwrap();
+        let wait_for_remote_completion =
+            std::env::var(LIVE_TASK_CHILD_COMPLETE_ENV).ok().as_deref() == Some("1");
         let instance_id =
             Uuid::parse_str(&std::env::var(LIVE_TASK_CHILD_INSTANCE_ENV).unwrap()).unwrap();
         let conversation_id = ConversationId(
@@ -4768,7 +4857,11 @@ mod tests {
         let ready_file = std::env::var(LIVE_TASK_CHILD_READY_ENV).unwrap();
         let mut app = AppCore::open(database).unwrap();
         let mut conversation = app.load_conversation(conversation_id).unwrap().unwrap();
-        let prompt = "Search the web for recent Rust async runtime developments, compare several sources, and write a detailed 1200-word analysis.";
+        let prompt = if wait_for_remote_completion {
+            "Search the web for one recent Rust async runtime development, cite sources, and write a concise summary of about 250 words."
+        } else {
+            "Search the web for recent Rust async runtime developments, compare several sources, and write a detailed 1200-word analysis."
+        };
         let parent_id = conversation.active_message_id;
         let user_id = app
             .append_message(
@@ -4836,11 +4929,37 @@ mod tests {
             partial,
         )
         .unwrap();
-        assert!(!app
-            .openwebui_chat_task_ids(instance_id, conversation_id)
+        if wait_for_remote_completion {
+            tokio::time::timeout(Duration::from_secs(180), async {
+                while let Some(delta) = stream.next().await {
+                    delta.expect("drain live OpenWebUI task to remote completion");
+                }
+            })
             .await
-            .unwrap()
-            .is_empty());
+            .expect("the real Search turn should complete within 180 seconds");
+            let task_deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                if app
+                    .openwebui_chat_task_ids(instance_id, conversation_id)
+                    .await
+                    .unwrap()
+                    .is_empty()
+                {
+                    break;
+                }
+                assert!(
+                    Instant::now() < task_deadline,
+                    "completed Search stream should leave no active remote task"
+                );
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        } else {
+            assert!(!app
+                .openwebui_chat_task_ids(instance_id, conversation_id)
+                .await
+                .unwrap()
+                .is_empty());
+        }
         std::fs::write(&ready_file, format!("{assistant_id}\n{owner}\n")).unwrap();
         std::future::pending::<()>().await;
     }
