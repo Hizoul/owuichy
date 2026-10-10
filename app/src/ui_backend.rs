@@ -4542,7 +4542,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires OWUI_API_KEY, live network, and unlocked Secret Service; creates/deletes one disposable chat"]
-    async fn live_completed_task_content_imports_after_generation_owner_process_is_killed() {
+    async fn live_completed_task_reconciliation_after_generation_owner_process_is_killed() {
         run_live_task_process_probe(true).await;
     }
 
@@ -4715,24 +4715,6 @@ mod tests {
             .any(|block| { matches!(block, ContentBlock::Text(text) if !text.trim().is_empty()) }));
         let partial = interrupted.content_blocks.clone();
 
-        let mut reconciled = restarted
-            .reconcile_openwebui_generation_tasks(instance.id, conversation_id)
-            .await
-            .unwrap();
-        let status = reconciled
-            .messages
-            .iter()
-            .find(|message| message.id == assistant_id)
-            .and_then(|message| message.metadata.get("generation.remote_task_status"))
-            .map(|status| status.as_str().to_owned())
-            .expect("reopened app should persist remote task status");
-        assert!(matches!(status.as_str(), "active" | "inactive"));
-        let reconciled_assistant = reconciled
-            .messages
-            .iter()
-            .find(|message| message.id == assistant_id)
-            .unwrap();
-        assert_eq!(reconciled_assistant.content_blocks, partial);
         let partial_text = partial
             .iter()
             .filter_map(|block| match block {
@@ -4742,18 +4724,17 @@ mod tests {
             .collect::<String>();
 
         if import_completed_remote_answer {
-            assert_eq!(status, "inactive");
+            let reconciled = restarted
+                .reconcile_openwebui_chat(instance.id, conversation_id)
+                .await
+                .unwrap();
             assert!(restarted
                 .openwebui_chat_task_ids(instance.id, conversation_id)
                 .await
                 .unwrap()
                 .is_empty());
-            let imported = restarted
-                .import_openwebui_chat(instance.id, remote_cleanup.chat_id.as_deref().unwrap())
-                .await
-                .unwrap();
             assert_eq!(
-                imported
+                reconciled
                     .messages
                     .iter()
                     .filter(|message| message.role == MessageRole::User)
@@ -4761,12 +4742,12 @@ mod tests {
                 2,
                 "the seed and one Search prompt should remain; restart must not replay the user's turn"
             );
-            let imported_assistant = imported
+            let completed_assistant = reconciled
                 .messages
                 .iter()
                 .find(|message| message.id == assistant_id)
-                .expect("exact-chat import should preserve the interrupted assistant identity");
-            let imported_text = imported_assistant
+                .expect("exact-chat reconciliation should preserve the assistant identity");
+            let completed_text = completed_assistant
                 .content_blocks
                 .iter()
                 .filter_map(|block| match block {
@@ -4774,60 +4755,75 @@ mod tests {
                     _ => None,
                 })
                 .collect::<String>();
-            assert!(!imported_text.trim().is_empty());
-            assert_ne!(imported_text, partial_text);
+            assert!(!completed_text.trim().is_empty());
+            assert_ne!(completed_text, partial_text);
             assert_eq!(
-                imported_assistant.generation_state(),
-                Some(GenerationState::Interrupted),
-                "the targeted importer updates remote content but does not finalize local generation state"
+                completed_assistant.generation_state(),
+                Some(GenerationState::Completed)
             );
             assert_eq!(
-                imported_assistant
+                completed_assistant
                     .metadata
                     .get("openwebui.incomplete")
                     .map(String::as_str),
                 Some("false")
             );
-            assert_eq!(
-                imported_assistant
-                    .metadata
-                    .get("generation.remote_task_status")
-                    .map(String::as_str),
-                Some("inactive")
-            );
-        } else if status == "active" {
-            let _stopped = restarted
-                .stop_openwebui_chat_task(instance.id, conversation_id)
-                .await
-                .unwrap();
-            let task_ids = restarted
-                .openwebui_chat_task_ids(instance.id, conversation_id)
-                .await
-                .unwrap();
-            assert!(task_ids.is_empty(), "the remote task should finish or stop");
-            reconciled = restarted
+            assert!(!completed_assistant
+                .metadata
+                .contains_key("generation.remote_task_status"));
+        } else {
+            let mut reconciled = restarted
                 .reconcile_openwebui_generation_tasks(instance.id, conversation_id)
                 .await
                 .unwrap();
-            let final_assistant = reconciled
+            let status = reconciled
+                .messages
+                .iter()
+                .find(|message| message.id == assistant_id)
+                .and_then(|message| message.metadata.get("generation.remote_task_status"))
+                .map(|status| status.as_str().to_owned())
+                .expect("reopened app should persist remote task status");
+            assert!(matches!(status.as_str(), "active" | "inactive"));
+            let reconciled_assistant = reconciled
                 .messages
                 .iter()
                 .find(|message| message.id == assistant_id)
                 .unwrap();
-            assert_eq!(
-                final_assistant
-                    .metadata
-                    .get("generation.remote_task_status")
-                    .map(String::as_str),
-                Some("inactive")
-            );
-            assert_eq!(final_assistant.content_blocks, partial);
-        } else {
-            assert!(restarted
-                .openwebui_chat_task_ids(instance.id, conversation_id)
-                .await
-                .unwrap()
-                .is_empty());
+            assert_eq!(reconciled_assistant.content_blocks, partial);
+            if status == "active" {
+                let _stopped = restarted
+                    .stop_openwebui_chat_task(instance.id, conversation_id)
+                    .await
+                    .unwrap();
+                let task_ids = restarted
+                    .openwebui_chat_task_ids(instance.id, conversation_id)
+                    .await
+                    .unwrap();
+                assert!(task_ids.is_empty(), "the remote task should finish or stop");
+                reconciled = restarted
+                    .reconcile_openwebui_generation_tasks(instance.id, conversation_id)
+                    .await
+                    .unwrap();
+                let final_assistant = reconciled
+                    .messages
+                    .iter()
+                    .find(|message| message.id == assistant_id)
+                    .unwrap();
+                assert_eq!(
+                    final_assistant
+                        .metadata
+                        .get("generation.remote_task_status")
+                        .map(String::as_str),
+                    Some("inactive")
+                );
+                assert_eq!(final_assistant.content_blocks, partial);
+            } else {
+                assert!(restarted
+                    .openwebui_chat_task_ids(instance.id, conversation_id)
+                    .await
+                    .unwrap()
+                    .is_empty());
+            }
         }
 
         delete_and_verify_live_chat(&client, remote_cleanup.chat_id.as_deref().unwrap())

@@ -383,21 +383,25 @@ fn start_task_reconciliation_server() -> (String, JoinHandle<Vec<String>>) {
     (format!("http://{address}"), worker)
 }
 
-fn start_completed_task_reconciliation_server() -> (String, JoinHandle<Vec<String>>) {
+fn start_completed_task_reconciliation_server(
+    include_chat_listing: bool,
+) -> (String, JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let worker = thread::spawn(move || {
         let initial = r#"{"id":"remote-chat-reconcile","chat":{"title":"Task recovery","history":{"currentId":"remote-user","messages":{"remote-user":{"id":"remote-user","parentId":null,"childrenIds":[],"role":"user","content":"Original prompt","timestamp":1700000000}}}}}"#;
         let completed = r#"{"id":"remote-chat-reconcile","chat":{"title":"Task recovery","history":{"currentId":"remote-assistant","messages":{"remote-user":{"id":"remote-user","parentId":null,"childrenIds":["remote-assistant"],"role":"user","content":"Original prompt","timestamp":1700000000},"remote-assistant":{"id":"remote-assistant","parentId":"remote-user","childrenIds":[],"role":"assistant","content":"Remote answer completed after restart","timestamp":1700000001,"done":true}}}}}"#;
-        let responses = [
-            ("GET /api/v1/chats/remote-chat-reconcile", initial),
-            ("GET /api/v1/chats/", r#"[{"id":"remote-chat-reconcile"}]"#),
+        let mut responses = vec![("GET /api/v1/chats/remote-chat-reconcile", initial)];
+        if include_chat_listing {
+            responses.push(("GET /api/v1/chats/", r#"[{"id":"remote-chat-reconcile"}]"#));
+        }
+        responses.extend([
             (
                 "GET /api/tasks/chat/remote-chat-reconcile",
                 r#"{"task_ids":[]}"#,
             ),
             ("GET /api/v1/chats/remote-chat-reconcile", completed),
-        ];
+        ]);
         let mut requests = Vec::new();
         for (expected, body) in responses {
             let (mut stream, _) = listener.accept().unwrap();
@@ -1239,7 +1243,7 @@ async fn reconciliation_marks_recovered_openwebui_generation_active_on_remote() 
 #[tokio::test]
 #[ignore = "requires an unlocked session Secret Service"]
 async fn reconciliation_imports_remote_completion_after_task_stops() {
-    let (base_url, server) = start_completed_task_reconciliation_server();
+    let (base_url, server) = start_completed_task_reconciliation_server(true);
     let (mut app, database_cleanup, _credential_cleanup, instance_id) =
         app_with_instance(&base_url);
     let mut conversation = app
@@ -1297,6 +1301,77 @@ async fn reconciliation_imports_remote_completion_after_task_stops() {
         Some(GenerationState::Completed)
     );
     assert!(requests[2].starts_with("GET /api/tasks/chat/remote-chat-reconcile "));
+    assert!(requests.iter().all(|request| !request.starts_with("POST ")));
+}
+
+#[tokio::test]
+#[ignore = "requires an unlocked session Secret Service"]
+async fn reconcile_one_chat_imports_remote_completion_without_listing_other_chats() {
+    let (base_url, server) = start_completed_task_reconciliation_server(false);
+    let (mut app, database_cleanup, _credential_cleanup, instance_id) =
+        app_with_instance(&base_url);
+    let mut conversation = app
+        .import_openwebui_chat(instance_id, "remote-chat-reconcile")
+        .await
+        .unwrap();
+    let parent_id = conversation.active_message_id;
+    let assistant_id = app
+        .append_message(
+            &mut conversation,
+            parent_id,
+            MessageRole::Assistant,
+            vec![ContentBlock::Text("partial remote answer".into())],
+            None,
+            None,
+        )
+        .unwrap();
+    conversation
+        .messages
+        .last_mut()
+        .unwrap()
+        .remote_mappings
+        .insert(instance_id.to_string(), "remote-assistant".into());
+    app.start_generation(
+        &mut conversation,
+        assistant_id,
+        GenerationRoute::OpenWebUi,
+        "dead-owner",
+    )
+    .unwrap();
+    let mut repository = SqliteRepository::open(&database_cleanup.0).unwrap();
+    let item = repository
+        .claim_next_sync(&instance_id.to_string(), i64::MAX - 10_000, 1_000)
+        .unwrap()
+        .unwrap();
+    repository.mark_sync_completed(&item).unwrap();
+    assert_eq!(app.recover_stale_generations(|_| false).unwrap(), 1);
+
+    let reconciled = app
+        .reconcile_openwebui_chat(instance_id, conversation.id)
+        .await
+        .unwrap();
+    let requests = server.join().unwrap();
+    let assistant = reconciled
+        .messages
+        .iter()
+        .find(|message| message.id == assistant_id)
+        .unwrap();
+
+    assert_eq!(
+        assistant.content_blocks,
+        vec![ContentBlock::Text(
+            "Remote answer completed after restart".into()
+        )]
+    );
+    assert_eq!(
+        assistant.generation_state(),
+        Some(GenerationState::Completed)
+    );
+    assert!(requests[1].starts_with("GET /api/tasks/chat/remote-chat-reconcile "));
+    assert!(requests[2].starts_with("GET /api/v1/chats/remote-chat-reconcile "));
+    assert!(requests
+        .iter()
+        .all(|request| !request.starts_with("GET /api/v1/chats/ ")));
     assert!(requests.iter().all(|request| !request.starts_with("POST ")));
 }
 

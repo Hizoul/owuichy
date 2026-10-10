@@ -995,29 +995,69 @@ impl AppCore {
         &mut self,
         instance_id: Uuid,
     ) -> Result<Vec<Conversation>, AppCoreError> {
+        self.reconcile_openwebui_chats_scoped(instance_id, None)
+            .await
+    }
+
+    /// Reconcile one already-mapped conversation without enumerating remote history.
+    ///
+    /// This updates task status, imports a completed remote response, and applies the
+    /// same conflict/base checks as full history reconciliation. It does not discover
+    /// other chats or classify a missing remote chat as a deletion.
+    pub async fn reconcile_openwebui_chat(
+        &mut self,
+        instance_id: Uuid,
+        conversation_id: ConversationId,
+    ) -> Result<Conversation, AppCoreError> {
+        self.reconcile_openwebui_chats_scoped(instance_id, Some(conversation_id))
+            .await?;
+        self.repository
+            .load_conversation(conversation_id)?
+            .ok_or(AppCoreError::ConversationNotFound(conversation_id))
+    }
+
+    async fn reconcile_openwebui_chats_scoped(
+        &mut self,
+        instance_id: Uuid,
+        target_conversation: Option<ConversationId>,
+    ) -> Result<Vec<Conversation>, AppCoreError> {
         let instance = self
             .repository
             .load_openwebui_instance(instance_id)?
             .ok_or(AppCoreError::OpenWebUiInstanceNotFound(instance_id))?;
         let client = self.openwebui_client_for_instance(&instance)?;
-        let remote_chats = client.list_chats().await?;
         let instance_key = instance_id.to_string();
-        let remote_chat_ids = remote_chats
-            .iter()
-            .map(|chat| {
-                chat.get("id")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                    .ok_or(omarchy_owui_openwebui_protocol::OpenWebUiError::MissingRemoteChatId)
-            })
-            .collect::<Result<HashSet<_>, _>>()?;
+        let remote_chat_ids = if let Some(conversation_id) = target_conversation.as_ref() {
+            let conversation = self
+                .repository
+                .load_conversation(*conversation_id)?
+                .ok_or(AppCoreError::ConversationNotFound(*conversation_id))?;
+            if conversation.sync_policy != SyncPolicy::Synced
+                || conversation.sync_instance_id.as_deref() != Some(instance_key.as_str())
+            {
+                return Err(AppCoreError::SyncPolicyDoesNotAllowUpload);
+            }
+            let remote_chat_id = conversation
+                .remote_mappings
+                .get(&instance_key)
+                .ok_or(AppCoreError::OpenWebUiChatNotSynchronized)?;
+            vec![remote_chat_id.clone()]
+        } else {
+            client
+                .list_chats()
+                .await?
+                .iter()
+                .map(|chat| {
+                    chat.get("id")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        .ok_or(omarchy_owui_openwebui_protocol::OpenWebUiError::MissingRemoteChatId)
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let remote_chat_id_set = remote_chat_ids.iter().cloned().collect::<HashSet<_>>();
         let mut reconciled = Vec::new();
-        for remote_chat in remote_chats {
-            let remote_chat_id = remote_chat
-                .get("id")
-                .and_then(Value::as_str)
-                .ok_or(omarchy_owui_openwebui_protocol::OpenWebUiError::MissingRemoteChatId)?
-                .to_owned();
+        for remote_chat_id in remote_chat_ids {
             let existing = self
                 .repository
                 .load_conversation_by_remote_mapping(&instance_key, &remote_chat_id)?;
@@ -1243,10 +1283,13 @@ impl AppCore {
                 );
             }
         }
-        for conversation_id in self
-            .repository
-            .list_synced_conversation_ids_for_instance(&instance_key)?
-        {
+        let conversation_ids = match target_conversation {
+            Some(conversation_id) => vec![conversation_id],
+            None => self
+                .repository
+                .list_synced_conversation_ids_for_instance(&instance_key)?,
+        };
+        for conversation_id in conversation_ids {
             let Some(conversation) = self.repository.load_conversation(conversation_id)? else {
                 continue;
             };
@@ -1258,7 +1301,7 @@ impl AppCore {
             let Some(remote_chat_id) = conversation.remote_mappings.get(&instance_key) else {
                 continue;
             };
-            if remote_chat_ids.contains(remote_chat_id) {
+            if remote_chat_id_set.contains(remote_chat_id) {
                 continue;
             }
             let remote_chat_exists = client.get_chat_if_exists(remote_chat_id).await?.is_some();
