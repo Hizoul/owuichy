@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 const REMOTE_ID: &str = "native-worker-recovery-chat";
+const AMBIGUOUS_REMOTE_ID: &str = "native-ambiguous-create-chat";
 const INITIAL_CHAT: &str = r#"{"id":"native-worker-recovery-chat","chat":{"title":"Remote baseline","history":{"currentId":"remote-user","messages":{"remote-user":{"id":"remote-user","parentId":null,"childrenIds":[],"role":"user","content":"Keep this prompt","timestamp":1700000000}}}}}"#;
 const LOCAL_TITLE: &str = "Local edit awaiting sync";
 const LEASE_RECOVERY_TITLE: &str = "Local edit recovered after lease expiry";
@@ -467,7 +468,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         active_restart_response.response_written == Some(true),
         "active-task status should reach the restarted Qt app",
     )?;
-    wait_for_generation_state(
+    if let Err(error) = wait_for_generation_state(
         &database,
         GenerationExpectation {
             conversation_id,
@@ -478,7 +479,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         },
         &mut active_restart,
         Duration::from_secs(15),
-    )?;
+    ) {
+        let requests = server
+            .events()
+            .into_iter()
+            .skip(active_restart_start)
+            .map(|event| {
+                (
+                    event.sequence,
+                    event.method,
+                    event.path,
+                    event.planned_status,
+                    event.task_active,
+                    event.response_written,
+                )
+            })
+            .collect::<Vec<_>>();
+        return Err(format!("{error}; active restart requests: {requests:?}").into());
+    }
     let active_recovered = AppCore::open(&database)?
         .load_conversation(conversation_id)?
         .ok_or("active-task restart lost its conversation")?;
@@ -510,11 +528,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .collect::<Vec<_>>();
     ensure(
         !active_restart_events.iter().any(|event| {
-            event.sequence > active_restart_task.sequence
-                && event.method == "GET"
-                && event.path == format!("/api/v1/chats/{REMOTE_ID}")
+            event.method == "GET" && event.path == format!("/api/v1/chats/{REMOTE_ID}")
         }),
-        "active remote task must defer chat readback after task discovery",
+        "active remote task must defer all chat readback until task completion is confirmed",
     )?;
     ensure(
         !active_restart_events
@@ -550,7 +566,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         inactive_restart_response.response_written == Some(true),
         "inactive-task status should reach the restarted Qt app",
     )?;
-    wait_for_generation_state(
+    if let Err(error) = wait_for_generation_state(
         &database,
         GenerationExpectation {
             conversation_id,
@@ -561,7 +577,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         },
         &mut inactive_restart,
         Duration::from_secs(20),
-    )?;
+    ) {
+        let requests = server
+            .events()
+            .into_iter()
+            .skip(inactive_restart_start)
+            .map(|event| {
+                (
+                    event.sequence,
+                    event.method,
+                    event.path,
+                    event.planned_status,
+                    event.task_active,
+                    event.response_written,
+                )
+            })
+            .collect::<Vec<_>>();
+        return Err(format!("{error}; inactive restart requests: {requests:?}").into());
+    }
     let inactive_recovered = AppCore::open(&database)?
         .load_conversation(conversation_id)?
         .ok_or("inactive-task restart lost its conversation")?;
@@ -606,6 +639,136 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             == 1,
         "the Qt-owned OpenWebUI completion must never be replayed after either restart",
     )?;
+
+    let mut create_core = AppCore::open(&database)?;
+    let mut ambiguous_conversation =
+        create_core.create_conversation("Ambiguous remote create crash probe")?;
+    create_core.append_message(
+        &mut ambiguous_conversation,
+        None,
+        MessageRole::User,
+        vec![ContentBlock::Text(
+            "Preserve this conversation after an uncertain create".into(),
+        )],
+        None,
+        None,
+    )?;
+    let ambiguous_conversation = create_core.set_conversation_sync_policy(
+        ambiguous_conversation.id,
+        SyncPolicy::Synced,
+        Some(instance.id),
+    )?;
+    let ambiguous_conversation_id = ambiguous_conversation.id;
+    drop(create_core);
+
+    server.hold_next_create();
+    let ambiguous_create_start = server.event_count();
+    let mut ambiguous_create_worker = NativeApp::spawn_with_lease(&binary, &profile, 3_000)?;
+    let create_request = server.wait_for_request(
+        ambiguous_create_start,
+        "POST",
+        "/api/v1/chats/new",
+        &mut ambiguous_create_worker,
+        Duration::from_secs(20),
+    )?;
+    ensure(
+        create_request.planned_status == 200,
+        "loopback server should accept the ambiguous remote create",
+    )?;
+    let accepted_remote_chat = server
+        .accepted_remote_create()
+        .ok_or("loopback server did not retain the accepted remote chat")?;
+    ensure(
+        accepted_remote_chat.get("id").and_then(Value::as_str) == Some(AMBIGUOUS_REMOTE_ID),
+        "mock create should be accepted before its response is held",
+    )?;
+    let create_queue = AppCore::open(&database)?
+        .openwebui_sync_status(instance.id, ambiguous_conversation_id)?
+        .ok_or("ambiguous create queue item disappeared")?;
+    ensure(
+        create_queue.state == SyncQueueState::Processing,
+        "Qt worker should remain Processing while the create response is held",
+    )?;
+    let create_lease_until_ms = create_queue
+        .lease_until_ms
+        .ok_or("held create has no processing lease")?;
+    ensure(
+        epoch_millis()? < create_lease_until_ms,
+        "held create response should be observed before lease expiry",
+    )?;
+    ensure(
+        SqliteRepository::open(&database)?.remote_create_started(create_queue.id)?,
+        "Qt worker should persist the remote-create marker before POST",
+    )?;
+    ambiguous_create_worker.kill()?;
+    wait_for_lease_expiry(
+        &database,
+        instance.id,
+        ambiguous_conversation_id,
+        create_lease_until_ms,
+        Duration::from_secs(5),
+    )?;
+    server.release_held_create();
+    let lost_create_response =
+        server.wait_for_response(create_request.sequence, Duration::from_secs(5))?;
+    ensure(
+        lost_create_response
+            .response_attempted_at_ms
+            .is_some_and(|attempted| attempted >= create_lease_until_ms),
+        "mock should release the accepted create response only after Qt death and lease expiry",
+    )?;
+
+    let recovery_start = server.event_count();
+    let mut create_restarted = NativeApp::spawn(&binary, &profile)?;
+    wait_for_state(
+        &database,
+        instance.id,
+        ambiguous_conversation_id,
+        SyncQueueState::Conflict,
+        &mut create_restarted,
+        Duration::from_secs(30),
+    )?;
+    create_restarted.kill()?;
+    let recovered_create = AppCore::open(&database)?
+        .openwebui_sync_status(instance.id, ambiguous_conversation_id)?
+        .ok_or("ambiguous create recovery lost its queue item")?;
+    ensure(
+        recovered_create.id == create_queue.id
+            && recovered_create.state == SyncQueueState::Conflict
+            && recovered_create
+                .last_error
+                .as_deref()
+                .is_some_and(|error| error.contains("outcome is unknown")),
+        "ordinary Qt restart should quarantine the ambiguous create as Conflict",
+    )?;
+    ensure(
+        SqliteRepository::open(&database)?.remote_create_started(create_queue.id)?,
+        "conflict recovery should retain the durable remote-create marker",
+    )?;
+    let preserved_create = AppCore::open(&database)?
+        .load_conversation(ambiguous_conversation_id)?
+        .ok_or("ambiguous create recovery lost local conversation")?;
+    ensure(
+        preserved_create.remote_mappings.is_empty()
+            && preserved_create.messages.len() == 1
+            && preserved_create.messages[0].content_blocks
+                == vec![ContentBlock::Text(
+                    "Preserve this conversation after an uncertain create".into(),
+                )],
+        "ambiguous create recovery should preserve local content without guessing a mapping",
+    )?;
+    let create_posts = server
+        .events()
+        .into_iter()
+        .filter(|event| event.method == "POST" && event.path == "/api/v1/chats/new")
+        .collect::<Vec<_>>();
+    ensure(
+        create_posts.len() == 1
+            && server.accepted_remote_create().is_some()
+            && create_posts[0].sequence < recovery_start,
+        "recovery must not POST a second remote chat after the accepted response is lost",
+    )?;
+
     server.stop()?;
 
     let updates = server
@@ -647,8 +810,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         server
             .events()
             .iter()
-            .all(|event| event.path != "/api/v1/chats/new"),
-        "mapped retry must not create another chat",
+            .filter(|event| event.method == "POST" && event.path == "/api/v1/chats/new")
+            .count()
+            == 1,
+        "ambiguous-create restart must not issue a second chat create",
     )?;
     let core = AppCore::open(&database)?;
     let recovered = core
@@ -685,7 +850,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     drop(core);
     credential_cleanup.delete_now()?;
-    println!("Native Qt recovery passed: outage retry, active-lease recovery, persisted task reconciliation, and Qt-owned OpenWebUI generation kill/relaunch without replay");
+    println!("Native Qt recovery passed: outage retry, active-lease recovery, persisted task reconciliation, Qt-owned OpenWebUI generation kill/relaunch without replay, and ambiguous remote-create quarantine after an accepted response is lost");
     Ok(())
 }
 
@@ -966,10 +1131,25 @@ impl NativeApp {
     fn spawn(binary: &Path, p: &Profile) -> Result<Self, Box<dyn std::error::Error>> {
         Self::spawn_with_args(binary, p, &[])
     }
+    fn spawn_with_lease(
+        binary: &Path,
+        p: &Profile,
+        lease_ms: u64,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::spawn_with_args_and_lease(binary, p, &[], lease_ms)
+    }
     fn spawn_with_args(
         binary: &Path,
         p: &Profile,
         args: &[String],
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::spawn_with_args_and_lease(binary, p, args, 800)
+    }
+    fn spawn_with_args_and_lease(
+        binary: &Path,
+        p: &Profile,
+        args: &[String],
+        lease_ms: u64,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut command = Command::new(binary);
         command
@@ -985,7 +1165,7 @@ impl NativeApp {
             .env("QT_STYLE_OVERRIDE", "Fusion")
             .env("OMARCHY_OWUI_PRESENTATION", "native")
             .env("OMARCHY_OWUI_TEST_DISABLE_IPC", "1")
-            .env("OMARCHY_OWUI_TEST_SYNC_LEASE_MS", "800")
+            .env("OMARCHY_OWUI_TEST_SYNC_LEASE_MS", lease_ms.to_string())
             .env_remove("QT_QPA_PLATFORMTHEME")
             .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
             .stdout(Stdio::null())
@@ -1022,9 +1202,12 @@ struct MockServer {
     stopped: Arc<AtomicBool>,
     events: Arc<Mutex<Vec<Event>>>,
     current_chat: Arc<Mutex<Value>>,
+    accepted_remote_chats: Arc<Mutex<Vec<Value>>>,
     task_active: Arc<AtomicBool>,
     hold_next_update: Arc<AtomicBool>,
     release_held_update: Arc<AtomicBool>,
+    hold_next_create: Arc<AtomicBool>,
+    release_held_create: Arc<AtomicBool>,
     hold_next_completion: Arc<AtomicBool>,
     release_held_completion: Arc<AtomicBool>,
     held_streams: Arc<Mutex<Vec<JoinHandle<()>>>>,
@@ -1042,23 +1225,29 @@ impl MockServer {
         let current_chat = Arc::new(Mutex::new(
             serde_json::from_str::<Value>(INITIAL_CHAT).unwrap(),
         ));
+        let accepted_remote_chats = Arc::new(Mutex::new(Vec::new()));
         let task_active = Arc::new(AtomicBool::new(false));
         let hold_next_update = Arc::new(AtomicBool::new(false));
         let release_held_update = Arc::new(AtomicBool::new(false));
+        let hold_next_create = Arc::new(AtomicBool::new(false));
+        let release_held_create = Arc::new(AtomicBool::new(false));
         let hold_next_completion = Arc::new(AtomicBool::new(false));
         let release_held_completion = Arc::new(AtomicBool::new(false));
         let held_streams = Arc::new(Mutex::new(Vec::new()));
         let (tx, rx) = mpsc::channel::<Result<Event, String>>();
-        let (is_online, stop, recorded, hold, release, hold_completion) = (
+        let (is_online, stop, recorded, hold, release, hold_completion, hold_create) = (
             online.clone(),
             stopped.clone(),
             events.clone(),
             hold_next_update.clone(),
             release_held_update.clone(),
             hold_next_completion.clone(),
+            hold_next_create.clone(),
         );
         let server_current_chat = Arc::clone(&current_chat);
+        let server_accepted_remote_chats = Arc::clone(&accepted_remote_chats);
         let server_task_active = Arc::clone(&task_active);
+        let server_release_create = Arc::clone(&release_held_create);
         let server_release_completion = Arc::clone(&release_held_completion);
         let server_held_streams = Arc::clone(&held_streams);
         let worker = thread::spawn(move || {
@@ -1098,6 +1287,29 @@ impl MockServer {
                         json!([])
                     };
                     (200, json!({"task_ids": task_ids}).to_string(), false)
+                } else if method == "POST" && path == "/api/v1/chats/new" {
+                    if is_online.load(Ordering::Acquire) {
+                        let payload = match serde_json::from_str::<Value>(&body) {
+                            Ok(payload) => payload,
+                            Err(error) => {
+                                let _ =
+                                    tx.send(Err(format!("mock create JSON was invalid: {error}")));
+                                break;
+                            }
+                        };
+                        let remote_chat = json!({
+                            "id": AMBIGUOUS_REMOTE_ID,
+                            "chat": payload["chat"].clone(),
+                        });
+                        server_accepted_remote_chats
+                            .lock()
+                            .unwrap()
+                            .push(remote_chat.clone());
+                        let hold_response = hold_create.swap(false, Ordering::AcqRel);
+                        (200, remote_chat.to_string(), hold_response)
+                    } else {
+                        (503, "{}".to_owned(), false)
+                    }
                 } else if method == "POST" && path == "/api/chat/completions" {
                     let payload = match serde_json::from_str::<Value>(&body) {
                         Ok(payload) => payload,
@@ -1165,7 +1377,14 @@ impl MockServer {
                 };
                 let _ = tx.send(Ok(event.clone()));
                 if hold_response {
-                    while !release.load(Ordering::Acquire) && !stop.load(Ordering::Acquire) {
+                    let response_release =
+                        if event.method == "POST" && event.path == "/api/v1/chats/new" {
+                            &server_release_create
+                        } else {
+                            &release
+                        };
+                    while !response_release.load(Ordering::Acquire) && !stop.load(Ordering::Acquire)
+                    {
                         thread::sleep(Duration::from_millis(5));
                     }
                 }
@@ -1198,9 +1417,12 @@ impl MockServer {
             stopped,
             events,
             current_chat,
+            accepted_remote_chats,
             task_active,
             hold_next_update,
             release_held_update,
+            hold_next_create,
+            release_held_create,
             hold_next_completion,
             release_held_completion,
             held_streams,
@@ -1227,6 +1449,13 @@ impl MockServer {
     fn release_held_update(&self) {
         self.release_held_update.store(true, Ordering::Release);
     }
+    fn hold_next_create(&self) {
+        self.release_held_create.store(false, Ordering::Release);
+        self.hold_next_create.store(true, Ordering::Release);
+    }
+    fn release_held_create(&self) {
+        self.release_held_create.store(true, Ordering::Release);
+    }
     fn hold_next_completion(&self) {
         self.release_held_completion.store(false, Ordering::Release);
         self.hold_next_completion.store(true, Ordering::Release);
@@ -1236,6 +1465,9 @@ impl MockServer {
     }
     fn current_chat(&self) -> Value {
         self.current_chat.lock().unwrap().clone()
+    }
+    fn accepted_remote_create(&self) -> Option<Value> {
+        self.accepted_remote_chats.lock().unwrap().first().cloned()
     }
     fn event_count(&self) -> usize {
         self.events.lock().unwrap().len()
@@ -1278,7 +1510,26 @@ impl MockServer {
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err(format!("timed out waiting for {method} {path}").into());
+                let observed = self
+                    .events()
+                    .into_iter()
+                    .filter(|event| event.sequence >= after_sequence)
+                    .map(|event| {
+                        (
+                            event.sequence,
+                            event.method,
+                            event.path,
+                            event.planned_status,
+                            event.task_active,
+                            event.response_attempted_at_ms,
+                            event.response_written,
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                return Err(format!(
+                    "timed out waiting for {method} {path}; observed requests: {observed:?}"
+                )
+                .into());
             }
             match self
                 .rx
@@ -1301,6 +1552,7 @@ impl MockServer {
     }
     fn stop(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         self.release_held_update.store(true, Ordering::Release);
+        self.release_held_create.store(true, Ordering::Release);
         self.release_held_completion.store(true, Ordering::Release);
         self.stopped.store(true, Ordering::Release);
         if let Some(worker) = self.worker.take() {

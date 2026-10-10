@@ -23,6 +23,13 @@ use uuid::Uuid;
 static ACTIVE_CANCEL: OnceLock<Mutex<Option<tokio::sync::watch::Sender<bool>>>> = OnceLock::new();
 static PENDING_TEXT_ATTACHMENTS: OnceLock<Mutex<HashMap<ConversationId, Vec<TextAttachment>>>> =
     OnceLock::new();
+#[derive(Default)]
+struct StartupGenerationRecoveryState {
+    history_loaded: bool,
+    recovered_generations: usize,
+}
+static STARTUP_GENERATION_RECOVERY: OnceLock<Mutex<StartupGenerationRecoveryState>> =
+    OnceLock::new();
 
 const MAX_PENDING_TEXT_ATTACHMENTS: usize = 8;
 const MAX_PENDING_TEXT_ATTACHMENT_BYTES: usize = 1024 * 1024;
@@ -837,9 +844,7 @@ impl qobject::AppBackend {
             let loaded = (|| {
                 let path = database_file()?;
                 let mut app = AppCore::open(path).map_err(|error| error.to_string())?;
-                let recovered_generations = app
-                    .recover_stale_generations(generation_owner_is_alive)
-                    .map_err(|error| error.to_string())?;
+                let _ = recover_startup_generations(&mut app)?;
                 let mut conversations = app
                     .list_conversations(201)
                     .map_err(|error| error.to_string())?;
@@ -878,30 +883,21 @@ impl qobject::AppBackend {
                     states,
                     profiles.into_iter().next(),
                     title_refresh_targets,
-                    recovered_generations,
                     history_has_more,
                 ))
             })();
 
-            let (
-                app,
-                titles,
-                ids,
-                states,
-                profile,
-                title_refresh_targets,
-                recovered_generations,
-                history_has_more,
-            ) = match loaded {
-                Ok(loaded) => loaded,
-                Err(error) => {
-                    let _ = qt_thread.queue(move |mut backend| {
-                        backend.as_mut().set_busy(false);
-                        backend.as_mut().set_status(QString::from(error.as_str()));
-                    });
-                    return;
-                }
-            };
+            let (app, titles, ids, states, profile, title_refresh_targets, history_has_more) =
+                match loaded {
+                    Ok(loaded) => loaded,
+                    Err(error) => {
+                        let _ = qt_thread.queue(move |mut backend| {
+                            backend.as_mut().set_busy(false);
+                            backend.as_mut().set_status(QString::from(error.as_str()));
+                        });
+                        return;
+                    }
+                };
 
             let profile_for_ui = profile.clone();
             let _ = qt_thread.queue(move |mut backend| {
@@ -916,6 +912,7 @@ impl qobject::AppBackend {
                 backend
                     .as_mut()
                     .set_conversation_history_has_more(history_has_more);
+                let recovered_generations = take_startup_recovered_generations();
                 let recovery_note = (recovered_generations > 0).then(|| {
                     format!(
                         "{} interrupted response(s) recovered; partial output preserved. No prompt was replayed.",
@@ -1227,6 +1224,10 @@ impl qobject::AppBackend {
                         let worker_qt_thread = qt_thread.clone();
                         start_sync_worker(instance_id, move |conversation_id, state, snapshot| {
                             let _ = worker_qt_thread.queue(move |mut backend| {
+                                if conversation_id == "__generation_recovery__" {
+                                    backend.as_mut().set_status(QString::from(state.as_str()));
+                                    return;
+                                }
                                 if let Some(snapshot) = snapshot {
                                     apply_conversation_list_snapshot(backend.as_mut(), snapshot, &[]);
                                 }
@@ -1409,6 +1410,10 @@ impl qobject::AppBackend {
                 let worker_qt_thread = qt_thread.clone();
                 start_sync_worker(instance_id, move |conversation_id, state, snapshot| {
                     let _ = worker_qt_thread.queue(move |mut backend| {
+                        if conversation_id == "__generation_recovery__" {
+                            backend.as_mut().set_status(QString::from(state.as_str()));
+                            return;
+                        }
                         if let Some(snapshot) = snapshot {
                             apply_conversation_list_snapshot(backend.as_mut(), snapshot, &[]);
                         }
@@ -3453,6 +3458,29 @@ fn sync_worker_lease_duration_ms() -> i64 {
     SYNC_WORKER_LEASE_DURATION_MS
 }
 
+fn recover_startup_generations(app: &mut AppCore) -> Result<usize, String> {
+    let mut state = STARTUP_GENERATION_RECOVERY
+        .get_or_init(|| Mutex::new(StartupGenerationRecoveryState::default()))
+        .lock()
+        .map_err(|_| "startup generation recovery lock poisoned".to_owned())?;
+    let recovered = app
+        .recover_stale_generations(generation_owner_is_alive)
+        .map_err(|error| error.to_string())?;
+    if !state.history_loaded {
+        state.recovered_generations = state.recovered_generations.saturating_add(recovered);
+    }
+    Ok(recovered)
+}
+
+fn take_startup_recovered_generations() -> usize {
+    let mut state = STARTUP_GENERATION_RECOVERY
+        .get_or_init(|| Mutex::new(StartupGenerationRecoveryState::default()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    state.history_loaded = true;
+    std::mem::take(&mut state.recovered_generations)
+}
+
 fn start_sync_worker<F>(instance_id: Uuid, mut notify: F)
 where
     F: FnMut(String, String, Option<ConversationListSnapshot>) + Send + 'static,
@@ -3469,19 +3497,29 @@ where
     }
     let lease_duration_ms = sync_worker_lease_duration_ms();
     thread::spawn(move || {
-        let (mut app, runtime) = retry_sync_worker_startup(
+        let (mut app, runtime, recovered_generations) = retry_sync_worker_startup(
             || {
-                let app = database_file()
+                let mut app = database_file()
                     .and_then(|path| AppCore::open(path).map_err(|error| error.to_string()))?;
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .map_err(|error| error.to_string())?;
-                Ok((app, runtime))
+                let recovered_generations = recover_startup_generations(&mut app)?;
+                Ok((app, runtime, recovered_generations))
             },
             |_| notify(String::new(), "Error".into(), None),
             thread::sleep,
         );
+        if recovered_generations > 0 {
+            notify(
+                "__generation_recovery__".into(),
+                format!(
+                    "{recovered_generations} interrupted response(s) recovered; partial output preserved. No prompt was replayed."
+                ),
+                None,
+            );
+        }
         let mut last_discovery = None;
         loop {
             let now = Instant::now();
