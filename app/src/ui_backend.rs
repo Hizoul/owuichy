@@ -4149,17 +4149,24 @@ mod tests {
         generation_owner_is_alive, integration_enabled, is_bar_activation, merge_conversation_rows,
         new_conversation_defaults, next_or_cancel_or_deadline, parse_omarchy_palette,
         parse_test_sync_worker_lease_ms, pending_text_attachments, read_text_attachment,
-        render_message, retry_sync_worker_startup, should_discover_remote_chats,
-        stage_text_attachment, AppCore, StreamUpdateCadence, StreamWait,
-        MAX_PENDING_TEXT_ATTACHMENTS, MAX_TEXT_ATTACHMENT_BYTES,
+        recover_startup_generations, render_message, retry_sync_worker_startup,
+        should_discover_remote_chats, stage_text_attachment, AppCore, StreamUpdateCadence,
+        StreamWait, SyncQueueState, MAX_PENDING_TEXT_ATTACHMENTS, MAX_TEXT_ATTACHMENT_BYTES,
     };
     use conversation_model::{
-        ContentBlock, ConversationId, GenerationRoute, GenerationState, Message, MessageId,
-        MessageRole, Source, SyncPolicy, TextAttachment,
+        ContentBlock, Conversation, ConversationId, GenerationRoute, GenerationState, Message,
+        MessageId, MessageRole, Source, SyncPolicy, TextAttachment,
     };
-    use std::collections::BTreeMap;
+    use futures_util::StreamExt;
+    use omarchy_owui_openwebui_protocol::{
+        to_openwebui_chat, OpenWebUiAuth, OpenWebUiClient, OpenWebUiError,
+    };
+    use omarchy_owui_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
+    use serde_json::{json, Value};
+    use std::collections::{BTreeMap, HashMap};
     use std::path::PathBuf;
     use std::process::{Child, Command, Stdio};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
     use uuid::Uuid;
 
@@ -4267,6 +4274,74 @@ mod tests {
         fn drop(&mut self) {
             let _ = self.0.kill();
             let _ = self.0.wait();
+        }
+    }
+
+    const LIVE_TASK_CHILD_DB_ENV: &str = "OMARCHY_OWUI_LIVE_TASK_CHILD_DB";
+    const LIVE_TASK_CHILD_INSTANCE_ENV: &str = "OMARCHY_OWUI_LIVE_TASK_CHILD_INSTANCE";
+    const LIVE_TASK_CHILD_CONVERSATION_ENV: &str = "OMARCHY_OWUI_LIVE_TASK_CHILD_CONVERSATION";
+    const LIVE_TASK_CHILD_READY_ENV: &str = "OMARCHY_OWUI_LIVE_TASK_CHILD_READY";
+
+    struct LiveCredentialCleanup(CredentialId);
+
+    impl Drop for LiveCredentialCleanup {
+        fn drop(&mut self) {
+            let _ = KeyringSecretStore.delete(self.0);
+        }
+    }
+
+    struct LiveRemoteChatCleanup {
+        client: Arc<OpenWebUiClient>,
+        chat_id: Option<String>,
+    }
+
+    async fn delete_and_verify_live_chat(
+        client: &OpenWebUiClient,
+        chat_id: &str,
+    ) -> Result<(), &'static str> {
+        let _ = client.stop_chat_tasks(chat_id).await;
+        match client.delete_chat(chat_id).await {
+            Ok(())
+            | Err(OpenWebUiError::HttpStatus {
+                status: 404 | 410, ..
+            }) => {}
+            Err(_) => return Err("DELETE failed for the disposable chat"),
+        }
+        let chats = client
+            .list_chats()
+            .await
+            .map_err(|_| "authenticated chat listing failed during cleanup")?;
+        if chats
+            .iter()
+            .any(|chat| chat.get("id").and_then(Value::as_str) == Some(chat_id))
+        {
+            return Err("the exact disposable chat remains after DELETE");
+        }
+        Ok(())
+    }
+
+    impl Drop for LiveRemoteChatCleanup {
+        fn drop(&mut self) {
+            let Some(chat_id) = self.chat_id.take() else {
+                return;
+            };
+            let client = self.client.clone();
+            let _ = std::thread::spawn(move || {
+                let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    eprintln!("cleanup runtime could not verify disposable chat absence");
+                    return;
+                };
+                if runtime
+                    .block_on(delete_and_verify_live_chat(&client, &chat_id))
+                    .is_err()
+                {
+                    eprintln!("cleanup could not verify disposable chat absence");
+                }
+            })
+            .join();
         }
     }
 
@@ -4456,6 +4531,347 @@ mod tests {
                 .content_blocks,
             vec![ContentBlock::Text("Keep this prompt".into())]
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires OWUI_API_KEY, live network, and unlocked Secret Service; creates/deletes one disposable chat"]
+    async fn live_task_recovery_reconciles_after_generation_owner_process_is_killed() {
+        if std::env::var_os(LIVE_TASK_CHILD_DB_ENV).is_some() {
+            run_live_task_generation_child().await;
+            return;
+        }
+
+        const MODEL: &str = "nemotron-3-nano:30b";
+        const TEST_NAME: &str =
+            "ui_backend::tests::live_task_recovery_reconciles_after_generation_owner_process_is_killed";
+        let base_url =
+            std::env::var("OWUI_BASE_URL").unwrap_or_else(|_| "https://chat.mmb2.click".into());
+        let api_key = std::env::var("OWUI_API_KEY")
+            .ok()
+            .filter(|key| !key.trim().is_empty())
+            .expect("OWUI_API_KEY is required for the live process-recovery probe");
+        let auth = || OpenWebUiAuth::ApiKey(SecretValue::new(api_key.clone()));
+        let database = std::env::temp_dir().join(format!(
+            "omarchy-live-process-task-{}.sqlite3",
+            Uuid::new_v4()
+        ));
+        let ready_file = database.with_extension("ready");
+        let _temporary_files = TemporaryFiles(vec![database.clone(), ready_file.clone()]);
+
+        let mut app = AppCore::open(&database).unwrap();
+        let instance = app
+            .save_openwebui_instance("Live process task recovery", base_url.clone(), auth())
+            .unwrap();
+        let _credential_cleanup = LiveCredentialCleanup(instance.credential_id);
+        app.discover_openwebui_capabilities(instance.id)
+            .await
+            .unwrap();
+        assert!(app
+            .list_openwebui_instances()
+            .unwrap()
+            .iter()
+            .find(|configured| configured.id == instance.id)
+            .is_some_and(|configured| configured.model_ids.iter().any(|id| id == MODEL)));
+
+        let client = Arc::new(OpenWebUiClient::new(&base_url, auth()).unwrap());
+        let mut remote_cleanup = LiveRemoteChatCleanup {
+            client: client.clone(),
+            chat_id: None,
+        };
+        let mut seed = Conversation::new("Disposable process task recovery probe");
+        let seed_user = seed
+            .append_message(
+                None,
+                MessageRole::User,
+                vec![ContentBlock::Text(
+                    "Disposable process recovery context.".into(),
+                )],
+                None,
+                None,
+            )
+            .unwrap();
+        let seed_assistant = seed
+            .append_message(
+                Some(seed_user),
+                MessageRole::Assistant,
+                vec![ContentBlock::Text("Ready.".into())],
+                None,
+                Some(MODEL.into()),
+            )
+            .unwrap();
+        let seed_payload = to_openwebui_chat(
+            &seed,
+            MODEL,
+            &HashMap::from([
+                (seed_user, Uuid::new_v4().to_string()),
+                (seed_assistant, Uuid::new_v4().to_string()),
+            ]),
+        )
+        .unwrap();
+        let created = client.create_chat(&seed_payload).await.unwrap();
+        let remote_chat_id = created["id"]
+            .as_str()
+            .expect("created disposable remote chat ID")
+            .to_owned();
+        remote_cleanup.chat_id = Some(remote_chat_id);
+
+        let imported = app
+            .import_openwebui_chat(instance.id, remote_cleanup.chat_id.as_deref().unwrap())
+            .await
+            .unwrap();
+        let conversation_id = imported.id;
+        app.set_conversation_sync_policy(conversation_id, SyncPolicy::Synced, Some(instance.id))
+            .unwrap();
+        let initial_sync = app
+            .process_next_openwebui_sync(instance.id, 30_000)
+            .await
+            .unwrap()
+            .expect("the imported chat sync-policy change should complete");
+        assert_eq!(initial_sync.state, SyncQueueState::Completed);
+        drop(app);
+
+        let mut child = ChildProcess(
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST_NAME, "--ignored", "--nocapture"])
+                .env(LIVE_TASK_CHILD_DB_ENV, &database)
+                .env(LIVE_TASK_CHILD_INSTANCE_ENV, instance.id.to_string())
+                .env(
+                    LIVE_TASK_CHILD_CONVERSATION_ENV,
+                    conversation_id.to_string(),
+                )
+                .env(LIVE_TASK_CHILD_READY_ENV, &ready_file)
+                .stdout(Stdio::null())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while !ready_file.exists() && Instant::now() < deadline {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                panic!("live generation child exited before persisting partial output: {status}");
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(
+            ready_file.exists(),
+            "child should persist partial output promptly"
+        );
+        let marker = std::fs::read_to_string(&ready_file).unwrap();
+        let mut marker_lines = marker.lines();
+        let assistant_id = MessageId(
+            Uuid::parse_str(marker_lines.next().expect("assistant ID marker"))
+                .expect("valid assistant ID marker"),
+        );
+        let owner = marker_lines.next().expect("generation owner marker");
+        assert!(
+            generation_owner_is_alive(owner),
+            "the child process should own the live generation before it is killed"
+        );
+
+        child.0.kill().unwrap();
+        assert!(!child.0.wait().unwrap().success());
+        assert!(
+            !generation_owner_is_alive(owner),
+            "the production owner check should detect the killed child"
+        );
+
+        let mut restarted = AppCore::open(&database).unwrap();
+        assert_eq!(recover_startup_generations(&mut restarted).unwrap(), 1);
+        let persisted = restarted
+            .load_conversation(conversation_id)
+            .unwrap()
+            .unwrap();
+        let interrupted = persisted
+            .messages
+            .iter()
+            .find(|message| message.id == assistant_id)
+            .expect("interrupted assistant remains in history");
+        assert_eq!(
+            interrupted.generation_state(),
+            Some(GenerationState::Interrupted)
+        );
+        assert!(interrupted.generation_owner().is_none());
+        assert!(interrupted
+            .content_blocks
+            .iter()
+            .any(|block| { matches!(block, ContentBlock::Text(text) if !text.trim().is_empty()) }));
+        let partial = interrupted.content_blocks.clone();
+
+        let mut reconciled = restarted
+            .reconcile_openwebui_generation_tasks(instance.id, conversation_id)
+            .await
+            .unwrap();
+        let status = reconciled
+            .messages
+            .iter()
+            .find(|message| message.id == assistant_id)
+            .and_then(|message| message.metadata.get("generation.remote_task_status"))
+            .map(|status| status.as_str().to_owned())
+            .expect("reopened app should persist remote task status");
+        assert!(matches!(status.as_str(), "active" | "inactive"));
+        let reconciled_assistant = reconciled
+            .messages
+            .iter()
+            .find(|message| message.id == assistant_id)
+            .unwrap();
+        assert_eq!(reconciled_assistant.content_blocks, partial);
+
+        if status == "active" {
+            let _stopped = restarted
+                .stop_openwebui_chat_task(instance.id, conversation_id)
+                .await
+                .unwrap();
+            let task_ids = restarted
+                .openwebui_chat_task_ids(instance.id, conversation_id)
+                .await
+                .unwrap();
+            assert!(task_ids.is_empty(), "the remote task should finish or stop");
+            reconciled = restarted
+                .reconcile_openwebui_generation_tasks(instance.id, conversation_id)
+                .await
+                .unwrap();
+            let final_assistant = reconciled
+                .messages
+                .iter()
+                .find(|message| message.id == assistant_id)
+                .unwrap();
+            assert_eq!(
+                final_assistant
+                    .metadata
+                    .get("generation.remote_task_status")
+                    .map(String::as_str),
+                Some("inactive")
+            );
+            assert_eq!(final_assistant.content_blocks, partial);
+        } else {
+            assert!(restarted
+                .openwebui_chat_task_ids(instance.id, conversation_id)
+                .await
+                .unwrap()
+                .is_empty());
+        }
+
+        delete_and_verify_live_chat(&client, remote_cleanup.chat_id.as_deref().unwrap())
+            .await
+            .expect("delete and verify the exact disposable remote chat");
+        remote_cleanup.chat_id = None;
+    }
+
+    async fn run_live_task_generation_child() {
+        const MODEL: &str = "nemotron-3-nano:30b";
+        let database = std::env::var(LIVE_TASK_CHILD_DB_ENV).unwrap();
+        let instance_id =
+            Uuid::parse_str(&std::env::var(LIVE_TASK_CHILD_INSTANCE_ENV).unwrap()).unwrap();
+        let conversation_id = ConversationId(
+            Uuid::parse_str(&std::env::var(LIVE_TASK_CHILD_CONVERSATION_ENV).unwrap()).unwrap(),
+        );
+        let ready_file = std::env::var(LIVE_TASK_CHILD_READY_ENV).unwrap();
+        let mut app = AppCore::open(database).unwrap();
+        let mut conversation = app.load_conversation(conversation_id).unwrap().unwrap();
+        let prompt = "Search the web for recent Rust async runtime developments, compare several sources, and write a detailed 1200-word analysis.";
+        let parent_id = conversation.active_message_id;
+        let user_id = app
+            .append_message(
+                &mut conversation,
+                parent_id,
+                MessageRole::User,
+                vec![ContentBlock::Text(prompt.into())],
+                None,
+                None,
+            )
+            .unwrap();
+        let remote_assistant_id = Uuid::new_v4();
+        let assistant_id = app
+            .append_openwebui_assistant_placeholder(
+                &mut conversation,
+                Some(user_id),
+                instance_id,
+                remote_assistant_id,
+            )
+            .unwrap();
+        let owner = current_generation_owner().unwrap();
+        app.start_generation(
+            &mut conversation,
+            assistant_id,
+            GenerationRoute::OpenWebUi,
+            &owner,
+        )
+        .unwrap();
+        let request_messages = live_task_request_messages(&conversation);
+        let mut stream = app
+            .start_openwebui_search(
+                instance_id,
+                conversation_id,
+                MODEL,
+                remote_assistant_id,
+                Uuid::new_v4(),
+                request_messages,
+            )
+            .await
+            .unwrap();
+        let partial = tokio::time::timeout(Duration::from_secs(60), async {
+            let mut partial = String::new();
+            while let Some(delta) = stream.next().await {
+                let delta = delta.expect("read live OpenWebUI task stream");
+                if let Some(text) = delta.content {
+                    if delta.replace {
+                        partial = text;
+                    } else {
+                        partial.push_str(&text);
+                    }
+                    if !partial.trim().is_empty() {
+                        return Some(partial);
+                    }
+                }
+            }
+            None
+        })
+        .await
+        .expect("live OpenWebUI should stream partial output within 60 seconds")
+        .expect("live task should produce nonempty partial output");
+        app.update_openwebui_assistant_content(
+            &mut conversation,
+            assistant_id,
+            instance_id,
+            partial,
+        )
+        .unwrap();
+        assert!(!app
+            .openwebui_chat_task_ids(instance_id, conversation_id)
+            .await
+            .unwrap()
+            .is_empty());
+        std::fs::write(&ready_file, format!("{assistant_id}\n{owner}\n")).unwrap();
+        std::future::pending::<()>().await;
+    }
+
+    fn live_task_request_messages(conversation: &Conversation) -> Vec<Value> {
+        conversation
+            .messages
+            .iter()
+            .filter_map(|message| {
+                let role = match message.role {
+                    MessageRole::System => "system",
+                    MessageRole::User => "user",
+                    MessageRole::Assistant => "assistant",
+                };
+                let content = message
+                    .content_blocks
+                    .iter()
+                    .filter_map(|block| match block {
+                        ContentBlock::Text(text) => Some(text.as_str()),
+                        ContentBlock::Reasoning(_)
+                        | ContentBlock::Source(_)
+                        | ContentBlock::Attachment(_) => None,
+                    })
+                    .collect::<String>();
+                if role == "assistant" && content.is_empty() {
+                    None
+                } else {
+                    Some(json!({"role": role, "content": content}))
+                }
+            })
+            .collect()
     }
 
     #[test]
