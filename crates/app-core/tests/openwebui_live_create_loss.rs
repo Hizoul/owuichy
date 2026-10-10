@@ -198,10 +198,20 @@ struct ParsedRequest {
     body: Vec<u8>,
 }
 
+#[derive(Clone, Copy)]
+enum ProxyMode {
+    DropCreateResponse,
+    InjectMappedUpdate503,
+}
+
 struct ResponseDroppingProxy {
     address: SocketAddr,
     stop: Arc<AtomicBool>,
     create_attempts: Arc<AtomicUsize>,
+    update_attempts: Arc<AtomicUsize>,
+    injected_update_503: Arc<AtomicBool>,
+    forwarded_updates: Arc<AtomicUsize>,
+    rejected_update_posts: Arc<AtomicUsize>,
     dropped_success: Arc<AtomicBool>,
     rejected_unexpected: Arc<AtomicUsize>,
     worker_error: Arc<Mutex<Option<&'static str>>>,
@@ -210,8 +220,10 @@ struct ResponseDroppingProxy {
 
 impl ResponseDroppingProxy {
     fn start(
+        mode: ProxyMode,
         upstream_base_url: String,
         expected_title: String,
+        expected_update_title: Option<String>,
         remote_id: Arc<Mutex<Option<String>>>,
     ) -> Result<Self, &'static str> {
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -221,12 +233,20 @@ impl ResponseDroppingProxy {
             .map_err(|_| "could not inspect the loopback proxy address")?;
         let stop = Arc::new(AtomicBool::new(false));
         let create_attempts = Arc::new(AtomicUsize::new(0));
+        let update_attempts = Arc::new(AtomicUsize::new(0));
+        let injected_update_503 = Arc::new(AtomicBool::new(false));
+        let forwarded_updates = Arc::new(AtomicUsize::new(0));
+        let rejected_update_posts = Arc::new(AtomicUsize::new(0));
         let dropped_success = Arc::new(AtomicBool::new(false));
         let rejected_unexpected = Arc::new(AtomicUsize::new(0));
         let worker_error = Arc::new(Mutex::new(None));
 
         let thread_stop = stop.clone();
         let thread_attempts = create_attempts.clone();
+        let thread_update_attempts = update_attempts.clone();
+        let thread_injected_update_503 = injected_update_503.clone();
+        let thread_forwarded_updates = forwarded_updates.clone();
+        let thread_rejected_update_posts = rejected_update_posts.clone();
         let thread_dropped = dropped_success.clone();
         let thread_rejected = rejected_unexpected.clone();
         let thread_error = worker_error.clone();
@@ -277,92 +297,148 @@ impl ResponseDroppingProxy {
                         continue;
                     }
                 };
-                if request.method != "POST" || request.path != "/api/v1/chats/new" {
-                    thread_rejected.fetch_add(1, Ordering::SeqCst);
-                    let _ = write_response(&mut stream, 403, b"proxy route not allowed");
-                    continue;
-                }
-                let payload = match serde_json::from_slice::<Value>(&request.body) {
-                    Ok(payload) => payload,
-                    Err(_) => {
+                if request.method == "POST" && request.path == "/api/v1/chats/new" {
+                    let payload = match serde_json::from_slice::<Value>(&request.body) {
+                        Ok(payload) => payload,
+                        Err(_) => {
+                            thread_rejected.fetch_add(1, Ordering::SeqCst);
+                            let _ = write_response(&mut stream, 400, b"invalid create payload");
+                            continue;
+                        }
+                    };
+                    if openwebui_chat_title(&payload) != Some(expected_title.as_str()) {
                         thread_rejected.fetch_add(1, Ordering::SeqCst);
-                        let _ = write_response(&mut stream, 400, b"invalid create payload");
+                        let _ = write_response(&mut stream, 403, b"create title not allowed");
                         continue;
                     }
-                };
-                if openwebui_chat_title(&payload) != Some(expected_title.as_str()) {
-                    thread_rejected.fetch_add(1, Ordering::SeqCst);
-                    let _ = write_response(&mut stream, 403, b"create title not allowed");
-                    continue;
-                }
-                let attempt = thread_attempts.fetch_add(1, Ordering::SeqCst);
-                if attempt > 0 {
-                    let _ =
-                        write_response(&mut stream, 409, b"duplicate create blocked by test proxy");
-                    continue;
-                }
-                let Some(authorization) = request.authorization else {
-                    thread_rejected.fetch_add(1, Ordering::SeqCst);
-                    let _ = write_response(&mut stream, 401, b"authorization missing");
-                    continue;
-                };
-                let upstream_url = match upstream_base.join(&request.path) {
-                    Ok(url) => url,
-                    Err(_) => {
-                        set_worker_error(&thread_error, "upstream create URL could not be built");
-                        let _ = write_response(&mut stream, 502, b"upstream URL failed");
+                    if thread_attempts.fetch_add(1, Ordering::SeqCst) > 0 {
+                        let _ = write_response(
+                            &mut stream,
+                            409,
+                            b"duplicate create blocked by test proxy",
+                        );
                         continue;
                     }
-                };
-                let mut upstream_request = client
-                    .post(upstream_url)
-                    .header("authorization", authorization)
-                    .body(request.body);
-                if let Some(content_type) = request.content_type {
-                    upstream_request = upstream_request.header("content-type", content_type);
-                }
-                let response = match upstream_request.send() {
-                    Ok(response) => response,
-                    Err(_) => {
-                        set_worker_error(&thread_error, "upstream create request failed");
-                        let _ = write_response(&mut stream, 502, b"upstream request failed");
-                        continue;
-                    }
-                };
-                let status = response.status().as_u16();
-                let body = match response.bytes() {
-                    Ok(body) => body,
-                    Err(_) => {
-                        set_worker_error(&thread_error, "upstream create response was unreadable");
-                        let _ = write_response(&mut stream, 502, b"upstream response failed");
-                        continue;
-                    }
-                };
-                if (200..300).contains(&status) {
-                    let created_id =
-                        serde_json::from_slice::<Value>(&body)
+                    let (status, body) = match forward_request(&client, &upstream_base, request) {
+                        Ok(response) => response,
+                        Err(error) => {
+                            set_worker_error(&thread_error, error);
+                            let _ = write_response(&mut stream, 502, b"upstream create failed");
+                            continue;
+                        }
+                    };
+                    if (200..300).contains(&status) {
+                        let created_id = serde_json::from_slice::<Value>(&body)
                             .ok()
                             .and_then(|response| {
                                 response
                                     .get("id")
                                     .and_then(Value::as_str)
                                     .map(str::to_owned)
-                            });
-                    if let Some(created_id) = created_id.filter(|id| !id.is_empty()) {
-                        if let Ok(mut stored_id) = remote_id.lock() {
-                            *stored_id = Some(created_id);
-                            thread_dropped.store(true, Ordering::SeqCst);
+                            })
+                            .filter(|id| !id.is_empty());
+                        if let Some(created_id) = created_id {
+                            if let Ok(mut stored_id) = remote_id.lock() {
+                                *stored_id = Some(created_id);
+                                if matches!(mode, ProxyMode::DropCreateResponse) {
+                                    thread_dropped.store(true, Ordering::SeqCst);
+                                    let _ = write_response(
+                                        &mut stream,
+                                        502,
+                                        b"successful create response intentionally dropped",
+                                    );
+                                } else {
+                                    let _ = write_response(&mut stream, status, &body);
+                                }
+                                continue;
+                            }
+                            set_worker_error(
+                                &thread_error,
+                                "remote create ID state was unavailable",
+                            );
+                        }
+                    }
+                    let _ = write_response(&mut stream, status, &body);
+                    continue;
+                }
+
+                if matches!(mode, ProxyMode::InjectMappedUpdate503) {
+                    let target_id = remote_id.lock().ok().and_then(|id| id.clone());
+                    let Some(target_id) = target_id else {
+                        if request.method == "POST" {
+                            thread_rejected_update_posts.fetch_add(1, Ordering::SeqCst);
+                        }
+                        thread_rejected.fetch_add(1, Ordering::SeqCst);
+                        let _ = write_response(&mut stream, 403, b"mapped chat ID unavailable");
+                        continue;
+                    };
+                    let target_path = format!("/api/v1/chats/{target_id}");
+                    if request.path == target_path && request.method == "GET" {
+                        match forward_request(&client, &upstream_base, request) {
+                            Ok((status, body)) => {
+                                let _ = write_response(&mut stream, status, &body);
+                            }
+                            Err(error) => {
+                                set_worker_error(&thread_error, error);
+                                let _ = write_response(&mut stream, 502, b"upstream read failed");
+                            }
+                        }
+                        continue;
+                    }
+                    if request.path == target_path && request.method == "POST" {
+                        let payload = match serde_json::from_slice::<Value>(&request.body) {
+                            Ok(payload) => payload,
+                            Err(_) => {
+                                thread_rejected_update_posts.fetch_add(1, Ordering::SeqCst);
+                                thread_rejected.fetch_add(1, Ordering::SeqCst);
+                                let _ = write_response(&mut stream, 400, b"invalid update payload");
+                                continue;
+                            }
+                        };
+                        if expected_update_title.as_deref() != openwebui_chat_title(&payload) {
+                            thread_rejected_update_posts.fetch_add(1, Ordering::SeqCst);
+                            thread_rejected.fetch_add(1, Ordering::SeqCst);
+                            let _ = write_response(&mut stream, 403, b"update title not allowed");
+                            continue;
+                        }
+                        let attempt = thread_update_attempts.fetch_add(1, Ordering::SeqCst);
+                        if attempt == 0 {
+                            thread_injected_update_503.store(true, Ordering::SeqCst);
                             let _ = write_response(
                                 &mut stream,
-                                502,
-                                b"successful create response intentionally dropped",
+                                503,
+                                b"transient update outage injected by test proxy",
                             );
                             continue;
                         }
-                        set_worker_error(&thread_error, "remote create ID state was unavailable");
+                        if attempt > 1 {
+                            thread_rejected_update_posts.fetch_add(1, Ordering::SeqCst);
+                            let _ = write_response(
+                                &mut stream,
+                                409,
+                                b"extra mapped update blocked by test proxy",
+                            );
+                            continue;
+                        }
+                        thread_forwarded_updates.fetch_add(1, Ordering::SeqCst);
+                        match forward_request(&client, &upstream_base, request) {
+                            Ok((status, body)) => {
+                                let _ = write_response(&mut stream, status, &body);
+                            }
+                            Err(error) => {
+                                set_worker_error(&thread_error, error);
+                                let _ = write_response(&mut stream, 502, b"upstream update failed");
+                            }
+                        }
+                        continue;
                     }
                 }
-                let _ = write_response(&mut stream, status, &body);
+
+                if matches!(mode, ProxyMode::InjectMappedUpdate503) && request.method == "POST" {
+                    thread_rejected_update_posts.fetch_add(1, Ordering::SeqCst);
+                }
+                thread_rejected.fetch_add(1, Ordering::SeqCst);
+                let _ = write_response(&mut stream, 403, b"proxy route not allowed");
             }
         });
 
@@ -370,6 +446,10 @@ impl ResponseDroppingProxy {
             address,
             stop,
             create_attempts,
+            update_attempts,
+            injected_update_503,
+            forwarded_updates,
+            rejected_update_posts,
             dropped_success,
             rejected_unexpected,
             worker_error,
@@ -383,6 +463,22 @@ impl ResponseDroppingProxy {
 
     fn create_attempts(&self) -> usize {
         self.create_attempts.load(Ordering::SeqCst)
+    }
+
+    fn update_attempts(&self) -> usize {
+        self.update_attempts.load(Ordering::SeqCst)
+    }
+
+    fn injected_update_503(&self) -> bool {
+        self.injected_update_503.load(Ordering::SeqCst)
+    }
+
+    fn forwarded_updates(&self) -> usize {
+        self.forwarded_updates.load(Ordering::SeqCst)
+    }
+
+    fn rejected_update_posts(&self) -> usize {
+        self.rejected_update_posts.load(Ordering::SeqCst)
     }
 
     fn dropped_success(&self) -> bool {
@@ -414,6 +510,39 @@ fn set_worker_error(state: &Mutex<Option<&'static str>>, error: &'static str) {
             *state = Some(error);
         }
     }
+}
+
+fn forward_request(
+    client: &reqwest::blocking::Client,
+    upstream_base: &reqwest::Url,
+    request: ParsedRequest,
+) -> Result<(u16, Vec<u8>), &'static str> {
+    let authorization = request
+        .authorization
+        .ok_or("authorization was missing from an allowed proxy request")?;
+    let upstream_url = upstream_base
+        .join(&request.path)
+        .map_err(|_| "upstream URL could not be built")?;
+    let method = reqwest::Method::from_bytes(request.method.as_bytes())
+        .map_err(|_| "upstream method was invalid")?;
+    let mut upstream_request = client
+        .request(method, upstream_url)
+        .header("authorization", authorization);
+    if let Some(content_type) = request.content_type {
+        upstream_request = upstream_request.header("content-type", content_type);
+    }
+    if !request.body.is_empty() {
+        upstream_request = upstream_request.body(request.body);
+    }
+    let response = upstream_request
+        .send()
+        .map_err(|_| "upstream request failed")?;
+    let status = response.status().as_u16();
+    let body = response
+        .bytes()
+        .map_err(|_| "upstream response was unreadable")?
+        .to_vec();
+    Ok((status, body))
 }
 
 fn read_request(stream: &mut TcpStream) -> Result<ParsedRequest, &'static str> {
@@ -559,6 +688,35 @@ fn request_parser_rejects_malformed_request_lines() {
     );
 }
 
+#[test]
+fn mapped_update_proxy_counts_rejected_nonallowlisted_post_routes() {
+    let remote_id = Arc::new(Mutex::new(Some("allowed-chat".to_owned())));
+    let proxy = ResponseDroppingProxy::start(
+        ProxyMode::InjectMappedUpdate503,
+        "https://127.0.0.1:1/".to_owned(),
+        "initial title".to_owned(),
+        Some("updated title".to_owned()),
+        remote_id,
+    )
+    .expect("start isolated mapped-update proxy");
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .unwrap();
+    let response = client
+        .post(format!("{}api/v1/chats/other-chat", proxy.base_url()))
+        .bearer_auth("synthetic-proxy-test-token")
+        .json(&serde_json::json!({"chat": {"title": "updated title"}}))
+        .send()
+        .expect("loopback proxy should reject the unallowlisted update");
+
+    assert_eq!(response.status().as_u16(), 403);
+    assert_eq!(proxy.rejected_update_posts(), 1);
+    assert_eq!(proxy.update_attempts(), 0);
+    assert_eq!(proxy.forwarded_updates(), 0);
+    assert_eq!(proxy.worker_error(), None);
+}
+
 fn write_response(stream: &mut TcpStream, status: u16, body: &[u8]) -> std::io::Result<()> {
     let reason = match status {
         200 => "OK",
@@ -570,6 +728,7 @@ fn write_response(stream: &mut TcpStream, status: u16, body: &[u8]) -> std::io::
         403 => "Forbidden",
         409 => "Conflict",
         500 => "Internal Server Error",
+        503 => "Service Unavailable",
         502 => "Bad Gateway",
         _ => "Upstream Response",
     };
@@ -604,9 +763,14 @@ async fn live_create_response_loss_conflicts_after_server_acceptance_without_ret
         title.clone(),
         remote_id.clone(),
     );
-    let proxy =
-        ResponseDroppingProxy::start(upstream_base_url.clone(), title.clone(), remote_id.clone())
-            .expect("start bounded response-dropping proxy");
+    let proxy = ResponseDroppingProxy::start(
+        ProxyMode::DropCreateResponse,
+        upstream_base_url.clone(),
+        title.clone(),
+        None,
+        remote_id.clone(),
+    )
+    .expect("start bounded response-dropping proxy");
 
     let database_path = std::env::temp_dir().join(format!(
         "omarchy-live-create-loss-{}.sqlite3",
@@ -760,6 +924,175 @@ async fn live_create_response_loss_conflicts_after_server_acceptance_without_ret
         proxy.rejected_unexpected(),
         0,
         "proxy rejected an unexpected request"
+    );
+    drop(reopened);
+
+    cleanup
+        .cleanup_now()
+        .await
+        .expect("delete and verify absence of only the disposable remote chat");
+}
+
+#[tokio::test]
+#[ignore = "requires OWUI_API_KEY, live network, and unlocked Secret Service; creates and deletes one disposable chat"]
+async fn live_mapped_update_retries_after_injected_503_and_appcore_restart() {
+    let api_key = std::env::var("OWUI_API_KEY").expect("OWUI_API_KEY is required");
+    let upstream_base_url =
+        std::env::var("OWUI_BASE_URL").unwrap_or_else(|_| DEFAULT_BASE_URL.to_owned());
+    let initial_title = format!("Disposable mapped outage probe {}", Uuid::new_v4());
+    let updated_title = format!("{initial_title} after retry");
+    let remote_client = Arc::new(
+        OpenWebUiClient::new(
+            &upstream_base_url,
+            OpenWebUiAuth::ApiKey(SecretValue::new(api_key.clone())),
+        )
+        .expect("valid live OpenWebUI base URL"),
+    );
+    let remote_id = Arc::new(Mutex::new(None));
+    let mut cleanup = CapturedRemoteChatCleanup::new(
+        remote_client.clone(),
+        upstream_base_url.clone(),
+        Arc::new(SecretValue::new(api_key.clone())),
+        initial_title.clone(),
+        remote_id.clone(),
+    );
+    let proxy = ResponseDroppingProxy::start(
+        ProxyMode::InjectMappedUpdate503,
+        upstream_base_url.clone(),
+        initial_title.clone(),
+        Some(updated_title.clone()),
+        remote_id.clone(),
+    )
+    .expect("start bounded mapped-update fault-injection proxy");
+
+    let database_path = std::env::temp_dir().join(format!(
+        "omarchy-live-update-outage-{}.sqlite3",
+        Uuid::new_v4()
+    ));
+    let _database_cleanup = TemporaryDatabase(database_path.clone());
+    let mut app = AppCore::open(&database_path).expect("open isolated live-test database");
+    let instance = app
+        .save_openwebui_instance(
+            "Live mapped-update outage probe",
+            proxy.base_url(),
+            OpenWebUiAuth::ApiKey(SecretValue::new(api_key)),
+        )
+        .expect("save disposable test instance");
+    let _credential_cleanup = CredentialCleanup(instance.credential_id);
+    let mut conversation = app
+        .create_conversation(initial_title.clone())
+        .expect("create isolated conversation");
+    app.append_message(
+        &mut conversation,
+        None,
+        MessageRole::User,
+        vec![ContentBlock::Text(
+            "Disposable mapped-update retry probe; safe to delete.".into(),
+        )],
+        None,
+        None,
+    )
+    .expect("append synthetic user message");
+    let conversation_id = conversation.id;
+    app.set_conversation_sync_policy(conversation_id, SyncPolicy::Synced, Some(instance.id))
+        .expect("enable sync for the disposable conversation");
+    let baseline_upload = app
+        .process_next_openwebui_sync(instance.id, 30_000)
+        .await
+        .expect("process baseline upload")
+        .expect("baseline upload should be claimed");
+    assert_eq!(baseline_upload.state, SyncQueueState::Completed);
+
+    let baseline = app
+        .load_conversation(conversation_id)
+        .expect("load baseline conversation")
+        .expect("baseline conversation remains present");
+    let remote_chat_id = baseline.remote_mappings[&instance.id.to_string()].clone();
+    let baseline_remote = remote_client
+        .get_chat(&remote_chat_id)
+        .await
+        .expect("read the created remote chat");
+    assert_eq!(
+        openwebui_chat_title(&baseline_remote),
+        Some(initial_title.as_str())
+    );
+
+    app.rename_conversation(conversation_id, &updated_title)
+        .expect("queue a mapped remote title update");
+    let first_update = app
+        .process_next_openwebui_sync(instance.id, 30_000)
+        .await
+        .expect("process mapped update with injected 503")
+        .expect("mapped update should be claimed");
+    assert_eq!(first_update.state, SyncQueueState::Pending);
+    assert_eq!(first_update.attempt_count, 1);
+    assert!(first_update
+        .last_error
+        .as_deref()
+        .is_some_and(|error| error.contains("503")));
+    assert!(proxy.injected_update_503());
+    assert_eq!(proxy.update_attempts(), 1);
+    assert_eq!(proxy.forwarded_updates(), 0);
+    assert_eq!(proxy.rejected_update_posts(), 0);
+    assert_eq!(proxy.rejected_unexpected(), 0);
+    assert_eq!(proxy.worker_error(), None);
+
+    let remote_after_failure = remote_client
+        .get_chat(&remote_chat_id)
+        .await
+        .expect("verify real remote state was unchanged by the local 503");
+    assert_eq!(
+        openwebui_chat_title(&remote_after_failure),
+        Some(initial_title.as_str())
+    );
+    let pending = app
+        .openwebui_sync_status(instance.id, conversation_id)
+        .expect("read pending sync status")
+        .expect("pending status remains present");
+    assert_eq!(pending.state, SyncQueueState::Pending);
+    assert_eq!(pending.id, first_update.id);
+    drop(app);
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock after epoch")
+        .as_millis() as i64;
+    let retry_delay_ms = pending.next_attempt_at_ms.saturating_sub(now_ms).max(0) as u64;
+    assert!(
+        retry_delay_ms <= 10_000,
+        "unexpectedly long sync retry delay"
+    );
+    tokio::time::sleep(Duration::from_millis(retry_delay_ms + 25)).await;
+
+    let mut reopened = AppCore::open(&database_path).expect("reopen AppCore after 503");
+    let completed = reopened
+        .process_next_openwebui_sync(instance.id, 30_000)
+        .await
+        .expect("retry mapped update after restart")
+        .expect("pending mapped update should be claimed after its retry time");
+    assert_eq!(completed.id, first_update.id);
+    assert_eq!(completed.state, SyncQueueState::Completed);
+    assert_eq!(completed.attempt_count, 2);
+    assert!(proxy.injected_update_503());
+    assert_eq!(proxy.update_attempts(), 2);
+    assert_eq!(proxy.forwarded_updates(), 1);
+    assert_eq!(proxy.rejected_update_posts(), 0);
+    assert_eq!(proxy.create_attempts(), 1);
+    assert_eq!(proxy.rejected_unexpected(), 0);
+    assert_eq!(proxy.worker_error(), None);
+
+    let completed_local = reopened
+        .load_conversation(conversation_id)
+        .expect("load completed local conversation")
+        .expect("local conversation remains present");
+    assert_eq!(completed_local.title, updated_title);
+    let completed_remote = remote_client
+        .get_chat(&remote_chat_id)
+        .await
+        .expect("read remote chat after retry");
+    assert_eq!(
+        openwebui_chat_title(&completed_remote),
+        Some(updated_title.as_str())
     );
     drop(reopened);
 
