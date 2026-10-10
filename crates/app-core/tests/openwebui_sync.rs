@@ -1,8 +1,8 @@
 use conversation_model::{
     ContentBlock, Conversation, GenerationRoute, GenerationState, MessageRole, SyncPolicy,
 };
-use omarchy_owui_app_core::AppCore;
-use omarchy_owui_openwebui_protocol::OpenWebUiAuth;
+use omarchy_owui_app_core::{AppCore, AppCoreError};
+use omarchy_owui_openwebui_protocol::{OpenWebUiAuth, OpenWebUiError};
 use omarchy_owui_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
 use omarchy_owui_storage::{SqliteRepository, SyncQueueState};
 use serde_json::{json, Value};
@@ -412,6 +412,45 @@ fn start_completed_task_reconciliation_server(
             assert!(request.starts_with(expected));
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(), body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            requests.push(request);
+        }
+        requests
+    });
+    (format!("http://{address}"), worker)
+}
+
+fn start_missing_exact_chat_server() -> (String, JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let worker = thread::spawn(move || {
+        let initial = r#"{"id":"remote-chat-missing","chat":{"title":"Task recovery","history":{"currentId":"remote-user","messages":{"remote-user":{"id":"remote-user","parentId":null,"childrenIds":[],"role":"user","content":"Original prompt","timestamp":1700000000}}}}}"#;
+        let responses = [
+            (
+                "GET /api/v1/chats/remote-chat-missing",
+                200,
+                initial.to_owned(),
+            ),
+            (
+                "GET /api/tasks/chat/remote-chat-missing",
+                200,
+                r#"{"task_ids":[]}"#.to_owned(),
+            ),
+            ("GET /api/v1/chats/remote-chat-missing", 404, String::new()),
+        ];
+        let mut requests = Vec::new();
+        for (expected, status, body) in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let request = read_request(&mut stream);
+            assert!(request.starts_with(expected));
+            let reason = if status == 404 { "Not Found" } else { "OK" };
+            let response = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(), body
             );
             stream.write_all(response.as_bytes()).unwrap();
@@ -1369,6 +1408,123 @@ async fn reconcile_one_chat_imports_remote_completion_without_listing_other_chat
     );
     assert!(requests[1].starts_with("GET /api/tasks/chat/remote-chat-reconcile "));
     assert!(requests[2].starts_with("GET /api/v1/chats/remote-chat-reconcile "));
+    assert!(requests
+        .iter()
+        .all(|request| !request.starts_with("GET /api/v1/chats/ ")));
+    assert!(requests.iter().all(|request| !request.starts_with("POST ")));
+}
+
+#[tokio::test]
+#[ignore = "requires an unlocked session Secret Service"]
+async fn reconcile_openwebui_chat_rejects_wrong_instance_and_unmapped_targets() {
+    let (mut app, database_cleanup, _credential_cleanup, instance_id) =
+        app_with_instance("http://127.0.0.1:1");
+    let mut repository = SqliteRepository::open(&database_cleanup.0).unwrap();
+
+    let mut wrong_instance = Conversation::new("Wrong instance target");
+    wrong_instance.sync_policy = SyncPolicy::Synced;
+    wrong_instance.sync_instance_id = Some(Uuid::new_v4().to_string());
+    wrong_instance
+        .remote_mappings
+        .insert(instance_id.to_string(), "remote-wrong-instance".into());
+    repository.save_conversation(&wrong_instance).unwrap();
+
+    let mut unmapped = Conversation::new("Unmapped target");
+    unmapped.sync_policy = SyncPolicy::Synced;
+    unmapped.sync_instance_id = Some(instance_id.to_string());
+    repository.save_conversation(&unmapped).unwrap();
+    drop(repository);
+
+    assert!(matches!(
+        app.reconcile_openwebui_chat(instance_id, wrong_instance.id)
+            .await,
+        Err(AppCoreError::SyncPolicyDoesNotAllowUpload)
+    ));
+    assert!(matches!(
+        app.reconcile_openwebui_chat(instance_id, unmapped.id).await,
+        Err(AppCoreError::OpenWebUiChatNotSynchronized)
+    ));
+}
+
+#[tokio::test]
+#[ignore = "requires an unlocked session Secret Service"]
+async fn reconcile_openwebui_chat_propagates_missing_remote_without_recording_deletion() {
+    let (base_url, server) = start_missing_exact_chat_server();
+    let (mut app, database_cleanup, _credential_cleanup, instance_id) =
+        app_with_instance(&base_url);
+    let mut conversation = app
+        .import_openwebui_chat(instance_id, "remote-chat-missing")
+        .await
+        .unwrap();
+    app.set_conversation_sync_policy(conversation.id, SyncPolicy::Synced, Some(instance_id))
+        .unwrap();
+    let parent_id = conversation.active_message_id;
+    let assistant_id = app
+        .append_message(
+            &mut conversation,
+            parent_id,
+            MessageRole::Assistant,
+            vec![ContentBlock::Text("partial remote answer".into())],
+            None,
+            None,
+        )
+        .unwrap();
+    conversation
+        .messages
+        .last_mut()
+        .unwrap()
+        .remote_mappings
+        .insert(instance_id.to_string(), "remote-assistant".into());
+    app.start_generation(
+        &mut conversation,
+        assistant_id,
+        GenerationRoute::OpenWebUi,
+        "dead-owner",
+    )
+    .unwrap();
+    assert_eq!(app.recover_stale_generations(|_| false).unwrap(), 1);
+
+    let mut repository = SqliteRepository::open(&database_cleanup.0).unwrap();
+    let item = repository
+        .claim_next_sync(&instance_id.to_string(), i64::MAX - 10_000, 1_000)
+        .unwrap()
+        .unwrap();
+    repository.mark_sync_completed(&item).unwrap();
+    drop(repository);
+
+    let error = app
+        .reconcile_openwebui_chat(instance_id, conversation.id)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        AppCoreError::OpenWebUi(OpenWebUiError::HttpStatus { status: 404, .. })
+    ));
+    assert!(app
+        .incoming_remote_deletion(instance_id, conversation.id)
+        .unwrap()
+        .is_none());
+    let recovered = app.load_conversation(conversation.id).unwrap().unwrap();
+    let assistant = recovered
+        .messages
+        .iter()
+        .find(|message| message.id == assistant_id)
+        .unwrap();
+    assert_eq!(
+        assistant.generation_state(),
+        Some(GenerationState::Interrupted)
+    );
+    assert_eq!(
+        assistant
+            .metadata
+            .get("generation.remote_task_status")
+            .map(String::as_str),
+        Some("inactive")
+    );
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[1].starts_with("GET /api/tasks/chat/remote-chat-missing "));
+    assert!(requests[2].starts_with("GET /api/v1/chats/remote-chat-missing "));
     assert!(requests
         .iter()
         .all(|request| !request.starts_with("GET /api/v1/chats/ ")));
