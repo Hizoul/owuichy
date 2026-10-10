@@ -1,8 +1,8 @@
-use conversation_model::SyncPolicy;
+use conversation_model::{ContentBlock, GenerationRoute, GenerationState, MessageRole, SyncPolicy};
 use omarchy_owui_app_core::AppCore;
 use omarchy_owui_openwebui_protocol::OpenWebUiAuth;
 use omarchy_owui_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
-use omarchy_owui_storage::SyncQueueState;
+use omarchy_owui_storage::{SqliteRepository, SyncQueueState};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -18,6 +18,8 @@ const REMOTE_ID: &str = "native-worker-recovery-chat";
 const INITIAL_CHAT: &str = r#"{"id":"native-worker-recovery-chat","chat":{"title":"Remote baseline","history":{"currentId":"remote-user","messages":{"remote-user":{"id":"remote-user","parentId":null,"childrenIds":[],"role":"user","content":"Keep this prompt","timestamp":1700000000}}}}}"#;
 const LOCAL_TITLE: &str = "Local edit awaiting sync";
 const LEASE_RECOVERY_TITLE: &str = "Local edit recovered after lease expiry";
+const REMOTE_TASK_ASSISTANT_ID: &str = "remote-task-assistant";
+const REMOTE_TASK_RESULT: &str = "Remote task completed after Qt restart";
 
 fn main() {
     if let Err(error) = run() {
@@ -149,6 +151,234 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Duration::from_secs(30),
     )?;
     lease_restarted.kill()?;
+
+    server.set_task_active(true);
+    let mut task_core = AppCore::open(&database)?;
+    let mut task_conversation = task_core
+        .load_conversation(conversation_id)?
+        .ok_or("task-recovery conversation disappeared")?;
+    let task_parent_id = task_conversation.active_message_id;
+    let task_assistant_id = task_core.append_message(
+        &mut task_conversation,
+        task_parent_id,
+        MessageRole::Assistant,
+        vec![ContentBlock::Text("Partial Open WebUI response".into())],
+        None,
+        None,
+    )?;
+    task_core.start_generation(
+        &mut task_conversation,
+        task_assistant_id,
+        GenerationRoute::OpenWebUi,
+        "dead-openwebui-owner",
+    )?;
+    drop(task_core);
+    let mut repository = SqliteRepository::open(&database)?;
+    let mut task_conversation = repository
+        .load_conversation(conversation_id)?
+        .ok_or("task-recovery conversation disappeared")?;
+    let task_assistant = task_conversation
+        .messages
+        .iter_mut()
+        .find(|message| message.id == task_assistant_id)
+        .ok_or("task-recovery assistant disappeared")?;
+    task_assistant
+        .remote_mappings
+        .insert(instance.id.to_string(), REMOTE_TASK_ASSISTANT_ID.into());
+    task_assistant
+        .metadata
+        .insert("openwebui.incomplete".into(), "true".into());
+    repository.save_conversation(&task_conversation)?;
+    let claimed = repository
+        .claim_next_sync(&instance.id.to_string(), epoch_millis()?, 120_000)?
+        .ok_or("task-recovery outbox item was not claimable")?;
+    ensure(
+        repository.mark_sync_completed(&claimed)?,
+        "task-recovery baseline upload should be completed",
+    )?;
+    let task_queue_generation = claimed.generation;
+    drop(repository);
+    let mut task_core = AppCore::open(&database)?;
+    ensure(
+        task_core.recover_stale_generations(|_| false)? == 1,
+        "Open WebUI assistant should recover as interrupted",
+    )?;
+    drop(task_core);
+
+    let mut remote_completed_chat = server.current_chat();
+    remote_completed_chat["chat"]["history"]["currentId"] = json!(REMOTE_TASK_ASSISTANT_ID);
+    remote_completed_chat["chat"]["history"]["messages"]["remote-user"]["childrenIds"] =
+        json!([REMOTE_TASK_ASSISTANT_ID]);
+    remote_completed_chat["chat"]["history"]["messages"][REMOTE_TASK_ASSISTANT_ID] = json!({
+        "id": REMOTE_TASK_ASSISTANT_ID,
+        "parentId": "remote-user",
+        "childrenIds": [],
+        "role": "assistant",
+        "content": REMOTE_TASK_RESULT,
+        "timestamp": 1700000010,
+        "done": true
+    });
+    server.set_current_chat(remote_completed_chat);
+    let task_phase_start = server.event_count();
+
+    let mut active_task = NativeApp::spawn(&binary, &profile)?;
+    let active_task_path = format!("/api/tasks/chat/{REMOTE_ID}");
+    let active_task_request = server.wait_for_request(
+        task_phase_start,
+        "GET",
+        &active_task_path,
+        &mut active_task,
+        Duration::from_secs(20),
+    )?;
+    ensure(
+        active_task_request.planned_status == 200,
+        "active Open WebUI task lookup should succeed",
+    )?;
+    ensure(
+        active_task_request.task_active == Some(true),
+        "active task fixture should report the remote task as active",
+    )?;
+    let active_task_response =
+        server.wait_for_response(active_task_request.sequence, Duration::from_secs(5))?;
+    ensure(
+        active_task_response.response_written == Some(true),
+        "active task lookup response should be written to the native client",
+    )?;
+    if let Err(error) = wait_for_generation_state(
+        &database,
+        GenerationExpectation {
+            conversation_id,
+            message_id: task_assistant_id,
+            state: GenerationState::Interrupted,
+            task_status: Some("active"),
+            text: "Partial Open WebUI response",
+        },
+        &mut active_task,
+        Duration::from_secs(10),
+    ) {
+        let requests = server
+            .events()
+            .into_iter()
+            .map(|event| {
+                (
+                    event.sequence,
+                    event.method,
+                    event.path,
+                    event.planned_status,
+                    event.task_active,
+                    event.response_written,
+                )
+            })
+            .collect::<Vec<_>>();
+        return Err(format!("{error}; mock requests: {requests:?}").into());
+    }
+    let active_task_queue = AppCore::open(&database)?
+        .openwebui_sync_status(instance.id, conversation_id)?
+        .ok_or("task-recovery sync item disappeared")?;
+    ensure(
+        active_task_queue.state == SyncQueueState::Completed,
+        "active remote task must leave the baseline upload completed",
+    )?;
+    ensure(
+        active_task_queue.generation == task_queue_generation,
+        "active task reconciliation must not enqueue partial local output",
+    )?;
+    active_task.kill()?;
+
+    let inactive_phase_start = server.event_count();
+    server.set_task_active(false);
+    let mut inactive_task = NativeApp::spawn(&binary, &profile)?;
+    let inactive_task_request = server.wait_for_request(
+        inactive_phase_start,
+        "GET",
+        &active_task_path,
+        &mut inactive_task,
+        Duration::from_secs(20),
+    )?;
+    ensure(
+        inactive_task_request.planned_status == 200,
+        "inactive Open WebUI task lookup should succeed",
+    )?;
+    ensure(
+        inactive_task_request.task_active == Some(false),
+        "restarted task fixture should report the remote task as inactive",
+    )?;
+    let inactive_task_response =
+        server.wait_for_response(inactive_task_request.sequence, Duration::from_secs(5))?;
+    ensure(
+        inactive_task_response.response_written == Some(true),
+        "inactive task lookup response should be written to the native client",
+    )?;
+    if let Err(error) = wait_for_generation_state(
+        &database,
+        GenerationExpectation {
+            conversation_id,
+            message_id: task_assistant_id,
+            state: GenerationState::Completed,
+            task_status: None,
+            text: REMOTE_TASK_RESULT,
+        },
+        &mut inactive_task,
+        Duration::from_secs(20),
+    ) {
+        let requests = server
+            .events()
+            .into_iter()
+            .skip(inactive_phase_start)
+            .map(|event| {
+                (
+                    event.sequence,
+                    event.method,
+                    event.path,
+                    event.planned_status,
+                    event.task_active,
+                    event.response_written,
+                )
+            })
+            .collect::<Vec<_>>();
+        return Err(format!("{error}; restart requests: {requests:?}").into());
+    }
+    let inactive_task_queue = AppCore::open(&database)?
+        .openwebui_sync_status(instance.id, conversation_id)?
+        .ok_or("task-recovery sync item disappeared after completion")?;
+    ensure(
+        inactive_task_queue.state == SyncQueueState::Completed,
+        "inactive task reconciliation must leave the baseline upload completed",
+    )?;
+    ensure(
+        inactive_task_queue.generation == task_queue_generation,
+        "completed remote task must not enqueue an unrelated chat upsert",
+    )?;
+    inactive_task.kill()?;
+    let task_events = server
+        .events()
+        .into_iter()
+        .skip(task_phase_start)
+        .collect::<Vec<_>>();
+    let task_reads = task_events
+        .iter()
+        .filter(|event| event.method == "GET" && event.path == active_task_path)
+        .count();
+    ensure(
+        task_reads == 2,
+        "active and post-restart inactive task states should both be reconciled",
+    )?;
+    let task_chat_reads = task_events
+        .iter()
+        .filter(|event| event.method == "GET" && event.path == format!("/api/v1/chats/{REMOTE_ID}"))
+        .collect::<Vec<_>>();
+    ensure(
+        task_chat_reads.len() == 1,
+        "active task must defer chat readback until the task is inactive",
+    )?;
+    ensure(
+        task_chat_reads[0].sequence > inactive_task_request.sequence,
+        "remote completion should be read only after the inactive task lookup",
+    )?;
+    ensure(
+        task_events.iter().all(|event| event.method == "GET"),
+        "task recovery must not upload partial output or unrelated chat state",
+    )?;
     server.stop()?;
 
     let updates = server
@@ -198,6 +428,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         "mock remote readback should contain the lease-recovered title",
     )?;
     ensure(
+        server
+            .current_chat()
+            .pointer(&format!(
+                "/chat/history/messages/{REMOTE_TASK_ASSISTANT_ID}/content"
+            ))
+            .and_then(Value::as_str)
+            == Some(REMOTE_TASK_RESULT),
+        "remote task completion should remain available after restart reconciliation",
+    )?;
+    ensure(
         core.openwebui_sync_status(instance.id, conversation_id)?
             .ok_or("sync item disappeared")?
             .state
@@ -206,7 +446,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     drop(core);
     credential_cleanup.delete_now()?;
-    println!("Native Qt sync worker recovery passed: pending retry and expired active-lease restart/readback");
+    println!("Native Qt sync worker/task recovery passed: outage retry, expired lease, active task protection, and completed task import after restart");
     Ok(())
 }
 
@@ -282,6 +522,73 @@ fn wait_for_lease_expiry(
             return Err("sync lease did not expire before the test deadline".into());
         }
         thread::sleep(Duration::from_millis(10));
+    }
+}
+
+struct GenerationExpectation<'a> {
+    conversation_id: conversation_model::ConversationId,
+    message_id: conversation_model::MessageId,
+    state: GenerationState,
+    task_status: Option<&'a str>,
+    text: &'a str,
+}
+
+fn wait_for_generation_state(
+    database: &Path,
+    expectation: GenerationExpectation<'_>,
+    child: &mut NativeApp,
+    timeout: Duration,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let GenerationExpectation {
+        conversation_id,
+        message_id,
+        state: expected_state,
+        task_status: expected_task_status,
+        text: expected_text,
+    } = expectation;
+    let deadline = Instant::now() + timeout;
+    loop {
+        let core = AppCore::open(database)?;
+        let conversation = core
+            .load_conversation(conversation_id)?
+            .ok_or("task-recovery conversation disappeared")?;
+        let message = conversation
+            .messages
+            .iter()
+            .find(|message| message.id == message_id)
+            .ok_or("task-recovery assistant disappeared")?;
+        let task_status_matches = message
+            .metadata
+            .get("generation.remote_task_status")
+            .map(String::as_str)
+            == expected_task_status;
+        let actual_state = message.generation_state();
+        if actual_state.as_ref() == Some(&expected_state)
+            && task_status_matches
+            && message.content_blocks == vec![ContentBlock::Text(expected_text.to_owned())]
+        {
+            return Ok(());
+        }
+        if let Some(exit) = child.0.try_wait()? {
+            return Err(format!("native app exited before task recovery: {exit}").into());
+        }
+        if Instant::now() >= deadline {
+            let actual_status = message
+                .metadata
+                .get("generation.remote_task_status")
+                .map(String::as_str);
+            return Err(format!(
+                "Open WebUI task recovery did not reach {expected_state:?} / {expected_task_status:?}; got {actual_state:?} / {actual_status:?} / {:?}; conversation policy={:?}, instance={:?}, chat mappings={:?}, assistant route={:?}, assistant mappings={:?}",
+                message.content_blocks,
+                conversation.sync_policy,
+                conversation.sync_instance_id,
+                conversation.remote_mappings,
+                message.generation_route(),
+                message.remote_mappings
+            )
+            .into());
+        }
+        thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -390,6 +697,7 @@ struct Event {
     method: String,
     path: String,
     planned_status: u16,
+    task_active: Option<bool>,
     response_attempted_at_ms: Option<i64>,
     response_written: Option<bool>,
 }
@@ -399,6 +707,7 @@ struct MockServer {
     stopped: Arc<AtomicBool>,
     events: Arc<Mutex<Vec<Event>>>,
     current_chat: Arc<Mutex<Value>>,
+    task_active: Arc<AtomicBool>,
     hold_next_update: Arc<AtomicBool>,
     release_held_update: Arc<AtomicBool>,
     rx: mpsc::Receiver<Result<Event, String>>,
@@ -415,6 +724,7 @@ impl MockServer {
         let current_chat = Arc::new(Mutex::new(
             serde_json::from_str::<Value>(INITIAL_CHAT).unwrap(),
         ));
+        let task_active = Arc::new(AtomicBool::new(false));
         let hold_next_update = Arc::new(AtomicBool::new(false));
         let release_held_update = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel::<Result<Event, String>>();
@@ -426,6 +736,7 @@ impl MockServer {
             release_held_update.clone(),
         );
         let server_current_chat = Arc::clone(&current_chat);
+        let server_task_active = Arc::clone(&task_active);
         let worker = thread::spawn(move || {
             while !stop.load(Ordering::Acquire) {
                 let (mut stream, _) = match listener.accept() {
@@ -456,6 +767,13 @@ impl MockServer {
                     (200, json!([{"id": REMOTE_ID}]).to_string(), false)
                 } else if method == "GET" && path == format!("/api/v1/chats/{REMOTE_ID}") {
                     (200, server_current_chat.lock().unwrap().to_string(), false)
+                } else if method == "GET" && path == format!("/api/tasks/chat/{REMOTE_ID}") {
+                    let task_ids = if server_task_active.load(Ordering::Acquire) {
+                        json!(["synthetic-openwebui-task"])
+                    } else {
+                        json!([])
+                    };
+                    (200, json!({"task_ids": task_ids}).to_string(), false)
                 } else if method == "POST" && path == format!("/api/v1/chats/{REMOTE_ID}") {
                     if hold.swap(false, Ordering::AcqRel) {
                         (503, "{}".to_owned(), true)
@@ -479,11 +797,15 @@ impl MockServer {
                 };
                 let event = {
                     let mut recorded = recorded.lock().unwrap();
+                    let task_active_at_request = (method == "GET"
+                        && path == format!("/api/tasks/chat/{REMOTE_ID}"))
+                    .then(|| server_task_active.load(Ordering::Acquire));
                     let event = Event {
                         sequence: recorded.len(),
                         method,
                         path,
                         planned_status: status,
+                        task_active: task_active_at_request,
                         response_attempted_at_ms: None,
                         response_written: None,
                     };
@@ -509,6 +831,7 @@ impl MockServer {
             stopped,
             events,
             current_chat,
+            task_active,
             hold_next_update,
             release_held_update,
             rx,
@@ -520,6 +843,12 @@ impl MockServer {
     }
     fn set_online(&self, value: bool) {
         self.online.store(value, Ordering::Release);
+    }
+    fn set_task_active(&self, value: bool) {
+        self.task_active.store(value, Ordering::Release);
+    }
+    fn set_current_chat(&self, value: Value) {
+        *self.current_chat.lock().unwrap() = value;
     }
     fn hold_next_update(&self) {
         self.release_held_update.store(false, Ordering::Release);
