@@ -1,3 +1,4 @@
+use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::thread;
@@ -14,13 +15,41 @@ pub fn start() -> String {
             continue;
         };
         let request_line = request.lines().next().unwrap_or_default();
+        let is_completion = request_line.starts_with("POST /v1/chat/completions ");
+        if is_completion {
+            // Debug-only synthetic receipt: never log request bodies or headers.
+            if let Some(path) = std::env::var_os("OMARCHY_OWUI_SMOKE_COMPLETION_LOG") {
+                OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .and_then(|mut file| file.write_all(b"completion\n"))
+                    .expect("write smoke completion receipt");
+            }
+            if std::env::var("OMARCHY_OWUI_SMOKE_HOLD_STREAM").as_deref() == Ok("1") {
+                // EOF-delimited SSE, deliberately missing DONE. Keep the socket
+                // alive after the first real delta until the controller stops
+                // the client; idle-stream persistence uses production timers.
+                let partial = concat!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Smoke response\"},\"finish_reason\":null}]}\n\n"
+                );
+                stream
+                    .write_all(partial.as_bytes())
+                    .expect("write held smoke delta");
+                stream.set_read_timeout(None).expect("hold smoke stream");
+                let mut closed = [0_u8; 1];
+                let _ = stream.read(&mut closed);
+                continue;
+            }
+        }
         let (status, content_type, body) = if request_line.starts_with("GET /v1/models ") {
             (
                 "200 OK",
                 "application/json",
                 r#"{"data":[{"id":"smoke-model"}]}"#,
             )
-        } else if request_line.starts_with("POST /v1/chat/completions ") {
+        } else if is_completion {
             (
                 "200 OK",
                 "text/event-stream",

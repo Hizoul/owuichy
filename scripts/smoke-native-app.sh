@@ -140,3 +140,4 @@ if [[ "$normal_exit" -ne 124 ]]; then
 fi
 
 printf 'native QML local-history smoke passed\n'
+bash "$repo_root/scripts/test-native-generation-recovery.sh" "$binary"

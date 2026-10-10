@@ -6,12 +6,16 @@
 ## Workspace state
 
 - Repository: `/home/mmb/git/omarchy-owui`
-- Branch: `main`; committed HEAD: `31d09dd` (verified notice/package-guide checkpoint)
+- Branch: `main`; committed HEAD: `3506f3d` (verified native-startup checkpoint)
 - M7 robustness, M8 benchmark/security/streaming, and related docs/tests form this checkpoint. The user authorized committing this checkpoint without pushing on 2026-10-09; that approval does not authorize subsequent commits or a push.
-- The native-startup guard slice is verified and independently reviewed, ready for its authorized checkpoint. Notice/package-guide work is committed separately. No repository was created, no push occurred, and no host package/desktop configuration was changed.
+- Full Qt Direct generation process-death/relaunch evidence is host/Qt 6.8 verified and independently reviewed with no blockers, ready for its authorized checkpoint. Startup and notice/package-guide work are committed separately. No repository was created, no push occurred, and no host package/desktop configuration was changed.
 - The user authorized autonomous continuation and verified local checkpoint commits on 2026-10-10. Repository creation, all pushes/publication, and hosted CI are deferred until the user is confident the application is ready to release; do not treat an implementation checkpoint as permission to publish.
 
 ## Verified since the previous checkpoint
+
+- The existing debug loopback server now supports a held EOF-delimited SSE delta and a static completion-receipt log, without headers/body logging; production release builds exclude it. `scripts/test-native-generation-recovery.sh` uses the real native smoke send route and read-only SQL assertions, verifies Running/partial/Direct ownership by the actual Qt PID, SIGKILLs and reaps only that child, then ordinarily relaunches its isolated profile. Host checks pass Interrupted/cleared owner, exact title/content/IDs/parents/active tip/policy preservation and one completion receipt after the restarted startup window. All profiles/HOME/XDG/DBus/Hyprland state are isolated; no existing chat/account is used.
+- Focused fixture and full host verification pass (68 QML cases plus the composed recovery fixture). The initial immediate-completion stub exited before a Running checkpoint; the held-stream instrumentation makes this previously unexercised Qt gate runnable. This is debug/local Direct/Local Only evidence, not release-packaged or Open WebUI task/leased-sync recovery.
+- Independent review found no blockers and reran the focused fixture successfully. Final exact-script Qt 6.8 verification `proc_400be60750ab` exited0 with 68 QML cases, startup and full Direct kill/relaunch checks; log: `owui-recovery-final-container-verify.log`. No recovery verification job remains active. The preceding container run also passed but predates the final checked-SQL-producer refinement, so the final run is the checkpoint evidence. Earlier notice failure remains superseded by the corrected final package/lifecycle exit0; no older gates need repeating.
 
 - Cargo-deny 0.20.2 passes advisories/bans/licenses/sources for the locked Linux workspace graph; eight duplicate-family warnings remain visible. No advisory IDs are ignored. A negative source policy exits 8 with `source-not-allowed`. All eight own workspace crates inherit MIT and set `publish = false` without skipping license checks; Rust 1.85 metadata and the complete host verification script pass (68 QML cases). See `docs/dependency-policy.md`.
 - Notice evidence was independently researched, then parent-verified: 12 archived dependency checksums match Cargo.lock, and 655 exact CXX-Qt SPDX records match their original archive bytes and appendix. Hash-pinned cargo-about clarifications preserve both complete async-stream MIT sections and pinned CXX-Qt texts; the actual source headers supplement the latter's own placeholder copyright text. Codespan-reporting 0.11.1 is supplemented separately because a name-wide override would also affect its newer locked version. Ryu/sync_wrapper original headers and project MIT text are retained.
@@ -48,7 +52,7 @@
 
 ## Next steps (do not repeat completed verification)
 
-1. Checkpoint the verified startup slice, then exercise full Qt Direct generation kill/relaunch recovery using the existing loopback native-smoke route. The debug smoke server currently completes immediately; a bounded held-stream fixture and completion-request trace can prove real partial persistence, dead-owner recovery and no replay without personal credentials/data. Inspect/reuse its actual production send/load paths, not a fake storage reimplementation. Repository creation/push/hosted CI remain deferred.
+1. Checkpoint the verified recovery fixture, then inspect the existing historical-schema migration coverage before selecting the next bounded local upgrade/recovery gap. Do not repeat finished source/CI research. Repository creation/push/hosted CI remain deferred.
 2. Keep linux-keyutils original-attribution evidence explicitly blocked pending upstream-provided files/clarification; do not keep looping on the already inspected pinned source. Continue the other locally testable native startup/recovery/platform gates after the notice/package checkpoint. Keep public source fetching pending publication approval.
 3. Keep M7 live bar click, anchor placement, Pop out, and small-monitor visual acceptance pending for the user. Headless tests do not close this gate.
 
