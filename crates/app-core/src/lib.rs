@@ -2426,7 +2426,9 @@ fn classify_sync_failure(error: &AppCoreError) -> (SyncFailureKind, String) {
             (SyncFailureKind::Retry, format!("Open WebUI HTTP {status}"))
         }
         AppCoreError::OpenWebUi(OpenWebUiError::Http(error))
-            if error.is_timeout() || error.is_connect() =>
+            if error.is_timeout()
+                || error.is_connect()
+                || (error.is_request() && !error.is_builder()) =>
         {
             (
                 SyncFailureKind::Retry,
@@ -2440,6 +2442,9 @@ fn classify_sync_failure(error: &AppCoreError) -> (SyncFailureKind, String) {
 #[cfg(test)]
 mod sync_failure_tests {
     use super::*;
+    use std::io::Read;
+    use std::net::TcpListener;
+    use std::thread;
 
     #[test]
     fn ambiguous_or_inconsistent_output_is_a_conflict_not_a_retry() {
@@ -2451,5 +2456,52 @@ mod sync_failure_tests {
             let (kind, _) = classify_sync_failure(&AppCoreError::OpenWebUi(error));
             assert!(matches!(kind, SyncFailureKind::Conflict));
         }
+    }
+
+    #[test]
+    fn connection_closed_after_request_is_retryable() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = [0; 2048];
+            let read = stream.read(&mut request).unwrap();
+            assert!(read > 0, "the local server must receive the request");
+        });
+
+        let error = reqwest::blocking::Client::new()
+            .get(format!("http://{address}/api/v1/chats/probe"))
+            .send()
+            .expect_err("the server intentionally closes without an HTTP response");
+        server.join().unwrap();
+        let error_flags = (
+            error.is_connect(),
+            error.is_timeout(),
+            error.is_request(),
+            error.is_body(),
+        );
+        let (kind, safe_error) =
+            classify_sync_failure(&AppCoreError::OpenWebUi(OpenWebUiError::Http(error)));
+
+        assert!(
+            matches!(kind, SyncFailureKind::Retry),
+            "closed HTTP response should retry; flags={error_flags:?}, safe={safe_error}"
+        );
+    }
+
+    #[test]
+    fn request_builder_errors_are_not_retried() {
+        let error = reqwest::blocking::Client::new()
+            .get("not a URL")
+            .send()
+            .expect_err("invalid request URL should fail before network access");
+        assert!(error.is_builder());
+
+        let (kind, _) =
+            classify_sync_failure(&AppCoreError::OpenWebUi(OpenWebUiError::Http(error)));
+        assert!(matches!(kind, SyncFailureKind::Permanent));
     }
 }

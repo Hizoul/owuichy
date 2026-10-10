@@ -7,7 +7,7 @@ use omarchy_owui_secret_storage::{CredentialId, KeyringSecretStore, SecretValue}
 use omarchy_owui_storage::{SqliteRepository, SyncQueueState};
 use serde_json::Value;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -202,6 +202,7 @@ struct ParsedRequest {
 enum ProxyMode {
     DropCreateResponse,
     InjectMappedUpdate503,
+    InjectMappedUpdateDisconnect,
 }
 
 struct ResponseDroppingProxy {
@@ -210,6 +211,7 @@ struct ResponseDroppingProxy {
     create_attempts: Arc<AtomicUsize>,
     update_attempts: Arc<AtomicUsize>,
     injected_update_503: Arc<AtomicBool>,
+    injected_update_disconnect: Arc<AtomicBool>,
     forwarded_updates: Arc<AtomicUsize>,
     rejected_update_posts: Arc<AtomicUsize>,
     dropped_success: Arc<AtomicBool>,
@@ -235,6 +237,7 @@ impl ResponseDroppingProxy {
         let create_attempts = Arc::new(AtomicUsize::new(0));
         let update_attempts = Arc::new(AtomicUsize::new(0));
         let injected_update_503 = Arc::new(AtomicBool::new(false));
+        let injected_update_disconnect = Arc::new(AtomicBool::new(false));
         let forwarded_updates = Arc::new(AtomicUsize::new(0));
         let rejected_update_posts = Arc::new(AtomicUsize::new(0));
         let dropped_success = Arc::new(AtomicBool::new(false));
@@ -245,6 +248,7 @@ impl ResponseDroppingProxy {
         let thread_attempts = create_attempts.clone();
         let thread_update_attempts = update_attempts.clone();
         let thread_injected_update_503 = injected_update_503.clone();
+        let thread_injected_update_disconnect = injected_update_disconnect.clone();
         let thread_forwarded_updates = forwarded_updates.clone();
         let thread_rejected_update_posts = rejected_update_posts.clone();
         let thread_dropped = dropped_success.clone();
@@ -362,7 +366,10 @@ impl ResponseDroppingProxy {
                     continue;
                 }
 
-                if matches!(mode, ProxyMode::InjectMappedUpdate503) {
+                if matches!(
+                    mode,
+                    ProxyMode::InjectMappedUpdate503 | ProxyMode::InjectMappedUpdateDisconnect
+                ) {
                     let target_id = remote_id.lock().ok().and_then(|id| id.clone());
                     let Some(target_id) = target_id else {
                         if request.method == "POST" {
@@ -403,12 +410,21 @@ impl ResponseDroppingProxy {
                         }
                         let attempt = thread_update_attempts.fetch_add(1, Ordering::SeqCst);
                         if attempt == 0 {
-                            thread_injected_update_503.store(true, Ordering::SeqCst);
-                            let _ = write_response(
-                                &mut stream,
-                                503,
-                                b"transient update outage injected by test proxy",
-                            );
+                            match mode {
+                                ProxyMode::InjectMappedUpdate503 => {
+                                    thread_injected_update_503.store(true, Ordering::SeqCst);
+                                    let _ = write_response(
+                                        &mut stream,
+                                        503,
+                                        b"transient update outage injected by test proxy",
+                                    );
+                                }
+                                ProxyMode::InjectMappedUpdateDisconnect => {
+                                    thread_injected_update_disconnect.store(true, Ordering::SeqCst);
+                                    let _ = stream.shutdown(Shutdown::Both);
+                                }
+                                ProxyMode::DropCreateResponse => unreachable!(),
+                            }
                             continue;
                         }
                         if attempt > 1 {
@@ -434,7 +450,11 @@ impl ResponseDroppingProxy {
                     }
                 }
 
-                if matches!(mode, ProxyMode::InjectMappedUpdate503) && request.method == "POST" {
+                if matches!(
+                    mode,
+                    ProxyMode::InjectMappedUpdate503 | ProxyMode::InjectMappedUpdateDisconnect
+                ) && request.method == "POST"
+                {
                     thread_rejected_update_posts.fetch_add(1, Ordering::SeqCst);
                 }
                 thread_rejected.fetch_add(1, Ordering::SeqCst);
@@ -448,6 +468,7 @@ impl ResponseDroppingProxy {
             create_attempts,
             update_attempts,
             injected_update_503,
+            injected_update_disconnect,
             forwarded_updates,
             rejected_update_posts,
             dropped_success,
@@ -471,6 +492,10 @@ impl ResponseDroppingProxy {
 
     fn injected_update_503(&self) -> bool {
         self.injected_update_503.load(Ordering::SeqCst)
+    }
+
+    fn injected_update_disconnect(&self) -> bool {
+        self.injected_update_disconnect.load(Ordering::SeqCst)
     }
 
     fn forwarded_updates(&self) -> usize {
@@ -936,6 +961,16 @@ async fn live_create_response_loss_conflicts_after_server_acceptance_without_ret
 #[tokio::test]
 #[ignore = "requires OWUI_API_KEY, live network, and unlocked Secret Service; creates and deletes one disposable chat"]
 async fn live_mapped_update_retries_after_injected_503_and_appcore_restart() {
+    run_live_mapped_update_retry(ProxyMode::InjectMappedUpdate503).await;
+}
+
+#[tokio::test]
+#[ignore = "requires OWUI_API_KEY, live network, and unlocked Secret Service; creates and deletes one disposable chat"]
+async fn live_mapped_update_retries_after_connection_drop_and_appcore_restart() {
+    run_live_mapped_update_retry(ProxyMode::InjectMappedUpdateDisconnect).await;
+}
+
+async fn run_live_mapped_update_retry(mode: ProxyMode) {
     let api_key = std::env::var("OWUI_API_KEY").expect("OWUI_API_KEY is required");
     let upstream_base_url =
         std::env::var("OWUI_BASE_URL").unwrap_or_else(|_| DEFAULT_BASE_URL.to_owned());
@@ -957,7 +992,7 @@ async fn live_mapped_update_retries_after_injected_503_and_appcore_restart() {
         remote_id.clone(),
     );
     let proxy = ResponseDroppingProxy::start(
-        ProxyMode::InjectMappedUpdate503,
+        mode,
         upstream_base_url.clone(),
         initial_title.clone(),
         Some(updated_title.clone()),
@@ -1022,15 +1057,27 @@ async fn live_mapped_update_retries_after_injected_503_and_appcore_restart() {
     let first_update = app
         .process_next_openwebui_sync(instance.id, 30_000)
         .await
-        .expect("process mapped update with injected 503")
+        .expect("process mapped update with injected transient fault")
         .expect("mapped update should be claimed");
     assert_eq!(first_update.state, SyncQueueState::Pending);
     assert_eq!(first_update.attempt_count, 1);
-    assert!(first_update
-        .last_error
-        .as_deref()
-        .is_some_and(|error| error.contains("503")));
-    assert!(proxy.injected_update_503());
+    match mode {
+        ProxyMode::InjectMappedUpdate503 => {
+            assert!(first_update
+                .last_error
+                .as_deref()
+                .is_some_and(|error| error.contains("503")));
+            assert!(proxy.injected_update_503());
+        }
+        ProxyMode::InjectMappedUpdateDisconnect => {
+            assert_eq!(
+                first_update.last_error.as_deref(),
+                Some("Open WebUI connection unavailable")
+            );
+            assert!(proxy.injected_update_disconnect());
+        }
+        ProxyMode::DropCreateResponse => unreachable!(),
+    }
     assert_eq!(proxy.update_attempts(), 1);
     assert_eq!(proxy.forwarded_updates(), 0);
     assert_eq!(proxy.rejected_update_posts(), 0);
@@ -1040,7 +1087,7 @@ async fn live_mapped_update_retries_after_injected_503_and_appcore_restart() {
     let remote_after_failure = remote_client
         .get_chat(&remote_chat_id)
         .await
-        .expect("verify real remote state was unchanged by the local 503");
+        .expect("verify real remote state was unchanged by the local fault");
     assert_eq!(
         openwebui_chat_title(&remote_after_failure),
         Some(initial_title.as_str())
@@ -1064,7 +1111,8 @@ async fn live_mapped_update_retries_after_injected_503_and_appcore_restart() {
     );
     tokio::time::sleep(Duration::from_millis(retry_delay_ms + 25)).await;
 
-    let mut reopened = AppCore::open(&database_path).expect("reopen AppCore after 503");
+    let mut reopened =
+        AppCore::open(&database_path).expect("reopen AppCore after transient update failure");
     let completed = reopened
         .process_next_openwebui_sync(instance.id, 30_000)
         .await
@@ -1073,7 +1121,14 @@ async fn live_mapped_update_retries_after_injected_503_and_appcore_restart() {
     assert_eq!(completed.id, first_update.id);
     assert_eq!(completed.state, SyncQueueState::Completed);
     assert_eq!(completed.attempt_count, 2);
-    assert!(proxy.injected_update_503());
+    assert_eq!(
+        proxy.injected_update_503(),
+        matches!(mode, ProxyMode::InjectMappedUpdate503)
+    );
+    assert_eq!(
+        proxy.injected_update_disconnect(),
+        matches!(mode, ProxyMode::InjectMappedUpdateDisconnect)
+    );
     assert_eq!(proxy.update_attempts(), 2);
     assert_eq!(proxy.forwarded_updates(), 1);
     assert_eq!(proxy.rejected_update_posts(), 0);
