@@ -1,3 +1,6 @@
 [workspace]
 members = ["app", "crates/app-core", "crates/conversation-model", "crates/openwebui-protocol", "crates/provider-openai", "crates/secret-storage", "crates/storage", "spike"]
 resolver = "3"
+
+[workspace.package]
+license = "MIT"

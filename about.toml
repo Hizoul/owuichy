@@ -1,0 +1,2 @@
+# Accepted dependency licenses mirror deny.toml; no copyleft license is selected.
+accepted = ["MIT", "Apache-2.0", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "CDLA-Permissive-2.0"]

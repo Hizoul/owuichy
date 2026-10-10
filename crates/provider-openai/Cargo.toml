@@ -3,6 +3,8 @@ name = "omarchy-owui-provider-openai"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
+license.workspace = true
+publish = false
 
 [dependencies]
 async-stream = "0.3"

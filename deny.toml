@@ -1,0 +1,28 @@
+# Initial native Linux release policy. Keep unexpected licenses/sources fail-closed.
+# Duplicate transitive versions are warnings, not a blanket compatibility failure.
+[graph]
+targets = ["x86_64-unknown-linux-gnu"]
+all-features = false
+
+[advisories]
+ignore = []
+
+[licenses]
+allow = [
+    "MIT", "Apache-2.0", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib",
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.95
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Internal path dependencies are tied to this exact source snapshot, not a registry.
+allow-wildcard-paths = true
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

@@ -6,12 +6,15 @@
 ## Workspace state
 
 - Repository: `/home/mmb/git/omarchy-owui`
-- Branch: `main`; committed HEAD: `6488ee4` (verified local Podman CI checkpoint)
+- Branch: `main`; committed HEAD: `7f4dbe0` (verified local Arch package checkpoint)
 - M7 robustness, M8 benchmark/security/streaming, and related docs/tests form this checkpoint. The user authorized committing this checkpoint without pushing on 2026-10-09; that approval does not authorize subsequent commits or a push.
-- The local Arch packaging/license/guidance slice is verified and independently reviewed with no blockers, ready for its authorized checkpoint commit. No repository was created, no push occurred, and no host package/desktop configuration was changed.
+- The dependency-policy/MIT manifest slice is locally verified and ready for its authorized checkpoint. No repository was created, no push occurred, and no host package/desktop configuration was changed.
 - The user authorized autonomous continuation and verified local checkpoint commits on 2026-10-10. Repository creation, all pushes/publication, and hosted CI are deferred until the user is confident the application is ready to release; do not treat an implementation checkpoint as permission to publish.
 
 ## Verified since the previous checkpoint
+
+- Cargo-deny 0.20.2 passes advisories/bans/licenses/sources for the locked Linux workspace graph; eight duplicate-family warnings remain visible. No advisory IDs are ignored. A negative source policy exits 8 with `source-not-allowed`. All eight own workspace crates inherit MIT and set `publish = false` without skipping license checks; Rust 1.85 metadata and the complete host verification script pass (68 QML cases). See `docs/dependency-policy.md`.
+- Cargo-about 0.9.2's initial inventory succeeds but is not a complete-notices gate: 229 app-graph crate versions and 120 license-text records include synthesized generic records. Pinned upstream attribution research is running for CXX-Qt, async-stream, linux-keyutils and Apache-default records. Its result must be verified before bundling or claiming complete notices.
 
 - Independent read-only review of `6488ee4` found no concrete security/correctness blockers and reran the focused host transcript fixture successfully.
 - Arch packaging: `scripts/build-arch-package.sh /home/mmb/.hermes/cache/scratch/owui-arch-package` exited 0 with release compilation, workspace tests and 68 passing QML tests. Source archive inspection found no excluded .env/Git/target/database paths. `scripts/verify-arch-package.sh` exited 0 after correcting the hicolor dependency; it asserts installed standalone startup, persisted release settings, private-bus cold activation, upgrade from pkgrel 1 to 2 and uninstall while preserving synthetic SQLite/config/data. No package was installed on the host. The artifact directory contains the tested local packages; it is not committed or published.
@@ -39,14 +42,14 @@
 
 ## Next steps (do not repeat completed verification)
 
-1. Review/checkpoint the locally verified Arch packaging slice, then continue the ordered local release gates autonomously in bounded verified slices. Do not repeat completed CI/package builds without a relevant change. Repository creation, pushes and hosted CI are explicitly deferred to the final user-approved publication stage.
-2. Close dependency license/ban/source policy and third-party distribution notices; cargo-deny 0.20.2 was downloaded from its official release and its published SHA-256 verified in scratch. No project policy has been applied yet. Keep remote package-source fetching pending publication approval.
+1. Checkpoint the verified dependency-policy slice, then continue bounded local release gates. Do not repeat completed CI/package builds without a relevant change. Repository creation, pushes and hosted CI stay deferred to final user-approved publication.
+2. Resolve the cargo-about attribution gaps against exact upstream source, bundle checked notices and ship a package-specific plugin guide; verify the resulting installed package. Keep public source fetching pending publication approval.
 3. Keep M7 live bar click, anchor placement, Pop out, and small-monitor visual acceptance pending for the user. Headless tests do not close this gate.
 
 ## M8 gates still open
 
 - Public package source fetching, historical-schema migration, optional live-plugin/compositor verification and complete third-party notices; local install/revision-upgrade/uninstall tests now pass.
 - Hosted GitHub Actions run.
-- `cargo-deny` license/ban/source policy (no project policy file/tool run yet).
+- Complete third-party distribution notices and dynamic/native runtime license/source obligations; the Cargo Linux license/ban/source/advisory policy now passes with documented duplicate warnings.
 - Actual Qt background-worker reconnect timer/restart and live remote-outage testing.
 - Cold packaged startup/rendered UI performance, broader migrations/recovery/platform matrix, and explicit Wayland/HiDPI/theme acceptance.

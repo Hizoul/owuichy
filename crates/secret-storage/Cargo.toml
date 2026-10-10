@@ -3,6 +3,8 @@ name = "omarchy-owui-secret-storage"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
+license.workspace = true
+publish = false
 
 [dependencies]
 keyring = { version = "=3.6.3", default-features = false, features = ["crypto-rust", "linux-native-sync-persistent"] }

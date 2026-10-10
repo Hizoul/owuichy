@@ -3,6 +3,8 @@ name = "omarchy-owui"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
+license.workspace = true
+publish = false
 
 [dependencies]
 # Keep the CXX runtime and C++ generator on matching ABI-family releases for CXX-Qt 0.10.
