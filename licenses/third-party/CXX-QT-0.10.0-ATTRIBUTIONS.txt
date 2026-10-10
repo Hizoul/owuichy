@@ -1,0 +1,930 @@
+Exact SPDX attribution lines from published 0.10.0 crate files. Grouped only where identical; no years or holders inferred.
+
+Files:
+cxx-qt-0.10.0/Cargo.toml.orig
+
+# SPDX-FileCopyrightText: 2021 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+# SPDX-FileContributor: Andrew Hayzen <andrew.hayzen@kdab.com>
+# SPDX-FileContributor: Gerhard de Clercq <gerhard.declercq@kdab.com>
+# SPDX-FileContributor: Leon Matthes <leon.matthes@kdab.com>
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-0.10.0/README.md
+cxx-qt-gen-0.10.0/test_inputs/invokables.rs.license
+cxx-qt-gen-0.10.0/test_inputs/passthrough_and_naming.rs.license
+cxx-qt-gen-0.10.0/test_inputs/properties.rs.license
+cxx-qt-gen-0.10.0/test_outputs/invokables.cpp.license
+cxx-qt-gen-0.10.0/test_outputs/invokables.h.license
+cxx-qt-gen-0.10.0/test_outputs/invokables.rs.license
+cxx-qt-gen-0.10.0/test_outputs/passthrough_and_naming.cpp.license
+cxx-qt-gen-0.10.0/test_outputs/passthrough_and_naming.h.license
+cxx-qt-gen-0.10.0/test_outputs/passthrough_and_naming.rs.license
+cxx-qt-gen-0.10.0/test_outputs/properties.cpp.license
+cxx-qt-gen-0.10.0/test_outputs/properties.h.license
+cxx-qt-gen-0.10.0/test_outputs/properties.rs.license
+
+SPDX-FileCopyrightText: 2021 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+SPDX-FileContributor: Andrew Hayzen <andrew.hayzen@kdab.com>
+SPDX-FileContributor: Gerhard de Clercq <gerhard.declercq@kdab.com>
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-0.10.0/build.rs
+cxx-qt-0.10.0/include/connection.h
+cxx-qt-lib-0.10.0/include/core/qtypes.h
+cxx-qt-lib-0.10.0/src/core/init.cpp
+cxx-qt-lib-0.10.0/src/core/qtypes.cpp
+cxx-qt-lib-0.10.0/src/core/qtypes.rs
+cxx-qt-lib-0.10.0/src/gui/init.cpp
+cxx-qt-build-0.10.0/src/cpp_file.rs
+
+// SPDX-FileCopyrightText: 2024 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Andrew Hayzen <andrew.hayzen@kdab.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-0.10.0/include/casting.h
+cxx-qt-0.10.0/src/casting.rs
+cxx-qt-0.10.0/src/qobject.rs
+cxx-qt-lib-0.10.0/include/core/qobject.h
+cxx-qt-lib-0.10.0/src/core/qobject.rs
+cxx-qt-gen-0.10.0/src/parser/externrustqt.rs
+cxx-qt-gen-0.10.0/src/shorthand/mod.rs
+cxx-qt-gen-0.10.0/src/shorthand/self_inlining.rs
+
+// SPDX-FileCopyrightText: 2025 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Ben Ford <ben.ford@kdab.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-0.10.0/include/signalhandler.h
+cxx-qt-0.10.0/src/signalhandler.rs
+cxx-qt-lib-0.10.0/src/core/qcoreapplication.cpp
+cxx-qt-lib-0.10.0/src/core/qcoreapplication.rs
+cxx-qt-lib-0.10.0/src/gui/qguiapplication.cpp
+cxx-qt-lib-0.10.0/src/gui/qguiapplication.rs
+
+// SPDX-FileCopyrightText: 2023 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Andrew Hayzen <andrew.hayzen@kdab.com>
+// SPDX-FileContributor: Leon Matthes <leon.matthes@kdab.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-0.10.0/include/thread.h
+cxx-qt-0.10.0/src/init.cpp
+cxx-qt-lib-0.10.0/build.rs
+cxx-qt-lib-0.10.0/include/common.h
+cxx-qt-lib-0.10.0/include/core/qbytearray.h
+cxx-qt-lib-0.10.0/include/core/qhash/qhash_QString_QVariant.h
+cxx-qt-lib-0.10.0/include/core/qhash/qhash_i32_QByteArray.h
+cxx-qt-lib-0.10.0/include/core/qhash/qhash_private.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_QByteArray.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_QColor.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_QDate.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_QDateTime.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_QLine.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_QLineF.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_QMargins.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_QMarginsF.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_QObjectMutPtr.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_QPersistentModelIndex.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_QPoint.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_QPointF.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_QRect.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_QRectF.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_QSize.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_QSizeF.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_QString.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_QTime.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_QUrl.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_QUuid.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_QVariant.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_bool.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_f32.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_f64.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_i16.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_i32.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_i64.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_i8.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_private.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_u16.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_u32.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_u64.h
+cxx-qt-lib-0.10.0/include/core/qlist/qlist_u8.h
+cxx-qt-lib-0.10.0/include/core/qlist_qvector.h
+cxx-qt-lib-0.10.0/include/core/qmap/qmap_QString_QVariant.h
+cxx-qt-lib-0.10.0/include/core/qmap/qmap_private.h
+cxx-qt-lib-0.10.0/include/core/qmodelindex.h
+cxx-qt-lib-0.10.0/include/core/qpersistentmodelindex.h
+cxx-qt-lib-0.10.0/include/core/qset/qset.h
+cxx-qt-lib-0.10.0/include/core/qset/qset_QByteArray.h
+cxx-qt-lib-0.10.0/include/core/qset/qset_QDate.h
+cxx-qt-lib-0.10.0/include/core/qset/qset_QDateTime.h
+cxx-qt-lib-0.10.0/include/core/qset/qset_QPersistentModelIndex.h
+cxx-qt-lib-0.10.0/include/core/qset/qset_QString.h
+cxx-qt-lib-0.10.0/include/core/qset/qset_QTime.h
+cxx-qt-lib-0.10.0/include/core/qset/qset_QUrl.h
+cxx-qt-lib-0.10.0/include/core/qset/qset_QUuid.h
+cxx-qt-lib-0.10.0/include/core/qset/qset_bool.h
+cxx-qt-lib-0.10.0/include/core/qset/qset_f32.h
+cxx-qt-lib-0.10.0/include/core/qset/qset_f64.h
+cxx-qt-lib-0.10.0/include/core/qset/qset_i16.h
+cxx-qt-lib-0.10.0/include/core/qset/qset_i32.h
+cxx-qt-lib-0.10.0/include/core/qset/qset_i64.h
+cxx-qt-lib-0.10.0/include/core/qset/qset_i8.h
+cxx-qt-lib-0.10.0/include/core/qset/qset_private.h
+cxx-qt-lib-0.10.0/include/core/qset/qset_u16.h
+cxx-qt-lib-0.10.0/include/core/qset/qset_u32.h
+cxx-qt-lib-0.10.0/include/core/qset/qset_u64.h
+cxx-qt-lib-0.10.0/include/core/qset/qset_u8.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_QByteArray.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_QColor.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_QDate.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_QDateTime.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_QLine.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_QLineF.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_QMargins.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_QMarginsF.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_QPersistentModelIndex.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_QPoint.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_QPointF.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_QRect.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_QRectF.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_QSize.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_QSizeF.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_QString.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_QTime.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_QUrl.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_QUuid.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_QVariant.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_bool.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_f32.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_f64.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_i16.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_i32.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_i64.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_i8.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_private.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_u16.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_u32.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_u64.h
+cxx-qt-lib-0.10.0/include/core/qvector/qvector_u8.h
+cxx-qt-lib-0.10.0/src/core/mod.rs
+cxx-qt-lib-0.10.0/src/core/qbytearray.cpp
+cxx-qt-lib-0.10.0/src/core/qbytearray.rs
+cxx-qt-lib-0.10.0/src/core/qdate.rs
+cxx-qt-lib-0.10.0/src/core/qdatetime.rs
+cxx-qt-lib-0.10.0/src/core/qhash/mod.rs
+cxx-qt-lib-0.10.0/src/core/qhash/qhash.cpp
+cxx-qt-lib-0.10.0/src/core/qhash/qhash_i32_qbytearray.rs
+cxx-qt-lib-0.10.0/src/core/qhash/qhash_qstring_qvariant.rs
+cxx-qt-lib-0.10.0/src/core/qlist/mod.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist.cpp
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_bool.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_f32.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_f64.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_i16.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_i32.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_i64.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_i8.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_qbytearray.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_qcolor.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_qdate.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_qdatetime.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_qline.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_qlinef.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_qmargins.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_qmarginsf.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_qobjectmutptr.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_qpersistentmodelindex.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_qpoint.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_qpointf.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_qrect.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_qrectf.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_qsize.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_qsizef.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_qstring.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_qtime.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_qurl.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_quuid.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_qvariant.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_u16.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_u32.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_u64.rs
+cxx-qt-lib-0.10.0/src/core/qlist/qlist_u8.rs
+cxx-qt-lib-0.10.0/src/core/qmap/mod.rs
+cxx-qt-lib-0.10.0/src/core/qmap/qmap.cpp
+cxx-qt-lib-0.10.0/src/core/qmap/qmap_qstring_qvariant.rs
+cxx-qt-lib-0.10.0/src/core/qmodelindex.cpp
+cxx-qt-lib-0.10.0/src/core/qmodelindex.rs
+cxx-qt-lib-0.10.0/src/core/qpersistentmodelindex.cpp
+cxx-qt-lib-0.10.0/src/core/qpersistentmodelindex.rs
+cxx-qt-lib-0.10.0/src/core/qrect.rs
+cxx-qt-lib-0.10.0/src/core/qset/mod.rs
+cxx-qt-lib-0.10.0/src/core/qset/qset.cpp
+cxx-qt-lib-0.10.0/src/core/qset/qset_bool.rs
+cxx-qt-lib-0.10.0/src/core/qset/qset_f32.rs
+cxx-qt-lib-0.10.0/src/core/qset/qset_f64.rs
+cxx-qt-lib-0.10.0/src/core/qset/qset_i16.rs
+cxx-qt-lib-0.10.0/src/core/qset/qset_i32.rs
+cxx-qt-lib-0.10.0/src/core/qset/qset_i64.rs
+cxx-qt-lib-0.10.0/src/core/qset/qset_i8.rs
+cxx-qt-lib-0.10.0/src/core/qset/qset_qbytearray.rs
+cxx-qt-lib-0.10.0/src/core/qset/qset_qdate.rs
+cxx-qt-lib-0.10.0/src/core/qset/qset_qdatetime.rs
+cxx-qt-lib-0.10.0/src/core/qset/qset_qpersistentmodelindex.rs
+cxx-qt-lib-0.10.0/src/core/qset/qset_qstring.rs
+cxx-qt-lib-0.10.0/src/core/qset/qset_qtime.rs
+cxx-qt-lib-0.10.0/src/core/qset/qset_qurl.rs
+cxx-qt-lib-0.10.0/src/core/qset/qset_quuid.rs
+cxx-qt-lib-0.10.0/src/core/qset/qset_u16.rs
+cxx-qt-lib-0.10.0/src/core/qset/qset_u32.rs
+cxx-qt-lib-0.10.0/src/core/qset/qset_u64.rs
+cxx-qt-lib-0.10.0/src/core/qset/qset_u8.rs
+cxx-qt-lib-0.10.0/src/core/qsize.rs
+cxx-qt-lib-0.10.0/src/core/qtime.rs
+cxx-qt-lib-0.10.0/src/core/qurl.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_bool.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_f32.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_f64.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_i16.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_i32.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_i64.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_i8.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qbytearray.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qcolor.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qdate.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qdatetime.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qfont.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qimage.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qjsonarray.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qjsonobject.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qjsonvalue.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qline.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qlinef.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qmodelindex.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qobjectmutptr.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qpen.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qpersistentmodelindex.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qpoint.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qpointf.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qpolygon.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qpolygonf.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qquaternion.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qrect.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qrectf.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qregion.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qsize.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qsizef.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qstring.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qstringlist.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qtime.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qurl.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_quuid.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qvarianthash.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qvariantlist.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qvariantmap.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qvector2d.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qvector3d.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qvector4d.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_u16.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_u32.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_u64.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_u8.rs
+cxx-qt-lib-0.10.0/src/core/qvector/mod.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector.cpp
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_bool.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_f32.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_f64.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_i16.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_i32.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_i64.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_i8.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_qbytearray.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_qcolor.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_qdate.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_qdatetime.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_qline.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_qlinef.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_qmargins.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_qmarginsf.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_qpersistentmodelindex.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_qpoint.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_qpointf.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_qrect.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_qrectf.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_qsize.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_qsizef.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_qstring.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_qtime.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_qurl.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_quuid.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_qvariant.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_u16.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_u32.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_u64.rs
+cxx-qt-lib-0.10.0/src/core/qvector/qvector_u8.rs
+cxx-qt-lib-0.10.0/src/gui/mod.rs
+cxx-qt-lib-0.10.0/src/qt_types.cpp
+cxx-qt-gen-0.10.0/src/generator/cpp/fragment.rs
+cxx-qt-gen-0.10.0/src/generator/cpp/method.rs
+cxx-qt-gen-0.10.0/src/generator/cpp/mod.rs
+cxx-qt-gen-0.10.0/src/generator/cpp/property/getter.rs
+cxx-qt-gen-0.10.0/src/generator/cpp/property/meta.rs
+cxx-qt-gen-0.10.0/src/generator/cpp/property/mod.rs
+cxx-qt-gen-0.10.0/src/generator/cpp/property/setter.rs
+cxx-qt-gen-0.10.0/src/generator/cpp/property/signal.rs
+cxx-qt-gen-0.10.0/src/generator/cpp/qobject.rs
+cxx-qt-gen-0.10.0/src/generator/cpp/signal.rs
+cxx-qt-gen-0.10.0/src/generator/mod.rs
+cxx-qt-gen-0.10.0/src/generator/naming/mod.rs
+cxx-qt-gen-0.10.0/src/generator/naming/namespace.rs
+cxx-qt-gen-0.10.0/src/generator/naming/property.rs
+cxx-qt-gen-0.10.0/src/generator/naming/qobject.rs
+cxx-qt-gen-0.10.0/src/generator/naming/signals.rs
+cxx-qt-gen-0.10.0/src/generator/rust/fragment.rs
+cxx-qt-gen-0.10.0/src/generator/rust/method.rs
+cxx-qt-gen-0.10.0/src/generator/rust/mod.rs
+cxx-qt-gen-0.10.0/src/generator/rust/property/getter.rs
+cxx-qt-gen-0.10.0/src/generator/rust/property/mod.rs
+cxx-qt-gen-0.10.0/src/generator/rust/property/setter.rs
+cxx-qt-gen-0.10.0/src/generator/rust/property/signal.rs
+cxx-qt-gen-0.10.0/src/generator/rust/qobject.rs
+cxx-qt-gen-0.10.0/src/generator/rust/signals.rs
+cxx-qt-gen-0.10.0/src/naming/cpp.rs
+cxx-qt-gen-0.10.0/src/naming/rust.rs
+cxx-qt-gen-0.10.0/src/parser/cxxqtdata.rs
+cxx-qt-gen-0.10.0/src/parser/method.rs
+cxx-qt-gen-0.10.0/src/parser/mod.rs
+cxx-qt-gen-0.10.0/src/parser/parameter.rs
+cxx-qt-gen-0.10.0/src/parser/property.rs
+cxx-qt-gen-0.10.0/src/parser/qobject.rs
+cxx-qt-gen-0.10.0/src/parser/signals.rs
+cxx-qt-gen-0.10.0/src/syntax/attribute.rs
+cxx-qt-gen-0.10.0/src/syntax/foreignmod.rs
+cxx-qt-gen-0.10.0/src/syntax/mod.rs
+cxx-qt-gen-0.10.0/src/syntax/path.rs
+cxx-qt-gen-0.10.0/src/syntax/qtfile.rs
+cxx-qt-gen-0.10.0/src/syntax/qtitem.rs
+cxx-qt-gen-0.10.0/src/writer/cpp/header.rs
+cxx-qt-gen-0.10.0/src/writer/cpp/mod.rs
+cxx-qt-gen-0.10.0/src/writer/cpp/source.rs
+cxx-qt-gen-0.10.0/src/writer/mod.rs
+cxx-qt-gen-0.10.0/src/writer/rust/mod.rs
+
+// SPDX-FileCopyrightText: 2022 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Andrew Hayzen <andrew.hayzen@kdab.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-0.10.0/include/threading.h
+cxx-qt-0.10.0/include/type.h
+cxx-qt-0.10.0/src/connection.cpp
+cxx-qt-0.10.0/src/connection.rs
+cxx-qt-0.10.0/src/connectionguard.rs
+cxx-qt-0.10.0/src/threading.rs
+cxx-qt-lib-0.10.0/include/core/qcoreapplication.h
+cxx-qt-lib-0.10.0/include/core/qmargins.h
+cxx-qt-lib-0.10.0/include/core/qmarginsf.h
+cxx-qt-lib-0.10.0/include/core/qmetaobjectconnection.h
+cxx-qt-lib-0.10.0/include/core/qstringlist.h
+cxx-qt-lib-0.10.0/include/core/qt.h
+cxx-qt-lib-0.10.0/include/core/qtimezone.h
+cxx-qt-lib-0.10.0/include/gui/qguiapplication.h
+cxx-qt-lib-0.10.0/include/gui/qvector2d.h
+cxx-qt-lib-0.10.0/include/gui/qvector3d.h
+cxx-qt-lib-0.10.0/include/gui/qvector4d.h
+cxx-qt-lib-0.10.0/include/qml/qqmlapplicationengine.h
+cxx-qt-lib-0.10.0/include/qml/qqmlengine.h
+cxx-qt-lib-0.10.0/src/core/qmargins.cpp
+cxx-qt-lib-0.10.0/src/core/qmargins.rs
+cxx-qt-lib-0.10.0/src/core/qmarginsf.cpp
+cxx-qt-lib-0.10.0/src/core/qmarginsf.rs
+cxx-qt-lib-0.10.0/src/core/qstringlist.cpp
+cxx-qt-lib-0.10.0/src/core/qstringlist.rs
+cxx-qt-lib-0.10.0/src/core/qt.rs
+cxx-qt-lib-0.10.0/src/core/qtimezone.cpp
+cxx-qt-lib-0.10.0/src/core/qtimezone.rs
+cxx-qt-lib-0.10.0/src/gui/qvector2d.cpp
+cxx-qt-lib-0.10.0/src/gui/qvector2d.rs
+cxx-qt-lib-0.10.0/src/gui/qvector3d.cpp
+cxx-qt-lib-0.10.0/src/gui/qvector3d.rs
+cxx-qt-lib-0.10.0/src/gui/qvector4d.cpp
+cxx-qt-lib-0.10.0/src/gui/qvector4d.rs
+cxx-qt-lib-0.10.0/src/qml/mod.rs
+cxx-qt-lib-0.10.0/src/qml/qqmlapplicationengine.cpp
+cxx-qt-lib-0.10.0/src/qml/qqmlapplicationengine.rs
+cxx-qt-lib-0.10.0/src/qml/qqmlengine.cpp
+cxx-qt-lib-0.10.0/src/qml/qqmlengine.rs
+cxx-qt-gen-0.10.0/src/generator/cpp/cxxqttype.rs
+cxx-qt-gen-0.10.0/src/generator/cpp/externcxxqt.rs
+cxx-qt-gen-0.10.0/src/generator/cpp/threading.rs
+cxx-qt-gen-0.10.0/src/generator/rust/cxxqttype.rs
+cxx-qt-gen-0.10.0/src/generator/rust/externcxxqt.rs
+cxx-qt-gen-0.10.0/src/generator/rust/threading.rs
+cxx-qt-gen-0.10.0/src/naming/mod.rs
+cxx-qt-gen-0.10.0/src/parser/externcxxqt.rs
+cxx-qt-gen-0.10.0/src/syntax/expr.rs
+
+// SPDX-FileCopyrightText: 2023 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Andrew Hayzen <andrew.hayzen@kdab.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-0.10.0/src/lib.rs
+cxx-qt-lib-0.10.0/include/gui/qimage.h
+cxx-qt-lib-0.10.0/src/gui/qimage.cpp
+cxx-qt-lib-0.10.0/src/gui/qimage.rs
+cxx-qt-build-0.10.0/src/diagnostics.rs
+cxx-qt-gen-0.10.0/src/generator/cpp/constructor.rs
+cxx-qt-gen-0.10.0/src/generator/cpp/inherit.rs
+cxx-qt-gen-0.10.0/src/generator/cpp/qenum.rs
+cxx-qt-gen-0.10.0/src/generator/cpp/qnamespace.rs
+cxx-qt-gen-0.10.0/src/generator/rust/constructor.rs
+cxx-qt-gen-0.10.0/src/generator/rust/inherit.rs
+cxx-qt-gen-0.10.0/src/generator/rust/qenum.rs
+cxx-qt-gen-0.10.0/src/parser/constructor.rs
+cxx-qt-gen-0.10.0/src/parser/inherit.rs
+cxx-qt-gen-0.10.0/src/parser/qenum.rs
+cxx-qt-gen-0.10.0/src/parser/qnamespace.rs
+cxx-qt-gen-0.10.0/src/syntax/lifetimes.rs
+cxx-qt-gen-0.10.0/src/syntax/types.rs
+
+// SPDX-FileCopyrightText: 2023 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Leon Matthes <leon.matthes@kdab.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-lib-0.10.0/.gitattributes
+
+# SPDX-FileCopyrightText: 2021 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+# SPDX-FileContributor: Joshua Booth <joshua.n.booth@gmail.com>
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-lib-0.10.0/Cargo.toml.orig
+cxx-qt-build-0.10.0/Cargo.toml.orig
+cxx-qt-gen-0.10.0/Cargo.toml.orig
+
+# SPDX-FileCopyrightText: 2021 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+# SPDX-FileContributor: Andrew Hayzen <andrew.hayzen@kdab.com>
+# SPDX-FileContributor: Gerhard de Clercq <gerhard.declercq@kdab.com>
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-lib-0.10.0/include/assertion_utils.h
+
+// SPDX-FileCopyrightText: 2022 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Andrew Hayzen <andrew.hayzen@kdab.com>
+// SPDX-FileContributor: Leon Matthes <leon.matthes@kdab.com>
+// SPDX-FileContributor: Matt Aber <matt.aber@kdab.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-lib-0.10.0/include/core/qanystringview.h
+cxx-qt-lib-0.10.0/include/quickcontrols/qquickstyle.h
+cxx-qt-lib-0.10.0/src/core/qanystringview.cpp
+cxx-qt-lib-0.10.0/src/quickcontrols/mod.rs
+cxx-qt-lib-0.10.0/src/quickcontrols/qquickstyle.rs
+
+// SPDX-FileCopyrightText: 2024 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Joshua Goins <joshua.goins@kdab.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-lib-0.10.0/include/core/qdate.h
+cxx-qt-lib-0.10.0/include/core/qdatetime.h
+cxx-qt-lib-0.10.0/include/core/qpoint.h
+cxx-qt-lib-0.10.0/include/core/qpointf.h
+cxx-qt-lib-0.10.0/include/core/qrect.h
+cxx-qt-lib-0.10.0/include/core/qrectf.h
+cxx-qt-lib-0.10.0/include/core/qsize.h
+cxx-qt-lib-0.10.0/include/core/qsizef.h
+cxx-qt-lib-0.10.0/include/core/qstring.h
+cxx-qt-lib-0.10.0/include/core/qtime.h
+cxx-qt-lib-0.10.0/include/core/qurl.h
+cxx-qt-lib-0.10.0/include/core/qvariant.h
+cxx-qt-lib-0.10.0/include/gui/qcolor.h
+cxx-qt-lib-0.10.0/src/core/qdate.cpp
+cxx-qt-lib-0.10.0/src/core/qdatetime.cpp
+cxx-qt-lib-0.10.0/src/core/qpoint.cpp
+cxx-qt-lib-0.10.0/src/core/qpointf.cpp
+cxx-qt-lib-0.10.0/src/core/qrect.cpp
+cxx-qt-lib-0.10.0/src/core/qrectf.cpp
+cxx-qt-lib-0.10.0/src/core/qsize.cpp
+cxx-qt-lib-0.10.0/src/core/qsizef.cpp
+cxx-qt-lib-0.10.0/src/core/qstring.cpp
+cxx-qt-lib-0.10.0/src/core/qtime.cpp
+cxx-qt-lib-0.10.0/src/core/qurl.cpp
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant.cpp
+cxx-qt-lib-0.10.0/src/gui/qcolor.cpp
+cxx-qt-lib-0.10.0/src/gui/qpainterpath.cpp
+
+// SPDX-FileCopyrightText: 2022 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Andrew Hayzen <andrew.hayzen@kdab.com>
+// SPDX-FileContributor: Leon Matthes <leon.matthes@kdab.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-lib-0.10.0/include/core/qhash/qhash.h
+cxx-qt-lib-0.10.0/include/core/qmap/qmap.h
+cxx-qt-lib-0.10.0/include/core/qmetatype.h
+cxx-qt-lib-0.10.0/include/gui/qgenericmatrix.h
+cxx-qt-lib-0.10.0/include/gui/qquaternion.h
+cxx-qt-lib-0.10.0/include/qgenericmatrix.h
+cxx-qt-lib-0.10.0/include/qmetatype.h
+cxx-qt-lib-0.10.0/include/qquaternion.h
+cxx-qt-lib-0.10.0/src/core/qflags/mod.rs
+cxx-qt-lib-0.10.0/src/core/qflags/qflag.rs
+cxx-qt-lib-0.10.0/src/core/qflags/repr.rs
+cxx-qt-lib-0.10.0/src/core/qflags/util.rs
+cxx-qt-lib-0.10.0/src/core/qmetatype/mod.rs
+cxx-qt-lib-0.10.0/src/core/qmetatype/qmetatypetype_v5.rs
+cxx-qt-lib-0.10.0/src/core/qmetatype/qmetatypetype_v6.rs
+cxx-qt-lib-0.10.0/src/gui/qgenericmatrix.rs
+cxx-qt-lib-0.10.0/src/gui/qquaternion.cpp
+cxx-qt-lib-0.10.0/src/gui/qquaternion.rs
+cxx-qt-lib-0.10.0/src/serde_impl.rs
+
+// SPDX-FileCopyrightText: 2025 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Joshua Booth <joshua.n.booth@gmail.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-lib-0.10.0/include/core/qjsonarray.h
+cxx-qt-lib-0.10.0/include/core/qjsonobject.h
+cxx-qt-lib-0.10.0/include/core/qjsonvalue.h
+cxx-qt-lib-0.10.0/include/core/qobjectmutptr.h
+cxx-qt-lib-0.10.0/include/qjsonarray.h
+cxx-qt-lib-0.10.0/include/qjsonobject.h
+cxx-qt-lib-0.10.0/include/qjsonvalue.h
+cxx-qt-lib-0.10.0/include/qobjectmutptr.h
+cxx-qt-lib-0.10.0/src/core/qjsonarray.cpp
+cxx-qt-lib-0.10.0/src/core/qjsonarray.rs
+cxx-qt-lib-0.10.0/src/core/qjsonobject.cpp
+cxx-qt-lib-0.10.0/src/core/qjsonobject.rs
+cxx-qt-lib-0.10.0/src/core/qjsonvalue.cpp
+cxx-qt-lib-0.10.0/src/core/qjsonvalue.rs
+cxx-qt-lib-0.10.0/src/core/qobjectmutptr.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qlist_bool.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qlist_f32.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qlist_f64.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qlist_i16.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qlist_i32.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qlist_i64.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qlist_i8.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qlist_qobjectmutptr.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qlist_qstring.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qlist_u16.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qlist_u32.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qlist_u64.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/qvariant_qlist_u8.rs
+
+// SPDX-FileCopyrightText: 2026 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Yuri Knigavko <yuri.knigavko@qt.io>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-lib-0.10.0/include/core/qline.h
+cxx-qt-lib-0.10.0/include/core/qlinef.h
+cxx-qt-lib-0.10.0/include/gui/qpainter.h
+cxx-qt-lib-0.10.0/include/gui/qpen.h
+cxx-qt-lib-0.10.0/src/core/qline.cpp
+cxx-qt-lib-0.10.0/src/core/qline.rs
+cxx-qt-lib-0.10.0/src/core/qlinef.cpp
+cxx-qt-lib-0.10.0/src/core/qlinef.rs
+cxx-qt-lib-0.10.0/src/gui/qpainter.cpp
+cxx-qt-lib-0.10.0/src/gui/qpainter.rs
+cxx-qt-lib-0.10.0/src/gui/qpen.cpp
+cxx-qt-lib-0.10.0/src/gui/qpen.rs
+
+// SPDX-FileCopyrightText: 2023 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Laurent Montel <laurent.montel@kdab.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-lib-0.10.0/include/core/qtlogging.h
+cxx-qt-lib-0.10.0/src/core/qtlogging.cpp
+cxx-qt-lib-0.10.0/src/core/qtlogging.rs
+cxx-qt-lib-0.10.0/src/util.rs
+
+// SPDX-FileCopyrightText: 2025 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Joshua Goins <joshua.goins@kdab.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-lib-0.10.0/include/core/quuid.h
+cxx-qt-lib-0.10.0/src/core/quuid.cpp
+
+// SPDX-FileCopyrightText: 2022 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Joshua Booth <joshua.n.booth@gmail.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-lib-0.10.0/include/gui/qfont.h
+cxx-qt-lib-0.10.0/include/gui/qpainterpath.h
+cxx-qt-lib-0.10.0/include/gui/qpolygon.h
+cxx-qt-lib-0.10.0/include/gui/qpolygonf.h
+cxx-qt-lib-0.10.0/include/gui/qregion.h
+cxx-qt-lib-0.10.0/src/gui/qfont.cpp
+cxx-qt-lib-0.10.0/src/gui/qfont.rs
+cxx-qt-lib-0.10.0/src/gui/qpainterpath.rs
+cxx-qt-lib-0.10.0/src/gui/qpolygon.cpp
+cxx-qt-lib-0.10.0/src/gui/qpolygon.rs
+cxx-qt-lib-0.10.0/src/gui/qpolygonf.cpp
+cxx-qt-lib-0.10.0/src/gui/qpolygonf.rs
+cxx-qt-lib-0.10.0/src/gui/qregion.cpp
+cxx-qt-lib-0.10.0/src/gui/qregion.rs
+
+// SPDX-FileCopyrightText: 2024 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Laurent Montel <laurent.montel@kdab.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-lib-0.10.0/include/qanystringview.h
+cxx-qt-lib-0.10.0/include/qbytearray.h
+cxx-qt-lib-0.10.0/include/qcolor.h
+cxx-qt-lib-0.10.0/include/qcoreapplication.h
+cxx-qt-lib-0.10.0/include/qdate.h
+cxx-qt-lib-0.10.0/include/qdatetime.h
+cxx-qt-lib-0.10.0/include/qfont.h
+cxx-qt-lib-0.10.0/include/qguiapplication.h
+cxx-qt-lib-0.10.0/include/qhash.h
+cxx-qt-lib-0.10.0/include/qhash_QString_QVariant.h
+cxx-qt-lib-0.10.0/include/qhash_i32_QByteArray.h
+cxx-qt-lib-0.10.0/include/qhash_private.h
+cxx-qt-lib-0.10.0/include/qimage.h
+cxx-qt-lib-0.10.0/include/qline.h
+cxx-qt-lib-0.10.0/include/qlinef.h
+cxx-qt-lib-0.10.0/include/qlist.h
+cxx-qt-lib-0.10.0/include/qmap.h
+cxx-qt-lib-0.10.0/include/qmargins.h
+cxx-qt-lib-0.10.0/include/qmarginsf.h
+cxx-qt-lib-0.10.0/include/qmetaobjectconnection.h
+cxx-qt-lib-0.10.0/include/qmodelindex.h
+cxx-qt-lib-0.10.0/include/qobject.h
+cxx-qt-lib-0.10.0/include/qpainter.h
+cxx-qt-lib-0.10.0/include/qpainterpath.h
+cxx-qt-lib-0.10.0/include/qpen.h
+cxx-qt-lib-0.10.0/include/qpersistentmodelindex.h
+cxx-qt-lib-0.10.0/include/qpoint.h
+cxx-qt-lib-0.10.0/include/qpointf.h
+cxx-qt-lib-0.10.0/include/qpolygon.h
+cxx-qt-lib-0.10.0/include/qpolygonf.h
+cxx-qt-lib-0.10.0/include/qqmlapplicationengine.h
+cxx-qt-lib-0.10.0/include/qqmlengine.h
+cxx-qt-lib-0.10.0/include/qquickstyle.h
+cxx-qt-lib-0.10.0/include/qrect.h
+cxx-qt-lib-0.10.0/include/qrectf.h
+cxx-qt-lib-0.10.0/include/qregion.h
+cxx-qt-lib-0.10.0/include/qset.h
+cxx-qt-lib-0.10.0/include/qsize.h
+cxx-qt-lib-0.10.0/include/qsizef.h
+cxx-qt-lib-0.10.0/include/qstring.h
+cxx-qt-lib-0.10.0/include/qstringlist.h
+cxx-qt-lib-0.10.0/include/qt.h
+cxx-qt-lib-0.10.0/include/qtime.h
+cxx-qt-lib-0.10.0/include/qtimezone.h
+cxx-qt-lib-0.10.0/include/qtlogging.h
+cxx-qt-lib-0.10.0/include/qtypes.h
+cxx-qt-lib-0.10.0/include/qurl.h
+cxx-qt-lib-0.10.0/include/quuid.h
+cxx-qt-lib-0.10.0/include/qvariant.h
+cxx-qt-lib-0.10.0/include/qvector.h
+cxx-qt-lib-0.10.0/include/qvector2d.h
+cxx-qt-lib-0.10.0/include/qvector3d.h
+cxx-qt-lib-0.10.0/include/qvector4d.h
+qt-build-utils-0.10.0/src/qml/qmlfile.rs
+
+// SPDX-FileCopyrightText: 2025 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Leon Matthes <leon.matthes@kdab.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-lib-0.10.0/include/qml/qqmlimageproviderbase.h
+cxx-qt-lib-0.10.0/include/qqmlimageproviderbase.h
+cxx-qt-lib-0.10.0/src/qml/qqmlimageproviderbase.cpp
+cxx-qt-lib-0.10.0/src/qml/qqmlimageproviderbase.rs
+
+// SPDX-FileCopyrightText: 2026 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Darshan Phaldesai <dev.darshanphaldesai@gmail.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-lib-0.10.0/src/core/qanystringview.rs
+
+// SPDX-FileCopyrightText: 2024 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Joshua Goins <josh@redstrate.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-lib-0.10.0/src/core/qpoint.rs
+cxx-qt-lib-0.10.0/src/core/qrectf.rs
+
+// SPDX-FileCopyrightText: 2021 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Andrew Hayzen <andrew.hayzen@kdab.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-lib-0.10.0/src/core/qpointf.rs
+cxx-qt-lib-0.10.0/src/core/qsizef.rs
+cxx-qt-lib-0.10.0/src/core/qstring.rs
+cxx-qt-lib-0.10.0/src/core/qvariant/mod.rs
+cxx-qt-lib-0.10.0/src/gui/qcolor.rs
+cxx-qt-lib-0.10.0/src/lib.rs
+cxx-qt-gen-0.10.0/src/lib.rs
+cxx-qt-macro-0.10.0/src/lib.rs
+
+// SPDX-FileCopyrightText: 2021 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Andrew Hayzen <andrew.hayzen@kdab.com>
+// SPDX-FileContributor: Gerhard de Clercq <gerhard.declercq@kdab.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-lib-0.10.0/src/core/quuid.rs
+
+// SPDX-FileCopyrightText: 2024 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Joshua Booth <joshua.n.booth@gmail.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-lib-0.10.0/src/gui/qgenericmatrix.cpp
+
+// SPDX-FileCopyrightText: 2026 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Joshua Booth <joshua.n.booth@gmail.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-build-0.10.0/cpp/builtins.h
+qt-build-utils-0.10.0/src/cfg.rs
+qt-build-utils-0.10.0/src/error.rs
+qt-build-utils-0.10.0/src/initializer.rs
+qt-build-utils-0.10.0/src/installation/mod.rs
+qt-build-utils-0.10.0/src/installation/qmake.rs
+qt-build-utils-0.10.0/src/platform.rs
+qt-build-utils-0.10.0/src/qml/mod.rs
+qt-build-utils-0.10.0/src/qml/qmldir.rs
+qt-build-utils-0.10.0/src/qml/qmlls.rs
+qt-build-utils-0.10.0/src/qml/qmlplugincpp.rs
+qt-build-utils-0.10.0/src/qml/qmluri.rs
+qt-build-utils-0.10.0/src/qrc.rs
+qt-build-utils-0.10.0/src/tool/moc.rs
+qt-build-utils-0.10.0/src/tool/mod.rs
+qt-build-utils-0.10.0/src/tool/qmlcachegen.rs
+qt-build-utils-0.10.0/src/tool/qmltyperegistrar.rs
+qt-build-utils-0.10.0/src/tool/rcc.rs
+qt-build-utils-0.10.0/src/utils.rs
+
+// SPDX-FileCopyrightText: 2025 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Andrew Hayzen <andrew.hayzen@kdab.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-build-0.10.0/src/cfg_evaluator.rs
+cxx-qt-build-0.10.0/src/utils.rs
+cxx-qt-gen-0.10.0/src/generator/cfg.rs
+
+// SPDX-FileCopyrightText: CXX Authors
+// SPDX-FileContributor: Andrew Hayzen <andrew.hayzen@kdab.com>
+// SPDX-FileContributor: David Tolnay <dtolnay@gmail.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-build-0.10.0/src/dependencies.rs
+cxx-qt-build-0.10.0/src/dir.rs
+cxx-qt-build-0.10.0/src/interface.rs
+cxx-qt-gen-0.10.0/src/generator/cpp/utils.rs
+cxx-qt-gen-0.10.0/src/generator/structuring/mod.rs
+cxx-qt-gen-0.10.0/src/generator/structuring/qobject.rs
+cxx-qt-gen-0.10.0/src/naming/name.rs
+cxx-qt-gen-0.10.0/src/naming/type_names.rs
+cxx-qt-gen-0.10.0/src/parser/trait_impl.rs
+
+// SPDX-FileCopyrightText: 2024 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Leon Matthes <leon.matthes@kdab.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-build-0.10.0/src/lib.rs
+
+// SPDX-FileCopyrightText: 2021 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Andrew Hayzen <andrew.hayzen@kdab.com>
+// SPDX-FileContributor: Be Wilson <be.wilson@kdab.com>
+// SPDX-FileContributor: Gerhard de Clercq <gerhard.declercq@kdab.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-build-0.10.0/src/qml_modules.rs
+
+// SPDX-FileCopyrightText: 2023 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Be Wilson <be.wilson@kdab.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-gen-0.10.0/src/parser/externqobject.rs
+
+// SPDX-FileCopyrightText: 2024 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Ben Ford <ben.ford@kdab.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-gen-0.10.0/src/syntax/cfg.rs
+
+// SPDX-FileCopyrightText: CXX Authors
+// SPDX-FileContributor: David Tolnay <dtolnay@gmail.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-gen-0.10.0/test_inputs/cfgs.rs.license
+cxx-qt-gen-0.10.0/test_outputs/cfgs.cpp.license
+cxx-qt-gen-0.10.0/test_outputs/cfgs.h.license
+cxx-qt-gen-0.10.0/test_outputs/cfgs.rs.license
+
+SPDX-FileCopyrightText: 2025 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+SPDX-FileContributor: Andrew Hayzen <andrew.hayzen@kdab.com>
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-gen-0.10.0/test_inputs/inheritance.rs.license
+cxx-qt-gen-0.10.0/test_inputs/qenum.rs.license
+cxx-qt-gen-0.10.0/test_outputs/inheritance.cpp.license
+cxx-qt-gen-0.10.0/test_outputs/inheritance.h.license
+cxx-qt-gen-0.10.0/test_outputs/inheritance.rs.license
+cxx-qt-gen-0.10.0/test_outputs/qenum.cpp.license
+cxx-qt-gen-0.10.0/test_outputs/qenum.h.license
+cxx-qt-gen-0.10.0/test_outputs/qenum.rs.license
+
+SPDX-FileCopyrightText: 2023 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+SPDX-FileContributor: Leon Matthes <leon.matthes@kdab.com>
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-gen-0.10.0/test_inputs/shebang.rs.license
+
+SPDX-FileCopyrightText: 2024 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+SPDX-FileContributor: Ben Ford <ben.ford@kdab.com>
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-gen-0.10.0/test_inputs/signals.rs.license
+cxx-qt-gen-0.10.0/test_outputs/signals.cpp.license
+cxx-qt-gen-0.10.0/test_outputs/signals.h.license
+cxx-qt-gen-0.10.0/test_outputs/signals.rs.license
+
+SPDX-FileCopyrightText: 2022 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+SPDX-FileContributor: Andrew Hayzen <andrew.hayzen@kdab.com>
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+cxx-qt-macro-0.10.0/Cargo.toml.orig
+
+# SPDX-FileCopyrightText: 2023 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+# SPDX-FileContributor: Andrew Hayzen <andrew.hayzen@kdab.com>
+# SPDX-FileContributor: Gerhard de Clercq <gerhard.declercq@kdab.com>
+# SPDX-FileContributor: Leon Matthes <leon.matthes@kdab.com>
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+qt-build-utils-0.10.0/Cargo.toml.orig
+
+# SPDX-FileCopyrightText: 2022 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+# SPDX-FileContributor: Be Wilson <be.wilson@kdab.com>
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+qt-build-utils-0.10.0/src/installation/qt_minimal/artifact.rs
+qt-build-utils-0.10.0/src/installation/qt_minimal/checksum.rs
+qt-build-utils-0.10.0/src/installation/qt_minimal/download.rs
+qt-build-utils-0.10.0/src/installation/qt_minimal/extract.rs
+
+// SPDX-FileCopyrightText: 2026 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Ben Ford <ben.ford@kdab.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+qt-build-utils-0.10.0/src/installation/qt_minimal/mod.rs
+qt-build-utils-0.10.0/src/installation/shared.rs
+qt-build-utils-0.10.0/src/tool/qtpaths.rs
+
+// SPDX-FileCopyrightText: 2026 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Andrew Hayzen <andrew.hayzen@kdab.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+qt-build-utils-0.10.0/src/lib.rs
+
+// SPDX-FileCopyrightText: 2022 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Be Wilson <be.wilson@kdab.com>
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+Files:
+qt-build-utils-0.10.0/src/parse_cflags.rs
+
+// SPDX-FileCopyrightText: 2022 Klarälvdalens Datakonsult AB, a KDAB Group company <info@kdab.com>
+// SPDX-FileContributor: Be Wilson <be.wilson@kdab.com>
+// SPDX-FileContributor: pkg-config crate contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+

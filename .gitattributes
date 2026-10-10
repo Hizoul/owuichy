@@ -1,0 +1,3 @@
+# Preserve original/generated license evidence byte-for-byte (including CRLF
+# and upstream trailing whitespace); never normalize copyright/license text.
+licenses/** -text -whitespace

@@ -31,6 +31,10 @@ of a historical database-schema migration. No host package, display, personal
 profile, host D-Bus socket or Secret Service is exposed. Ignored live tests do
 not run. `namcap` provides additional package/recipe inspection; inspect its
 warnings rather than treating its exit code alone as a clean bill of health.
+The minimal official Arch image excludes documentation by default; the probe
+uses a private pacman config with an exception only for this app's packaged
+guides. It does not change host pacman settings. A user's own NoExtract rules
+can likewise omit guides intentionally without changing the native executable.
 
 ## Installed layout
 
@@ -41,8 +45,11 @@ warnings rather than treating its exit code alone as a clean bill of health.
 | `/usr/share/icons/hicolor/scalable/apps/omarchy-owui.svg` | Launcher icon |
 | `/usr/share/dbus-1/services/org.omarchy.OmarchyChat.service` | Absolute-path cold activation |
 | `/usr/share/licenses/omarchy-owui/LICENSE` | MIT license |
+| `/usr/share/licenses/omarchy-owui/THIRD_PARTY_NOTICES.txt` | Locked-graph license inventory |
+| `/usr/share/licenses/omarchy-owui/third-party/` | Pinned original attribution/provenance supplements |
 | `/usr/share/omarchy-owui/omarchy-plugin/` | Optional plugin template, not enabled |
 | `/usr/share/doc/omarchy-owui/omarchy-plugin.md` | Plugin reference |
+| `/usr/share/doc/omarchy-owui/install-arch.md` | Packaged install/recovery guide |
 
 Runtime dependencies are `gcc-libs`, `glibc`, `qt6-base`, `qt6-declarative`,
 `qt6-wayland`, `dbus`, `sqlite` and `hicolor-icon-theme`. A working, unlocked
@@ -53,8 +60,11 @@ The supported Open WebUI protocol evidence is **0.11.4**, not a promise of
 compatibility with every server version. The accepted preflight GET-to-POST
 race remains a known synchronization limitation.
 The MIT choice covers this project's own code, not a relicensing of its
-dependencies. Dependency license/source-policy checks and complete third-party
-distribution notices remain separate release gates until explicitly verified.
+dependencies. The Cargo Linux policy passes and a verified-byte inventory plus
+pinned original attribution supplements are bundled. Original linux-keyutils
+license-file/owner-year evidence remains unresolved and explicitly labeled; this
+still blocks claiming complete distribution attribution or publishing a release.
+Dynamic/native runtime license/source obligations remain separate.
 
 ## Manual installation and upgrade (when explicitly approved)
 

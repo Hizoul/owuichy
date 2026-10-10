@@ -10,7 +10,7 @@ url='https://github.com/hizoul/owui-desktop'
 license=('MIT')
 depends=('gcc-libs' 'glibc' 'qt6-base' 'qt6-declarative' 'qt6-wayland' 'dbus' 'sqlite' 'hicolor-icon-theme')
 makedepends=('rust' 'pkgconf')
-checkdepends=('sqlite' 'desktop-file-utils')
+checkdepends=('sqlite' 'desktop-file-utils' 'jq')
 optdepends=('gnome-keyring: one possible Secret Service credential provider'
             'hyprland: anchored Omarchy presentation')
 source=("$pkgname-$pkgver.tar.gz")
@@ -25,6 +25,8 @@ build() {
 check() {
     cd "$srcdir/$pkgname-$pkgver"
     desktop-file-validate packaging/omarchy-owui.desktop
+    bash scripts/verify-bundled-notices.sh
+    bash scripts/test-bundled-notices.sh
     QMAKE=/usr/bin/qmake6 cargo test --locked --workspace
     QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
         /usr/lib/qt6/bin/qmltestrunner -input app/tests/qml
@@ -40,11 +42,19 @@ package() {
     install -Dm644 packaging/org.omarchy.OmarchyChat.service \
         "$pkgdir/usr/share/dbus-1/services/org.omarchy.OmarchyChat.service"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 licenses/THIRD_PARTY_NOTICES.txt \
+        "$pkgdir/usr/share/licenses/$pkgname/THIRD_PARTY_NOTICES.txt"
+    for notice in licenses/third-party/*; do
+        install -Dm644 "$notice" \
+            "$pkgdir/usr/share/licenses/$pkgname/third-party/$(basename "$notice")"
+    done
     # Ship a reviewed optional template, never write or enable user config.
     install -Dm644 integrations/omarchy-plugin/manifest.json \
         "$pkgdir/usr/share/$pkgname/omarchy-plugin/manifest.json"
     install -Dm644 integrations/omarchy-plugin/BarWidget.qml \
         "$pkgdir/usr/share/$pkgname/omarchy-plugin/BarWidget.qml"
-    install -Dm644 integrations/omarchy-plugin/README.md \
+    install -Dm644 packaging/omarchy-plugin.md \
         "$pkgdir/usr/share/doc/$pkgname/omarchy-plugin.md"
+    install -Dm644 docs/install-arch.md \
+        "$pkgdir/usr/share/doc/$pkgname/install-arch.md"
 }

@@ -11,7 +11,8 @@ archive="$output/omarchy-owui-0.1.0.tar.gz"
 tar --exclude='.env' --exclude='.env.*' --exclude='target' --exclude='.git' \
     --exclude='*.sqlite*' --exclude='*.db' \
     --transform='s,^,omarchy-owui-0.1.0/,' -czf "$archive" \
-    Cargo.toml Cargo.lock LICENSE app crates spike scripts packaging integrations
+    Cargo.toml Cargo.lock LICENSE .gitattributes about.toml deny.toml licenses app crates spike \
+    scripts packaging integrations docs/install-arch.md docs/dependency-policy.md
 source_sha="$(sha256sum "$archive")"
 source_sha="${source_sha%% *}"
 recipe="$(< packaging/arch/PKGBUILD.in)"

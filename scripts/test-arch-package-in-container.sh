@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+trap 'printf "Arch lifecycle assertion failed at line %s (status %s)\n" "$LINENO" "$?" >&2' ERR
 # Run only inside the disposable package-test container, never on the host.
 [[ -f /run/.containerenv ]] || { printf 'Refusing package lifecycle test outside Podman\n' >&2; exit 1; }
 package_dir="${1:?package artifact directory required}"
@@ -17,14 +18,33 @@ printf 'preserved-data\n' > "$XDG_DATA_HOME/omarchy-owui/user-sentinel"
 config_hash="$(sha256sum "$XDG_CONFIG_HOME/user-sentinel")"
 data_hash="$(sha256sum "$XDG_DATA_HOME/omarchy-owui/user-sentinel")"
 
-pacman -U --noconfirm "$package"
+# The official minimal Arch image excludes documentation by default. Use a
+# private config with an app-doc exception, not a change to host pacman config.
+while IFS= read -r line || [[ -n "$line" ]]; do
+    printf '%s\n' "$line"
+    if [[ "$line" =~ ^NoExtract[[:space:]]*= ]]; then
+        printf 'NoExtract = !usr/share/doc/omarchy-owui/*\n'
+    fi
+done < /etc/pacman.conf > "$profile/pacman.conf"
+
+pacman --config "$profile/pacman.conf" -U --noconfirm "$package"
 for file in /usr/bin/omarchy-owui /usr/share/applications/omarchy-owui.desktop \
     /usr/share/icons/hicolor/scalable/apps/omarchy-owui.svg \
     /usr/share/dbus-1/services/org.omarchy.OmarchyChat.service \
     /usr/share/licenses/omarchy-owui/LICENSE \
+    /usr/share/licenses/omarchy-owui/THIRD_PARTY_NOTICES.txt \
+    /usr/share/licenses/omarchy-owui/third-party/CXX-QT-0.10.0-ATTRIBUTIONS.txt \
+    /usr/share/licenses/omarchy-owui/third-party/async-stream-0.3.6-LICENSE \
+    /usr/share/doc/omarchy-owui/install-arch.md \
+    /usr/share/doc/omarchy-owui/omarchy-plugin.md \
     /usr/share/omarchy-owui/omarchy-plugin/manifest.json; do
-    [[ -s "$file" ]]
+    [[ -s "$file" ]] || { printf 'Missing installed package file: %s\n' "$file" >&2; exit 1; }
 done
+notice_text="$(< /usr/share/licenses/omarchy-owui/THIRD_PARTY_NOTICES.txt)"
+[[ "$notice_text" == *"Carl Lerche"* && "$notice_text" == *"David Tolnay"* ]]
+[[ "$notice_text" == *"linux-keyutils 0.2.5 remains"* ]]
+plugin_guide="$(< /usr/share/doc/omarchy-owui/omarchy-plugin.md)"
+[[ "$plugin_guide" == *"/usr/share/omarchy-owui/omarchy-plugin/"* ]]
 desktop-file-validate /usr/share/applications/omarchy-owui.desktop
 if ldd /usr/bin/omarchy-owui | /usr/bin/grep -q 'not found'; then
     printf 'Missing packaged runtime library\n' >&2; exit 1
@@ -64,13 +84,13 @@ dbus-run-session -- bash -c '
 upgrade="$package_dir/omarchy-owui-0.1.0-2-x86_64.pkg.tar.zst"
 [[ -f "$upgrade" ]]
 before_db="$(sqlite3 "$XDG_DATA_HOME/omarchy-owui/client.sqlite3" '.dump')"
-pacman -U --noconfirm "$upgrade"
+pacman --config "$profile/pacman.conf" -U --noconfirm "$upgrade"
 [[ "$(pacman -Q omarchy-owui)" == 'omarchy-owui 0.1.0-2' ]]
 [[ "$(sqlite3 "$XDG_DATA_HOME/omarchy-owui/client.sqlite3" '.dump')" == "$before_db" ]]
 [[ "$(sha256sum "$XDG_CONFIG_HOME/user-sentinel")" == "$config_hash" ]]
 [[ "$(sha256sum "$XDG_DATA_HOME/omarchy-owui/user-sentinel")" == "$data_hash" ]]
 
-pacman -R --noconfirm omarchy-owui
+pacman --config "$profile/pacman.conf" -R --noconfirm omarchy-owui
 [[ ! -e /usr/bin/omarchy-owui ]]
 [[ ! -e /usr/share/dbus-1/services/org.omarchy.OmarchyChat.service ]]
 [[ "$(sqlite3 "$XDG_DATA_HOME/omarchy-owui/client.sqlite3" '.dump')" == "$before_db" ]]

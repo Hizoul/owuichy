@@ -1,0 +1,181 @@
+{
+  "scope": "Pinned attribution evidence; not release/legal clearance",
+  "pins": [
+    {
+      "name": "cxx-qt",
+      "version": "0.10.0",
+      "archive_sha256": "af6a52cbe33f8a23c6cc7dafb628819b89af6536102c3976f5efc33a038d4a82",
+      "revision": "61562797ba25558a7c7dba8017deca038f3ee9e4",
+      "dirty": false
+    },
+    {
+      "name": "cxx-qt-lib",
+      "version": "0.10.0",
+      "archive_sha256": "1e3c9fea8106d4bbe438d15c1242acd38f4869ca4f6d2a0b19e1f0dbbf23a50e",
+      "revision": "61562797ba25558a7c7dba8017deca038f3ee9e4",
+      "dirty": false
+    },
+    {
+      "name": "cxx-qt-build",
+      "version": "0.10.0",
+      "archive_sha256": "7bb2bb9e19b427e79ec5db1d88cde2f44f2d4190e5a0177e2d599ceb9277b670",
+      "revision": "61562797ba25558a7c7dba8017deca038f3ee9e4",
+      "dirty": false
+    },
+    {
+      "name": "cxx-qt-gen",
+      "version": "0.10.0",
+      "archive_sha256": "a6de19cacc58672a9fb70fad66e3d62b6aeb4b2f323b6251aeb99b50c6b6aa0c",
+      "revision": "61562797ba25558a7c7dba8017deca038f3ee9e4",
+      "dirty": false
+    },
+    {
+      "name": "cxx-qt-macro",
+      "version": "0.10.0",
+      "archive_sha256": "cb794f10a4d27bfbd810eb8bf7fd7d9a0b0b5cefcd86a4c7b13ae3f8d4fa0169",
+      "revision": "61562797ba25558a7c7dba8017deca038f3ee9e4",
+      "dirty": false
+    },
+    {
+      "name": "qt-build-utils",
+      "version": "0.10.0",
+      "archive_sha256": "7c97911f105c362cbc035f631be7b43e44d9bca3a3aed2434260ba896f23d6b4",
+      "revision": "61562797ba25558a7c7dba8017deca038f3ee9e4",
+      "dirty": false
+    },
+    {
+      "name": "async-stream",
+      "version": "0.3.6",
+      "archive_sha256": "0b5a71a6f37880a80d1d7f19efd781e4b5de42c88f0722cc13bcb6cc2cfe8476",
+      "revision": "b0b2f22df8e87b7fed7b2fa234509797adbff7db",
+      "dirty": true
+    },
+    {
+      "name": "async-stream-impl",
+      "version": "0.3.6",
+      "archive_sha256": "c7c24de15d275a1ecfd47a380fb4d5ec9bfe0933f309ed5e705b775596a3574d",
+      "revision": "b0b2f22df8e87b7fed7b2fa234509797adbff7db",
+      "dirty": false
+    },
+    {
+      "name": "linux-keyutils",
+      "version": "0.2.5",
+      "archive_sha256": "83270a18e9f90d0707c41e9f35efada77b64c0e6f3f1810e71c8368a864d5590",
+      "revision": "7b508d396669fd046136e9928283b2eca4bd7bf6",
+      "dirty": false
+    },
+    {
+      "name": "codespan-reporting",
+      "version": "0.11.1",
+      "archive_sha256": "3538270d33cc669650c4b093848450d380def10c331d38c768e34cac80576e6e",
+      "revision": "fd389a13f5bb6d625b71e2e4694b26e127f393f9",
+      "dirty": false
+    },
+    {
+      "name": "ryu",
+      "version": "1.0.23",
+      "archive_sha256": "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f",
+      "revision": "f0b52bb194befe6fd242154f2182fafd43a819b8",
+      "dirty": false
+    },
+    {
+      "name": "sync_wrapper",
+      "version": "1.0.2",
+      "archive_sha256": "0bf256ce5efdfa370213c1dabab5935a12e49f2c58d15e9eac2870d3b4f27263",
+      "revision": "55413956c36aeab47feb8c04d1b7a044d6df336a",
+      "dirty": false
+    }
+  ],
+  "supplement_files": [
+    {
+      "file": "CXX-QT-0.10.0-ATTRIBUTIONS.txt",
+      "sha256": "bf5a07863fe7713aeba439986db473722b9f2eac2fbda9f1afc9eff9df1312a5"
+    },
+    {
+      "file": "async-stream-0.3.6-LICENSE",
+      "sha256": "157d381f6304eba77459fc10dfb5b1b22fc0d04e384a32865f32d8e67a34c0eb"
+    },
+    {
+      "file": "codespan-reporting-0.11.1-LICENSE",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    },
+    {
+      "file": "APACHE-SOURCE-ATTRIBUTIONS.txt",
+      "sha256": "0f3c946e32f0901aa7471cef2c7e1ef85263610b7b421f2ab4dfcc25e6303506"
+    },
+    {
+      "file": "linux-keyutils-0.2.5-README.md",
+      "sha256": "60eaaa21859394c2a1679d47763c4d2c31b3fdab7de327ac72f4b4244cac5695"
+    },
+    {
+      "file": "README.md",
+      "sha256": "9a22cae89bf40aa48e5dd8f64a338227edba42cf0acea816d11a5ae4442b3843"
+    }
+  ],
+  "unresolved": [
+    "linux-keyutils 0.2.5: original README-linked license files and owner/year evidence absent from the archived and exact pinned upstream source; generic selected MIT terms are not recovered original text."
+  ],
+  "notes": [
+    "CXX-Qt original MIT text has placeholders; the appendix preserves 655 exact SPDX header records verified against Cargo.lock-matching archives.",
+    "async-stream archived LICENSE includes both original MIT sections; dirty revision metadata does not establish whole-source identity.",
+    "codespan-reporting has two locked versions; its 0.11.1 original license is a supplement, not a name-wide cargo-about override."
+  ],
+  "bundle": {
+    "notice_sha256": "60392eecc46984a942857547423e60a36ca9e6bb686fbddbead7c9154b8b71bd",
+    "inventory_sha256": "4c2238867890ec232e8640ded864559faec54a7c82500f5e7bb3f1ec12fd910c",
+    "source_files": [
+      {
+        "file": "LICENSE",
+        "sha256": "7f41bb9799aec07247f32da32abd403869c7196f253c4ec853a51f0b1dd817bb"
+      },
+      {
+        "file": "Cargo.lock",
+        "sha256": "e0f550c5da2d3f00e9f9afa451d37b514830d4ed55c056f924c9b8618999de7c"
+      },
+      {
+        "file": "Cargo.toml",
+        "sha256": "bfeb3f5138a7c41013ac163e40c030f8a2e6be8df75510def181ab15c4bbcecb"
+      },
+      {
+        "file": "app/Cargo.toml",
+        "sha256": "3fb57093858bfb67666abf5aafcb38ba76ef2cc2d07b36db0580e7a3e1feb250"
+      },
+      {
+        "file": "crates/app-core/Cargo.toml",
+        "sha256": "c0d106010a22de895464c746412a18d27b81871f5921537ffb25ea986f25f75a"
+      },
+      {
+        "file": "crates/conversation-model/Cargo.toml",
+        "sha256": "4c9af0e9868468850ea41109d64ebec4296aab7107b310e8bbf974da2aa36529"
+      },
+      {
+        "file": "crates/openwebui-protocol/Cargo.toml",
+        "sha256": "d1cddce6ffcc668f985e4f2a5b071580d628accf01b19885b7d17756cce36ec3"
+      },
+      {
+        "file": "crates/provider-openai/Cargo.toml",
+        "sha256": "0d8726dd9395f3d218b2ce05441919323b9599664f9c66811f138563e9cf01e8"
+      },
+      {
+        "file": "crates/secret-storage/Cargo.toml",
+        "sha256": "e2b47ea3274c7b072061e2249104fae50cbc7b8725dd275022fe7a468554ddcf"
+      },
+      {
+        "file": "crates/storage/Cargo.toml",
+        "sha256": "f14181e80a27be366fe1f43f912fa2e80d8745f5abfe64032238fc4f7ec5ba32"
+      },
+      {
+        "file": "spike/Cargo.toml",
+        "sha256": "08d4cac1e2431a27ed7842a06e8cfa1f5896256638bd694ad65c0ef8247970f6"
+      },
+      {
+        "file": "about.toml",
+        "sha256": "f3dd7b6c31d4997a618a2f7e5c43f5c93f5bd3b3e9281f04648b926534f9892a"
+      },
+      {
+        "file": "packaging/notices.hbs",
+        "sha256": "d27f16da3f8a9f40300edd432631162de2ff59a1bdf4212ed0f73036549ac76c"
+      }
+    ]
+  }
+}

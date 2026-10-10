@@ -1,0 +1,18 @@
+Omarchy Chat: pre-release third-party license inventory
+Target: x86_64-unknown-linux-gnu; locked app graph; cargo-about 0.9.2
+
+This inventory is accompanied by the original-license/attribution supplements
+in the third-party directory. Canonical or synthesized text is not evidence of
+recovered owner/year attribution. linux-keyutils 0.2.5 remains an explicitly
+unresolved original-license-file item; this bundle is not a release-clearance
+or legal-compliance certification. See README.md and provenance.json.
+
+{{#each licenses}}
+===============================================================================
+{{name}} ({{id}})
+{{#if source_path}}Harvested/clarified text; see provenance supplements.{{else}}Canonical/synthesized text; see provenance supplements.{{/if}}
+Used by:
+{{#each used_by}}- {{crate.name}} {{crate.version}}
+{{/each}}
+{{{text}}}
+{{/each}}

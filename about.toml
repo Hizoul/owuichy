@@ -1,2 +1,124 @@
 # Accepted dependency licenses mirror deny.toml; no copyleft license is selected.
 accepted = ["MIT", "Apache-2.0", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "CDLA-Permissive-2.0"]
+
+# Hash-pinned original files; tool output is verified separately.
+[cxx-qt.clarify]
+license = "MIT OR Apache-2.0"
+override-git-commit = "61562797ba25558a7c7dba8017deca038f3ee9e4"
+
+[[cxx-qt.clarify.git]]
+path = "LICENSES/MIT.txt"
+license = "MIT"
+checksum = "b85dcd3e453d05982552c52b5fc9e0bdd6d23c6f8e844b984a88af32570b0cc0"
+
+[[cxx-qt.clarify.git]]
+path = "LICENSES/Apache-2.0.txt"
+license = "Apache-2.0"
+checksum = "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+
+[cxx-qt-lib.clarify]
+license = "MIT OR Apache-2.0"
+override-git-commit = "61562797ba25558a7c7dba8017deca038f3ee9e4"
+
+[[cxx-qt-lib.clarify.git]]
+path = "LICENSES/MIT.txt"
+license = "MIT"
+checksum = "b85dcd3e453d05982552c52b5fc9e0bdd6d23c6f8e844b984a88af32570b0cc0"
+
+[[cxx-qt-lib.clarify.git]]
+path = "LICENSES/Apache-2.0.txt"
+license = "Apache-2.0"
+checksum = "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+
+[cxx-qt-build.clarify]
+license = "MIT OR Apache-2.0"
+override-git-commit = "61562797ba25558a7c7dba8017deca038f3ee9e4"
+
+[[cxx-qt-build.clarify.git]]
+path = "LICENSES/MIT.txt"
+license = "MIT"
+checksum = "b85dcd3e453d05982552c52b5fc9e0bdd6d23c6f8e844b984a88af32570b0cc0"
+
+[[cxx-qt-build.clarify.git]]
+path = "LICENSES/Apache-2.0.txt"
+license = "Apache-2.0"
+checksum = "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+
+[cxx-qt-gen.clarify]
+license = "MIT OR Apache-2.0"
+override-git-commit = "61562797ba25558a7c7dba8017deca038f3ee9e4"
+
+[[cxx-qt-gen.clarify.git]]
+path = "LICENSES/MIT.txt"
+license = "MIT"
+checksum = "b85dcd3e453d05982552c52b5fc9e0bdd6d23c6f8e844b984a88af32570b0cc0"
+
+[[cxx-qt-gen.clarify.git]]
+path = "LICENSES/Apache-2.0.txt"
+license = "Apache-2.0"
+checksum = "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+
+[cxx-qt-macro.clarify]
+license = "MIT OR Apache-2.0"
+override-git-commit = "61562797ba25558a7c7dba8017deca038f3ee9e4"
+
+[[cxx-qt-macro.clarify.git]]
+path = "LICENSES/MIT.txt"
+license = "MIT"
+checksum = "b85dcd3e453d05982552c52b5fc9e0bdd6d23c6f8e844b984a88af32570b0cc0"
+
+[[cxx-qt-macro.clarify.git]]
+path = "LICENSES/Apache-2.0.txt"
+license = "Apache-2.0"
+checksum = "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+
+[qt-build-utils.clarify]
+license = "MIT OR Apache-2.0"
+override-git-commit = "61562797ba25558a7c7dba8017deca038f3ee9e4"
+
+[[qt-build-utils.clarify.git]]
+path = "LICENSES/MIT.txt"
+license = "MIT"
+checksum = "b85dcd3e453d05982552c52b5fc9e0bdd6d23c6f8e844b984a88af32570b0cc0"
+
+[[qt-build-utils.clarify.git]]
+path = "LICENSES/Apache-2.0.txt"
+license = "Apache-2.0"
+checksum = "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+
+[async-stream.clarify]
+license = "MIT"
+
+[[async-stream.clarify.files]]
+path = "LICENSE"
+license = "MIT"
+checksum = "157d381f6304eba77459fc10dfb5b1b22fc0d04e384a32865f32d8e67a34c0eb"
+
+[async-stream-impl.clarify]
+license = "MIT"
+
+[[async-stream-impl.clarify.files]]
+path = "LICENSE"
+license = "MIT"
+checksum = "157d381f6304eba77459fc10dfb5b1b22fc0d04e384a32865f32d8e67a34c0eb"
+
+[ryu.clarify]
+license = "Apache-2.0 OR BSL-1.0"
+
+[[ryu.clarify.files]]
+path = "LICENSE-APACHE"
+license = "Apache-2.0"
+checksum = "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+
+[[ryu.clarify.files]]
+path = "LICENSE-BOOST"
+license = "BSL-1.0"
+checksum = "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566"
+
+[sync_wrapper.clarify]
+license = "Apache-2.0"
+
+[[sync_wrapper.clarify.files]]
+path = "LICENSE"
+license = "Apache-2.0"
+checksum = "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
