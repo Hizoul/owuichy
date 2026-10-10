@@ -5,6 +5,19 @@
 ## Product boundary
 Native Linux Rust core and Qt Quick/QML presentation. Direct inference is the normal path. SQLite is primary local persistence. Open WebUI is an optional sync target and the delegated capability execution path when explicitly requested. It is not a mandatory intermediary for ordinary hybrid inference. No browser UI, local tool runtime, or locally implemented Open WebUI capabilities.
 
+## Local native packaging (2026-10-10)
+
+The initial native Arch recipe is a checksum-rendered local source snapshot, not
+a public/AUR package. Rootless Podman runs non-root makepkg, release compilation,
+workspace tests and QML tests; a separate runtime container verifies installed
+standalone startup, settings reopen, private-bus cold activation, package-revision
+upgrade and uninstall with synthetic data/config preservation. The package owns
+only its executable, desktop entry/icon, system D-Bus descriptor, MIT license and
+an optional shell-plugin template. It does not enable plugins, modify Hyprland,
+or touch existing user profiles. See `install-arch.md`. Historical schema migration,
+live compositor/optional-plugin acceptance, third-party notices and publication
+remain separate gates; repository creation/push/hosted CI are explicitly deferred.
+
 Approved setup default: with Open WebUI configured, new chats select Open WebUI inference, Synced policy and Search when available; without it, Direct and Local Only. Explicit Direct/Hybrid routing remains independent of the setup default, and Search never permanently changes an explicitly Direct conversation.
 
 ## Responsibility and dependency direction

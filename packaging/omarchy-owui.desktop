@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Omarchy Chat
+Comment=Local-first AI chat with optional Open WebUI synchronization
+Exec=omarchy-owui
+TryExec=omarchy-owui
+Icon=omarchy-owui
+Terminal=false
+Categories=Utility;Qt;
+Keywords=AI;Chat;LLM;Open WebUI;
+StartupNotify=true

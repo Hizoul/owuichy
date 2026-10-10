@@ -6,12 +6,17 @@
 ## Workspace state
 
 - Repository: `/home/mmb/git/omarchy-owui`
-- Branch: `main`; committed HEAD: `16f525b`
+- Branch: `main`; committed HEAD: `6488ee4` (verified local Podman CI checkpoint)
 - M7 robustness, M8 benchmark/security/streaming, and related docs/tests form this checkpoint. The user authorized committing this checkpoint without pushing on 2026-10-09; that approval does not authorize subsequent commits or a push.
-- The Podman/GitHub Actions slice and Qt tail-follow correction are locally verified and approved for commit. No Arch package source has been added. No repository was created, no push occurred, and no desktop configuration was changed.
+- The local Arch packaging/license/guidance slice is verified and independently reviewed with no blockers, ready for its authorized checkpoint commit. No repository was created, no push occurred, and no host package/desktop configuration was changed.
 - The user authorized autonomous continuation and verified local checkpoint commits on 2026-10-10. Repository creation, all pushes/publication, and hosted CI are deferred until the user is confident the application is ready to release; do not treat an implementation checkpoint as permission to publish.
 
 ## Verified since the previous checkpoint
+
+- Independent read-only review of `6488ee4` found no concrete security/correctness blockers and reran the focused host transcript fixture successfully.
+- Arch packaging: `scripts/build-arch-package.sh /home/mmb/.hermes/cache/scratch/owui-arch-package` exited 0 with release compilation, workspace tests and 68 passing QML tests. Source archive inspection found no excluded .env/Git/target/database paths. `scripts/verify-arch-package.sh` exited 0 after correcting the hicolor dependency; it asserts installed standalone startup, persisted release settings, private-bus cold activation, upgrade from pkgrel 1 to 2 and uninstall while preserving synthetic SQLite/config/data. No package was installed on the host. The artifact directory contains the tested local packages; it is not committed or published.
+- Namcap final report has no E findings. Warnings remain for the optional plugin's Quickshell/Omarchy imports, loader/GCC implicit library handling and runtime-loaded Wayland dependency. Historical schema migrations, real Wayland/bar/plugin visuals, packaged performance and complete third-party distribution notices remain open. `docs/install-arch.md` records the layout and honest install/upgrade/recovery boundaries. User chose MIT for project-owned code.
+- Independent package review found no blockers and passed shell/desktop-file validation. Nonblocking release follow-up: ship a package-specific plugin guide instead of the development README, alongside the complete third-party notices; the repository install guide already has the correct packaged procedure.
 
 - Containerized CI (2026-10-10): `ci/Containerfile` uses a digest-pinned Rust 1.98.1 / Debian trixie base with Qt 6.8.2. The GitHub Actions workflow builds and runs this same Podman image with an isolated D-Bus session. `actionlint` 1.7.7 passed, as did image build and full in-container `scripts/verify-workspace.sh` (exit 0), including all 68 QML tests and native smoke. Image inspection checks confirmed no `.env`, `.git`, or host target directory was copied. Hosted GitHub Actions remains unverified.
 - The container exposed a genuine tail-follow edge case: after long content shrinks to fit, Qt 6.8 can emit no scroll event and leave following disabled. A focused new regression failed before the correction; the production content-height handler now restores following when all content fits. Full container and host verification scripts both passed afterward (68 QML tests each). The host verification was rerun after the unrelated system crash interrupted its earlier run.
@@ -34,13 +39,13 @@
 
 ## Next steps (do not repeat completed verification)
 
-1. Commit the approved Podman CI/tail-follow slice, then continue the ordered local release gates autonomously in bounded verified slices. Do not repeat Ubuntu/Podman/action research or completed container verification without a relevant change. Repository creation, pushes and hosted CI are explicitly deferred to the final user-approved publication stage.
-2. Prepare and locally verify the Omarchy/Arch package, desktop entry/icon, D-Bus activation, runtime dependencies, and optional plugin install layout using the confirmed intended source URL. Then write install/upgrade/recovery docs against that layout; keep remote source fetching explicitly pending repository creation.
+1. Review/checkpoint the locally verified Arch packaging slice, then continue the ordered local release gates autonomously in bounded verified slices. Do not repeat completed CI/package builds without a relevant change. Repository creation, pushes and hosted CI are explicitly deferred to the final user-approved publication stage.
+2. Close dependency license/ban/source policy and third-party distribution notices; cargo-deny 0.20.2 was downloaded from its official release and its published SHA-256 verified in scratch. No project policy has been applied yet. Keep remote package-source fetching pending publication approval.
 3. Keep M7 live bar click, anchor placement, Pop out, and small-monitor visual acceptance pending for the user. Headless tests do not close this gate.
 
 ## M8 gates still open
 
-- Package source/install/upgrade and uninstall verification.
+- Public package source fetching, historical-schema migration, optional live-plugin/compositor verification and complete third-party notices; local install/revision-upgrade/uninstall tests now pass.
 - Hosted GitHub Actions run.
 - `cargo-deny` license/ban/source policy (no project policy file/tool run yet).
 - Actual Qt background-worker reconnect timer/restart and live remote-outage testing.

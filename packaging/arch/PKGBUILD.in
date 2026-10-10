@@ -1,0 +1,50 @@
+# Local pre-release snapshot recipe. scripts/build-arch-package.sh renders the
+# archive checksum; public source fetching is deliberately deferred.
+# Maintainer: Omarchy Chat contributors
+pkgname=omarchy-owui
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Native local-first AI chat with optional Open WebUI synchronization'
+arch=('x86_64')
+url='https://github.com/hizoul/owui-desktop'
+license=('MIT')
+depends=('gcc-libs' 'glibc' 'qt6-base' 'qt6-declarative' 'qt6-wayland' 'dbus' 'sqlite' 'hicolor-icon-theme')
+makedepends=('rust' 'pkgconf')
+checkdepends=('sqlite' 'desktop-file-utils')
+optdepends=('gnome-keyring: one possible Secret Service credential provider'
+            'hyprland: anchored Omarchy presentation')
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('@SOURCE_SHA256@')
+options=('!lto' '!debug')
+
+build() {
+    cd "$srcdir/$pkgname-$pkgver"
+    QMAKE=/usr/bin/qmake6 cargo build --locked --release -p omarchy-owui
+}
+
+check() {
+    cd "$srcdir/$pkgname-$pkgver"
+    desktop-file-validate packaging/omarchy-owui.desktop
+    QMAKE=/usr/bin/qmake6 cargo test --locked --workspace
+    QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+        /usr/lib/qt6/bin/qmltestrunner -input app/tests/qml
+}
+
+package() {
+    cd "$srcdir/$pkgname-$pkgver"
+    install -Dm755 target/release/omarchy-owui "$pkgdir/usr/bin/omarchy-owui"
+    install -Dm644 packaging/omarchy-owui.desktop \
+        "$pkgdir/usr/share/applications/omarchy-owui.desktop"
+    install -Dm644 packaging/omarchy-owui.svg \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/omarchy-owui.svg"
+    install -Dm644 packaging/org.omarchy.OmarchyChat.service \
+        "$pkgdir/usr/share/dbus-1/services/org.omarchy.OmarchyChat.service"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    # Ship a reviewed optional template, never write or enable user config.
+    install -Dm644 integrations/omarchy-plugin/manifest.json \
+        "$pkgdir/usr/share/$pkgname/omarchy-plugin/manifest.json"
+    install -Dm644 integrations/omarchy-plugin/BarWidget.qml \
+        "$pkgdir/usr/share/$pkgname/omarchy-plugin/BarWidget.qml"
+    install -Dm644 integrations/omarchy-plugin/README.md \
+        "$pkgdir/usr/share/doc/$pkgname/omarchy-plugin.md"
+}

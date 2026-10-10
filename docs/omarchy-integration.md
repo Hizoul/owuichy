@@ -5,6 +5,13 @@
 ## Boundary
 The main product is a normal native Linux application and remains the only chat UI. The disposable shell integration is presentation-only: it sends an icon-relative bar toggle over app-owned D-Bus and contains no inference, SQLite, credentials, provider/Open WebUI networking, search, or sync logic. The app reads the active Omarchy `colors.toml` palette when available and remains usable with its native fallback palette elsewhere.
 
+The locally tested native Arch package installs an absolute-path activation
+descriptor under `/usr/share/dbus-1/services/` and an optional plugin template
+under `/usr/share/omarchy-owui/`; it never copies/enables user plugins or edits
+desktop configuration. Installed release standalone launch and private-bus cold
+activation pass in a disposable Arch runtime container. This does not close live
+bar-click/placement/Pop out or small-display acceptance. See `install-arch.md`.
+
 ## Current shell model found in installed Omarchy 4.0.4
 One long-running Quickshell process loads third-party QML plugins from `~/.config/omarchy/plugins/<id>/`, with a `manifest.json` describing `bar-widget` and `panel` entry points. The shell exposes `omarchy-shell shell toggle <id> <payloadJson>` to summon/hide panels. `FloatingWindow` panels expose `open(payloadJson)` and `close()` lifecycle methods; window close should call the injected `shell.hide(id)` to keep shell state consistent. `Quickshell.execDetached` is present in installed plugins and is used for process/IPC calls. Plugin code is unsandboxed and should be reviewed before enabling.
 

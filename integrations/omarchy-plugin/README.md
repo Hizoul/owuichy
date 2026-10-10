@@ -6,6 +6,12 @@ owns all durable and sensitive state.
 
 ## Install locally
 
+For the native Arch package, use `docs/install-arch.md`: it already installs the
+absolute-path D-Bus descriptor and ships this plugin as an optional template in
+`/usr/share/omarchy-owui/omarchy-plugin/`. Do not copy a competing user activation
+descriptor or overwrite a customized plugin. The development/source procedure
+below is separate from packaged installation.
+
 Review the plugin files, then copy the directory into Omarchy's user plugin
 location and enable it:
 
