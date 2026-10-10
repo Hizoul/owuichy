@@ -6,7 +6,7 @@
 ## Workspace state
 
 - Repository: `/home/mmb/git/omarchy-owui`
-- Branch: `main`; committed HEAD: `37d8373` (native sync-worker restart/recovery fixture)
+- Branch: `main`; latest implementation checkpoint: `37d8373` (native sync-worker restart/recovery fixture)
 - M7 robustness, M8 benchmark/security/streaming, and related docs/tests form this checkpoint. The user authorized committing this checkpoint without pushing on 2026-10-09; that approval does not authorize subsequent commits or a push.
 - M1-history upgrade and approved legacy quarantine are committed; the latter passed host, Qt 6.8 Podman and fresh Arch package/lifecycle gates after independent review. Native sync-worker restart/recovery is committed locally after host and Qt 6.8 verification. No repository was created or pushed, and no host package/desktop configuration was changed.
 - The user authorized autonomous continuation and verified local checkpoint commits on 2026-10-10. Repository creation, all pushes/publication, and hosted CI are deferred until the user is confident the application is ready to release; do not treat an implementation checkpoint as permission to publish.
