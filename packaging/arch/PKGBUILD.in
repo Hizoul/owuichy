@@ -27,6 +27,7 @@ check() {
     desktop-file-validate packaging/omarchy-owui.desktop
     bash scripts/verify-bundled-notices.sh
     bash scripts/test-bundled-notices.sh
+    bash scripts/test-native-startup.sh
     QMAKE=/usr/bin/qmake6 cargo test --locked --workspace
     QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
         /usr/lib/qt6/bin/qmltestrunner -input app/tests/qml

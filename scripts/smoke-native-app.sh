@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Offscreen fixtures must not initialize the host GTK display/theme plugin.
+export QT_QPA_PLATFORMTHEME= QT_STYLE_OVERRIDE=Fusion
+
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 qmake_path="${QMAKE:-/usr/bin/qmake6}"
 qt_bin_dir="$("$qmake_path" -query QT_INSTALL_BINS)"

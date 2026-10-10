@@ -9,4 +9,5 @@ cargo fmt --all -- --check
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build --workspace --release
+bash scripts/test-native-startup.sh
 bash scripts/smoke-native-app.sh

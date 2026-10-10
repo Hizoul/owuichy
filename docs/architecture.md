@@ -7,6 +7,15 @@ Native Linux Rust core and Qt Quick/QML presentation. Direct inference is the no
 
 ## Local native packaging (2026-10-10)
 
+Native startup checks creation of the fixed local qrc root through CXX-Qt's
+objectCreated signal before entering the event loop, retaining its connection
+guard for the engine lifetime. A missing root or failed application/engine
+initialization emits a clear error and exits nonzero; normal Qt exit status is
+preserved. Missing/valid-root release subprocess tests pass on the host and
+Qt 6.8 container with isolated profiles. This assumes synchronous local-resource
+loading; no remote/arbitrary QML URL option is exposed. It is not evidence of
+generation-worker process-restart or live window/compositor behavior.
+
 The initial native Arch recipe is a checksum-rendered local source snapshot, not
 a public/AUR package. Rootless Podman runs non-root makepkg, release compilation,
 workspace tests and QML tests; a separate runtime container verifies installed
