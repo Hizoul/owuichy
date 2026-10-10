@@ -3419,6 +3419,30 @@ impl StreamUpdateCadence {
     }
 }
 
+const SYNC_WORKER_LEASE_DURATION_MS: i64 = 120_000;
+#[cfg(any(debug_assertions, test))]
+const MAX_TEST_SYNC_WORKER_LEASE_MS: i64 = 60_000;
+
+// The override is honored only by debug builds used by the native recovery fixture.
+#[cfg(any(debug_assertions, test))]
+fn parse_test_sync_worker_lease_ms(value: Option<&str>) -> Option<i64> {
+    value
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|value| (1..=MAX_TEST_SYNC_WORKER_LEASE_MS).contains(value))
+}
+
+fn sync_worker_lease_duration_ms() -> i64 {
+    #[cfg(debug_assertions)]
+    if let Some(duration) = parse_test_sync_worker_lease_ms(
+        std::env::var("OMARCHY_OWUI_TEST_SYNC_LEASE_MS")
+            .ok()
+            .as_deref(),
+    ) {
+        return duration;
+    }
+    SYNC_WORKER_LEASE_DURATION_MS
+}
+
 fn start_sync_worker<F>(instance_id: Uuid, mut notify: F)
 where
     F: FnMut(String, String, Option<ConversationListSnapshot>) + Send + 'static,
@@ -3433,6 +3457,7 @@ where
     {
         return;
     }
+    let lease_duration_ms = sync_worker_lease_duration_ms();
     thread::spawn(move || {
         let (mut app, runtime) = retry_sync_worker_startup(
             || {
@@ -3471,7 +3496,8 @@ where
                     ),
                 }
             }
-            match runtime.block_on(app.process_next_openwebui_sync(instance_id, 120_000)) {
+            match runtime.block_on(app.process_next_openwebui_sync(instance_id, lease_duration_ms))
+            {
                 Ok(Some(item)) => {
                     notify(
                         item.object_id,
@@ -4073,8 +4099,8 @@ mod tests {
     use super::{
         clear_pending_text_attachments, current_generation_owner, generation_owner_is_alive,
         integration_enabled, is_bar_activation, merge_conversation_rows, new_conversation_defaults,
-        next_or_cancel_or_deadline, parse_omarchy_palette, pending_text_attachments,
-        read_text_attachment, render_message, retry_sync_worker_startup,
+        next_or_cancel_or_deadline, parse_omarchy_palette, parse_test_sync_worker_lease_ms,
+        pending_text_attachments, read_text_attachment, render_message, retry_sync_worker_startup,
         should_discover_remote_chats, stage_text_attachment, AppCore, StreamUpdateCadence,
         StreamWait, MAX_PENDING_TEXT_ATTACHMENTS, MAX_TEXT_ATTACHMENT_BYTES,
     };
@@ -4186,6 +4212,16 @@ mod tests {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
+    }
+
+    #[test]
+    fn test_sync_worker_lease_override_is_positive_and_bounded() {
+        assert_eq!(parse_test_sync_worker_lease_ms(Some("800")), Some(800));
+        assert_eq!(parse_test_sync_worker_lease_ms(Some("1")), Some(1));
+        assert_eq!(parse_test_sync_worker_lease_ms(Some("0")), None);
+        assert_eq!(parse_test_sync_worker_lease_ms(Some("60001")), None);
+        assert_eq!(parse_test_sync_worker_lease_ms(Some("invalid")), None);
+        assert_eq!(parse_test_sync_worker_lease_ms(None), None);
     }
 
     #[test]
