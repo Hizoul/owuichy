@@ -6,16 +6,18 @@
 ## Workspace state
 
 - Repository: `/home/mmb/git/omarchy-owui`
-- Branch: `main`; committed HEAD: `d8e66fe` (verified populated M1-history upgrade checkpoint)
+- Branch: `main`; committed HEAD: `22f82f9` (legacy ambiguous remote-create quarantine)
 - M7 robustness, M8 benchmark/security/streaming, and related docs/tests form this checkpoint. The user authorized committing this checkpoint without pushing on 2026-10-09; that approval does not authorize subsequent commits or a push.
-- M1-history upgrade is committed. Approved legacy quarantine is implemented and verified on host, Qt 6.8 Podman, and a fresh Arch package/lifecycle gate; independent review found no blockers. The working tree remains uncommitted. No repository was created, no push occurred, and no host package/desktop configuration was changed.
+- M1-history upgrade and approved legacy quarantine are committed; the latter passed host, Qt 6.8 Podman and fresh Arch package/lifecycle gates after independent review. The next native sync-worker recovery slice is verified on host and Qt 6.8 Podman and remains uncommitted pending checkpoint review. No repository was created, no push occurred, and no host package/desktop configuration was changed.
 - The user authorized autonomous continuation and verified local checkpoint commits on 2026-10-10. Repository creation, all pushes/publication, and hosted CI are deferred until the user is confident the application is ready to release; do not treat an implementation checkpoint as permission to publish.
 
 ## Verified since the previous checkpoint
 
 - Legacy queue fixture copies actual DDL from pre-marker `39a8b26c5f23e76ee3cada66994bd531f94b68ce`. Observed RED found both default-zero legacy replay eligibility and ordinary re-enqueue clearing quarantine; atomic migration plus marker-backed Conflict retention now passes four storage regressions, including rollback/malformed mappings/concurrent opens. All unmapped legacy conversation-upserts are quarantined regardless of state/attempts; literal backend-key mapping, original identities/times/attempts and bases are preserved. Explicit existing resolution alone permits a new copy. No guess/adoption is introduced.
-- Parent independently reran four storage tests and added a passing app-core regression proving legacy Pending/Processing/Error remain unclaimable across reopen and ordinary rename/enqueue, with no connection to a loopback upload listener. A random credential reference is synthetic and never fetched; no Secret Service is needed. Fresh `bash scripts/verify-workspace.sh` exits 0 and includes the populated queue tests, 68 QML cases and native Direct recovery fixture. This is storage/API evidence, not a Qt worker/live legacy outage test.
+- Parent independently reran four storage tests and added a passing app-core regression proving legacy Pending/Processing/Error remain unclaimable across reopen and ordinary rename/enqueue, with no connection to a loopback upload listener. A random credential reference is synthetic and never fetched; no Secret Service is needed. Fresh `bash scripts/verify-workspace.sh` exits 0 and includes the populated queue tests, 68 QML cases and native Direct recovery fixture.
 - Independent review `deleg_ed36ce7b` found no blockers; its unaffected-row count suggestion was added. The fresh exact Qt 6.8 gate `podman run --rm localhost/omarchy-owui-ci` exited 0 with 68 QML cases and native history/recovery smoke. Fresh `scripts/build-arch-package.sh` and `scripts/verify-arch-package.sh` exited 0 with 68 QML cases, installed release lifecycle, revision upgrade/uninstall and populated M1-schema probe; Namcap reported no E findings. The lifecycle's ERR-trap diagnostic for the expected standalone timeout status 124 appeared, but it completed with `ARCH_PACKAGE_LIFECYCLE_PASSED`. Already-upgraded marker0 rows cannot be distinguished from legitimate new work and are intentionally not guessed/quarantined; malformed historical mappings fail closed and roll back this migration. No verification job remains active.
+
+- Native Qt sync-worker recovery: `bash scripts/test-native-sync-worker-recovery.sh` passed repeatedly on the host. It uses isolated HOME/XDG paths, a synthetic credential in the unlocked session Secret Service, and a loopback-only mock. A mapped update receives 503 and persists Pending; the exact Qt child is killed, then ordinary app startup resumes the update, completes strict remote readback, and issues no `/api/v1/chats/new`. Independent review `deleg_f07b62f4` found no blockers. A debug-only IPC opt-out prevents competing for the user's global D-Bus app name. Fresh host workspace verification and the exact Qt 6.8 Podman gate both pass after these refinements, with 68 QML tests and native Direct smoke/recovery. This is not live remote-outage evidence, does not kill the Qt worker while it holds an active lease, and uses the session keyring rather than an isolated secret-service daemon.
 
 - Final shutdown refinement passed on host and installed Arch runtime; `owui-arch-schema-final-lifecycle.log` records latest helper/lifecycle exit0. Final staged review found no blockers and independently reran the release helper, shell/staged checks and DDL provenance comparison. The ERR diagnostic for standalone timeout124 is expected and does not negate the final lifecycle success. The installed guide predates the latest documentation-only acceptance update.
 
@@ -65,7 +67,7 @@
 
 ## Next steps (do not repeat completed verification)
 
-1. Legacy quarantine review and host/Qt 6.8/Arch gates are complete; preserve the verified uncommitted checkpoint. Repository creation/push/hosted CI remain deferred.
+1. Legacy quarantine was committed as `22f82f9`. The native sync-worker restart/retry slice is host/Qt 6.8 verified and remains uncommitted; continue only after checkpoint review. Repository creation/push/hosted CI remain deferred.
 2. Keep linux-keyutils original-attribution evidence explicitly blocked pending upstream-provided files/clarification; do not keep looping on the already inspected pinned source. Continue the other locally testable native startup/recovery/platform gates after the notice/package checkpoint. Keep public source fetching pending publication approval.
 3. Keep M7 live bar click, anchor placement, Pop out, and small-monitor visual acceptance pending for the user. Headless tests do not close this gate.
 
@@ -74,5 +76,5 @@
 - Public package source fetching, broader historical queue/credential migrations, optional live-plugin/compositor verification and complete third-party notices; local install/revision-upgrade/uninstall and populated M1-history migration pass.
 - Hosted GitHub Actions run.
 - Complete third-party distribution notices and dynamic/native runtime license/source obligations; the Cargo Linux license/ban/source/advisory policy now passes with documented duplicate warnings.
-- Actual Qt background-worker reconnect timer/restart and live remote-outage testing.
+- Native Qt worker restart/retry after a loopback 503 is verified; live remote-outage testing, process death during an active lease, and remote task reconciliation remain open.
 - Cold packaged startup/rendered UI performance, broader migrations/recovery/platform matrix, and explicit Wayland/HiDPI/theme acceptance.

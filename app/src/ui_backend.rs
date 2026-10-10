@@ -704,6 +704,12 @@ impl qobject::AppBackend {
     }
 
     pub fn start_omarchy_ipc(self: Pin<&mut Self>) {
+        // Native process fixtures share the user's session bus for Secret Service
+        // access but must not register the global app service alongside the user UI.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("OMARCHY_OWUI_TEST_DISABLE_IPC").is_some() {
+            return;
+        }
         static IPC_STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
         if IPC_STARTED.set(()).is_err() {
             return;
