@@ -1,0 +1,19 @@
+# Allow only files needed by the verification image.
+**
+!Cargo.toml
+!Cargo.lock
+!app/
+!app/**
+!crates/
+!crates/**
+!spike/
+!spike/**
+!scripts/
+!scripts/**
+!ci/
+!ci/Containerfile
+# Never send secrets or compiled artifacts in the build context.
+**/.env
+**/.env.*
+**/target/
+**/.git/

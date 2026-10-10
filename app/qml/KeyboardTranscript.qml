@@ -80,6 +80,10 @@ FocusScope {
         onCountChanged: root.scheduleTailFollow()
         onContentHeightChanged: {
             root.observedContentHeight = contentHeight
+            // A fitting transcript has no earlier reading position to preserve.
+            // Shrinking it may not emit contentYChanged (notably on Qt 6.8).
+            if (contentHeight <= height)
+                root.followingTail = true
             root.scheduleTailFollow()
         }
         onContentYChanged: {

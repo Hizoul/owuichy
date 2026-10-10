@@ -224,6 +224,22 @@ Rectangle {
                     "live output should not pull a reader back to the tail")
         }
 
+        function test_shrinkingContentToFitRestoresTailFollowing() {
+            transcript.messageLines = [""]
+            transcript.messageRoles = ["assistant"]
+            transcript.streamingText = Array(80).fill("long output line").join("\n")
+            wait(100)
+            transcript.listView.contentY = transcript.listView.originY
+            wait(0)
+            verify(!transcript.followingTail)
+
+            transcript.streamingText = "short output"
+            wait(100)
+            verify(transcript.listView.contentHeight <= transcript.listView.height)
+            verify(transcript.followingTail,
+                   "fully visible content is at the tail even without a scroll event")
+        }
+
         function test_switchingConversationResetsTailFollowing() {
             transcript.messageLines = Array(12).fill("Earlier message").concat([""])
             transcript.messageRoles = Array(12).fill("user").concat(["assistant"])
