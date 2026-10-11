@@ -155,7 +155,7 @@ fn start_discovery_server() -> (String, JoinHandle<Vec<String>>) {
     (format!("http://{address}"), worker)
 }
 
-fn start_remote_deletion_server() -> (String, JoinHandle<Vec<String>>) {
+fn start_remote_deletion_server(detail_status: u16) -> (String, JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let worker = thread::spawn(move || {
@@ -166,7 +166,15 @@ fn start_remote_deletion_server() -> (String, JoinHandle<Vec<String>>) {
                 r#"{"id":"remote-chat-deleted","chat":{"title":"Remote title","history":{"currentId":"remote-user-1","messages":{"remote-user-1":{"id":"remote-user-1","parentId":null,"childrenIds":[],"role":"user","content":"Imported user","timestamp":1700000000}}}}}"#,
             ),
             (200, "OK", "[]"),
-            (404, "Not Found", ""),
+            (
+                detail_status,
+                if detail_status == 404 {
+                    "Not Found"
+                } else {
+                    "Unauthorized"
+                },
+                "",
+            ),
         ];
         let mut requests = Vec::new();
         for (index, (status, reason, body)) in responses.into_iter().enumerate() {
@@ -1105,7 +1113,7 @@ async fn generated_title_refresh_preserves_sync_base_when_remote_content_also_ch
 #[tokio::test]
 #[ignore = "requires an unlocked session Secret Service"]
 async fn incoming_remote_deletion_is_recoverable_and_blocks_queued_upload() {
-    let (base_url, server) = start_remote_deletion_server();
+    let (base_url, server) = start_remote_deletion_server(404);
     let (mut app, _database_cleanup, _credential_cleanup, instance_id) =
         app_with_instance(&base_url);
     let imported = app
@@ -1139,6 +1147,51 @@ async fn incoming_remote_deletion_is_recoverable_and_blocks_queued_upload() {
     );
     let requests = server.join().unwrap();
     assert_eq!(requests.len(), 3);
+    assert!(requests.iter().all(|request| !request.starts_with("POST ")));
+}
+
+#[tokio::test]
+#[ignore = "requires an unlocked session Secret Service"]
+async fn complete_listing_with_detail_401_does_not_confirm_remote_deletion() {
+    let (base_url, server) = start_remote_deletion_server(401);
+    let (mut app, _database_cleanup, _credential_cleanup, instance_id) =
+        app_with_instance(&base_url);
+    let imported = app
+        .import_openwebui_chat(instance_id, "remote-chat-deleted")
+        .await
+        .unwrap();
+    app.set_conversation_sync_policy(imported.id, SyncPolicy::Synced, Some(instance_id))
+        .unwrap();
+
+    let error = app
+        .reconcile_openwebui_chats(instance_id)
+        .await
+        .unwrap_err();
+    let requests = server.join().unwrap();
+
+    assert!(matches!(
+        error,
+        AppCoreError::OpenWebUi(OpenWebUiError::HttpStatus { status: 401, .. })
+    ));
+    assert!(app
+        .incoming_remote_deletion(instance_id, imported.id)
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        app.load_conversation(imported.id).unwrap().unwrap().title,
+        "Remote title"
+    );
+    assert_eq!(
+        app.openwebui_sync_status(instance_id, imported.id)
+            .unwrap()
+            .unwrap()
+            .state,
+        SyncQueueState::Pending
+    );
+    assert_eq!(requests.len(), 3);
+    assert!(requests[0].starts_with("GET /api/v1/chats/remote-chat-deleted "));
+    assert!(requests[1].starts_with("GET /api/v1/chats/?page=1&"));
+    assert!(requests[2].starts_with("GET /api/v1/chats/remote-chat-deleted "));
     assert!(requests.iter().all(|request| !request.starts_with("POST ")));
 }
 
@@ -1189,7 +1242,7 @@ async fn claimed_upload_is_blocked_if_remote_deletion_is_recorded_before_write()
 #[tokio::test]
 #[ignore = "requires an unlocked session Secret Service"]
 async fn remote_deletion_restore_survives_restart_and_requires_explicit_sync_choice() {
-    let (base_url, server) = start_remote_deletion_server();
+    let (base_url, server) = start_remote_deletion_server(404);
     let (mut app, database_cleanup, _credential_cleanup, instance_id) =
         app_with_instance(&base_url);
     let imported = app
