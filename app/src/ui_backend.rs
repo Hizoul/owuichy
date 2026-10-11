@@ -219,6 +219,7 @@ pub mod qobject {
         #[qproperty(QString, presentation_error)]
         #[qproperty(bool, presentation_visible)]
         #[qproperty(i32, presentation_serial)]
+        #[qproperty(bool, presentation_pending)]
         #[qproperty(QString, presentation_mode)]
         #[qproperty(i32, anchor_x)]
         #[qproperty(i32, anchor_y)]
@@ -469,6 +470,7 @@ pub struct AppBackendRust {
     presentation_error: QString,
     presentation_visible: bool,
     presentation_serial: i32,
+    presentation_pending: bool,
     presentation_mode: QString,
     anchor_x: i32,
     anchor_y: i32,
@@ -536,6 +538,7 @@ impl Default for AppBackendRust {
             presentation_error: QString::default(),
             presentation_visible: !plugin_activation,
             presentation_serial: 0,
+            presentation_pending: false,
             presentation_mode: QString::from(if plugin_activation {
                 "anchored"
             } else {
@@ -631,12 +634,16 @@ impl qobject::AppBackend {
     }
 
     pub fn present_window(mut self: Pin<&mut Self>) {
+        let presentation_pending = *self.omarchy_integration_enabled()
+            && self.presentation_mode().to_string() == "anchored";
         self.as_mut().set_presentation_visible(true);
+        self.as_mut().set_presentation_pending(presentation_pending);
         let next = self.presentation_serial().wrapping_add(1);
         self.as_mut().set_presentation_serial(next);
     }
 
     pub fn pop_out_window(mut self: Pin<&mut Self>) {
+        self.as_mut().set_presentation_pending(false);
         self.as_mut().set_presentation_mode(QString::from("normal"));
         self.as_mut().set_presentation_visible(true);
         let next = self.presentation_serial().wrapping_add(1);
@@ -649,6 +656,7 @@ impl qobject::AppBackend {
         let mode = self.presentation_mode().to_string();
         let restore_floating = *self.bar_click_restores_floating();
         let visible = *self.presentation_visible();
+        let omarchy_integration_enabled = *self.omarchy_integration_enabled();
         let (next_mode, next_visible) =
             crate::window_presentation::bar_toggle_state(&mode, visible, restore_floating);
         if next_mode != mode {
@@ -656,6 +664,8 @@ impl qobject::AppBackend {
                 .set_presentation_mode(QString::from(next_mode));
         }
         self.as_mut().set_presentation_visible(next_visible);
+        self.as_mut()
+            .set_presentation_pending(next_visible && omarchy_integration_enabled);
         if *self.presentation_visible() {
             let next = self.presentation_serial().wrapping_add(1);
             self.as_mut().set_presentation_serial(next);
@@ -669,11 +679,15 @@ impl qobject::AppBackend {
         let floating = self.presentation_mode().to_string() == "anchored";
         let anchor = floating.then(|| (*self.anchor_x(), *self.anchor_y()));
         let process_id = std::process::id();
+        let serial = *self.presentation_serial();
         let qt_thread = self.qt_thread();
         thread::spawn(move || {
             let result =
                 crate::window_presentation::apply_hyprland_mode(process_id, floating, anchor);
             let _ = qt_thread.queue(move |mut backend| {
+                if *backend.presentation_serial() != serial {
+                    return;
+                }
                 backend.as_mut().set_presentation_error(QString::from(
                     result
                         .err()
@@ -681,6 +695,7 @@ impl qobject::AppBackend {
                         .unwrap_or_default()
                         .as_str(),
                 ));
+                backend.as_mut().set_presentation_pending(false);
             });
         });
     }
@@ -717,7 +732,15 @@ impl qobject::AppBackend {
 
     pub fn toggle_window_presentation(mut self: Pin<&mut Self>) {
         let visible = !*self.presentation_visible();
+        let presentation_pending = visible
+            && *self.omarchy_integration_enabled()
+            && self.presentation_mode().to_string() == "anchored";
         self.as_mut().set_presentation_visible(visible);
+        self.as_mut().set_presentation_pending(presentation_pending);
+        if visible {
+            let next = self.presentation_serial().wrapping_add(1);
+            self.as_mut().set_presentation_serial(next);
+        }
     }
 
     pub fn start_omarchy_ipc(self: Pin<&mut Self>) {
@@ -746,10 +769,15 @@ impl qobject::AppBackend {
                                 }
                                 crate::omarchy_ipc::PresentationRequest::Hide => {
                                     backend.as_mut().set_presentation_visible(false);
+                                    backend.as_mut().set_presentation_pending(false);
                                 }
                                 crate::omarchy_ipc::PresentationRequest::Toggle => {
-                                    let visible = !*backend.presentation_visible();
-                                    backend.as_mut().set_presentation_visible(visible);
+                                    if *backend.presentation_visible() {
+                                        backend.as_mut().set_presentation_visible(false);
+                                        backend.as_mut().set_presentation_pending(false);
+                                    } else {
+                                        backend.as_mut().present_window();
+                                    }
                                 }
                                 crate::omarchy_ipc::PresentationRequest::ToggleAt { x, y } => {
                                     backend.as_mut().toggle_from_bar(x, y);

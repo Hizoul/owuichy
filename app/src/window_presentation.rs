@@ -6,7 +6,9 @@ pub fn dispatch_float(address: &str, enabled: bool) -> String {
 }
 
 pub fn dispatch_move(address: &str, x: i32, y: i32) -> String {
-    format!("movewindowpixel exact {x} {y},address:{address}")
+    format!(
+        "hl.dsp.window.move({{ x = {x}, y = {y}, relative = false, window = \"address:{address}\" }})"
+    )
 }
 
 pub fn bar_toggle_state(mode: &str, visible: bool, restore_floating: bool) -> (&'static str, bool) {
@@ -100,6 +102,103 @@ pub fn clamp_window_origin(
     Some((x.clamp(min_x, max_x), y.clamp(min_y, max_y)))
 }
 
+pub fn fit_window_size(
+    monitors_json: &str,
+    x: i32,
+    y: i32,
+    preferred_width: i32,
+    preferred_height: i32,
+    min_width: i32,
+    min_height: i32,
+) -> Option<(i32, i32)> {
+    let monitors: serde_json::Value = serde_json::from_str(monitors_json).ok()?;
+    let monitors = monitors.as_array()?;
+    let monitor = monitors
+        .iter()
+        .find(|monitor| {
+            let scale = monitor
+                .get("scale")
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(1.0);
+            let width = monitor
+                .get("width")
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(0.0)
+                / scale;
+            let height = monitor
+                .get("height")
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(0.0)
+                / scale;
+            let monitor_x = monitor
+                .get("x")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0) as f64;
+            let monitor_y = monitor
+                .get("y")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0) as f64;
+            f64::from(x) >= monitor_x
+                && f64::from(x) <= monitor_x + width
+                && f64::from(y) >= monitor_y
+                && f64::from(y) <= monitor_y + height
+        })
+        .or_else(|| monitors.iter().find(|monitor| monitor["focused"] == true))?;
+    let scale = monitor
+        .get("scale")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(1.0);
+    let reserved = monitor
+        .get("reserved")
+        .and_then(serde_json::Value::as_array);
+    let reserved_at = |index| {
+        reserved
+            .and_then(|values| values.get(index))
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0) as i32
+    };
+    let available_width =
+        (monitor.get("width")?.as_f64()? / scale).floor() as i32 - reserved_at(0) - reserved_at(2);
+    let available_height =
+        (monitor.get("height")?.as_f64()? / scale).floor() as i32 - reserved_at(1) - reserved_at(3);
+    Some((
+        preferred_width
+            .min(available_width)
+            .max(min_width.min(available_width)),
+        preferred_height
+            .min(available_height)
+            .max(min_height.min(available_height)),
+    ))
+}
+
+pub fn dispatch_resize(address: &str, width: i32, height: i32) -> String {
+    format!(
+        "hl.dsp.window.resize({{ x = {width}, y = {height}, relative = false, window = \"address:{address}\" }})"
+    )
+}
+
+pub fn initial_window_rule_script(enabled: bool) -> &'static str {
+    if enabled {
+        "if omarchy_owui_initial_float_rule == nil then omarchy_owui_initial_float_rule = hl.window_rule({ name = \"omarchy-owui-initial-float\", match = { initial_title = \"^Omarchy Chat$\" }, float = true, size = { 940, 680 } }) end; omarchy_owui_initial_float_rule:set_enabled(true)"
+    } else {
+        "if omarchy_owui_initial_float_rule ~= nil then omarchy_owui_initial_float_rule:set_enabled(false) end"
+    }
+}
+
+pub fn set_initial_window_float_rule(enabled: bool) -> Result<(), String> {
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+        return Ok(());
+    }
+    let output = Command::new("hyprctl")
+        .args(["eval", initial_window_rule_script(enabled)])
+        .output()
+        .map_err(|_| "Hyprland could not configure the initial chat window rule".to_owned())?;
+    if !output.status.success() {
+        return Err("Hyprland could not configure the initial chat window rule".to_owned());
+    }
+    Ok(())
+}
+
 fn valid_address(address: &str) -> bool {
     let Some(hex) = address.strip_prefix("0x") else {
         return false;
@@ -125,6 +224,7 @@ pub fn apply_hyprland_mode(
     }
     let address = window_address_for_pid(&String::from_utf8_lossy(&clients.stdout), pid)
         .ok_or_else(|| "Could not locate the Omarchy Chat window in Hyprland".to_owned())?;
+    let initial_rule_disable = set_initial_window_float_rule(false);
 
     let float_result = Command::new("hyprctl")
         .args(["dispatch", &dispatch_float(&address, floating)])
@@ -143,11 +243,22 @@ pub fn apply_hyprland_mode(
             if !monitors.status.success() {
                 return Err("Hyprland could not read monitor geometry".to_owned());
             }
+            let monitors_json = String::from_utf8_lossy(&monitors.stdout);
+            let (width, height) = fit_window_size(&monitors_json, x, y, 940, 680, 480, 360)
+                .ok_or_else(|| {
+                    "Could not determine the monitor for the floating chat window".to_owned()
+                })?;
+            let resize_result = Command::new("hyprctl")
+                .args(["dispatch", &dispatch_resize(&address, width, height)])
+                .output()
+                .map_err(|_| "Hyprland could not resize the chat window".to_owned())?;
+            if !resize_result.status.success() {
+                return Err("Hyprland could not resize the chat window".to_owned());
+            }
             let (x, y) =
-                clamp_window_origin(&String::from_utf8_lossy(&monitors.stdout), x, y, 940, 680)
-                    .ok_or_else(|| {
-                        "Could not determine the monitor for the floating chat window".to_owned()
-                    })?;
+                clamp_window_origin(&monitors_json, x, y, width, height).ok_or_else(|| {
+                    "Could not determine the monitor for the floating chat window".to_owned()
+                })?;
             let move_result = Command::new("hyprctl")
                 .args(["dispatch", &dispatch_move(&address, x, y)])
                 .output()
@@ -157,14 +268,15 @@ pub fn apply_hyprland_mode(
             }
         }
     }
+    initial_rule_disable?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        bar_toggle_state, clamp_window_origin, dispatch_float, dispatch_move,
-        window_address_for_pid,
+        bar_toggle_state, clamp_window_origin, dispatch_float, dispatch_move, dispatch_resize,
+        fit_window_size, initial_window_rule_script, window_address_for_pid,
     };
 
     #[test]
@@ -183,8 +295,24 @@ mod tests {
     fn move_dispatch_uses_absolute_icon_anchor_coordinates() {
         assert_eq!(
             dispatch_move("0xabc", 1240, 42),
-            "movewindowpixel exact 1240 42,address:0xabc"
+            "hl.dsp.window.move({ x = 1240, y = 42, relative = false, window = \"address:0xabc\" })"
         );
+    }
+
+    #[test]
+    fn resize_dispatch_uses_exact_fitted_dimensions() {
+        assert_eq!(
+            dispatch_resize("0xabc", 940, 526),
+            "hl.dsp.window.resize({ x = 940, y = 526, relative = false, window = \"address:0xabc\" })"
+        );
+    }
+
+    #[test]
+    fn initial_float_rule_is_named_scoped_and_can_be_armed_or_disarmed() {
+        assert!(initial_window_rule_script(true).contains("initial_title = \"^Omarchy Chat$\""));
+        assert!(initial_window_rule_script(true).contains("float = true, size = { 940, 680 }"));
+        assert!(initial_window_rule_script(true).ends_with("set_enabled(true)"));
+        assert!(initial_window_rule_script(false).contains("set_enabled(false)"));
     }
 
     #[test]
@@ -208,6 +336,16 @@ mod tests {
         assert_eq!(
             clamp_window_origin(monitors, 3000, 900, 940, 680),
             Some((2170, 160))
+        );
+    }
+
+    #[test]
+    fn anchored_window_size_fits_small_scaled_monitor_work_area() {
+        let monitors = r#"[{"x":0,"y":0,"width":1280,"height":720,
+            "scale":1.25,"reserved":[0,30,0,20],"focused":true}]"#;
+        assert_eq!(
+            fit_window_size(monitors, 20, 20, 940, 680, 480, 360),
+            Some((940, 526))
         );
     }
 

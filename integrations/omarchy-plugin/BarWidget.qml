@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import qs.Commons
 import qs.Ui
+import "PresentationAnchor.js" as PresentationAnchor
 
 BarWidget {
   id: root
@@ -20,15 +21,14 @@ BarWidget {
     tooltipText: "Omarchy Chat"
     Accessible.name: "Toggle Omarchy Chat"
     onPressed: function(mouseButton) {
-      const anchor = button.mapToGlobal(Qt.point(button.width / 2, button.height))
-      const x = Math.round(anchor.x - 470)
-      const y = Math.round(anchor.y + 8)
+      const screenPoint = button.mapToGlobal(Qt.point(button.width / 2, button.height))
+      const origin = PresentationAnchor.windowOrigin(screenPoint, 940, 2)
       Quickshell.execDetached([
         "busctl", "--user", "--", "call",
         "org.omarchy.OmarchyChat",
         "/org/omarchy/OmarchyChat",
         "org.omarchy.OmarchyChat1",
-        "ToggleAt", "ii", String(x), String(y)
+        "ToggleAt", "ii", String(origin.x), String(origin.y)
       ])
     }
   }

@@ -9,9 +9,10 @@ ApplicationWindow {
     id: root
     width: root.backend.presentation_mode === "anchored" ? 940 : 1160
     height: root.backend.presentation_mode === "anchored" ? 680 : 760
-    minimumWidth: 760
-    minimumHeight: 520
+    minimumWidth: 480
+    minimumHeight: 360
     visible: root.backend.presentation_visible
+    opacity: presentationReadiness.opacity
     title: qsTr("Omarchy Chat")
     color: root.themeBackground
     property int presentationActivationCount: 0
@@ -84,6 +85,13 @@ ApplicationWindow {
     }
 
     readonly property AppBackend backend: AppBackend {}
+
+    PresentationReadiness {
+        id: presentationReadiness
+        integrationEnabled: root.backend.omarchy_integration_enabled
+        windowVisible: root.backend.presentation_visible
+        presentationPending: root.backend.presentation_pending
+    }
 
     ShortcutRegistry {
         id: actionRegistry

@@ -59,6 +59,12 @@ impl IpcService {
 
     /// Toggle the app from the bar and retain the icon's screen position.
     fn toggle_at(&self, x: i32, y: i32) -> bool {
+        #[cfg(not(test))]
+        {
+            if let Err(error) = crate::window_presentation::set_initial_window_float_rule(true) {
+                eprintln!("Could not arm Omarchy Chat's initial floating rule: {error}");
+            }
+        }
         self.dispatch(PresentationRequest::ToggleAt { x, y })
     }
 
