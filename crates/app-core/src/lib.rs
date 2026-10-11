@@ -1384,14 +1384,51 @@ impl AppCore {
         let Some(title) = openwebui_chat_title(&remote_chat) else {
             return Ok(None);
         };
-        if title != conversation.title
-            && !self.repository.update_conversation_title_if_current(
+        if title != conversation.title {
+            if let Some((base_json, base_observed_at_ms)) = self
+                .repository
+                .load_sync_base(&instance_key, conversation_id)?
+            {
+                let mut title_updated_base: Value = serde_json::from_str(&base_json)?;
+                let updated_title_slot = if title_updated_base
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .is_some_and(|saved_title| !saved_title.trim().is_empty())
+                {
+                    title_updated_base.get_mut("title")
+                } else {
+                    title_updated_base
+                        .get_mut("chat")
+                        .and_then(|chat| chat.get_mut("title"))
+                };
+                if let Some(updated_title_slot) = updated_title_slot {
+                    *updated_title_slot = Value::String(title.to_owned());
+                    if title_updated_base == remote_chat {
+                        let title_updated_base_json = title_updated_base.to_string();
+                        if !self
+                            .repository
+                            .update_conversation_title_and_sync_base_if_current(
+                                conversation_id,
+                                &instance_key,
+                                &conversation.title,
+                                title,
+                                (&base_json, base_observed_at_ms),
+                                (&title_updated_base_json, now_ms()),
+                            )?
+                        {
+                            return Ok(None);
+                        }
+                        return Ok(Some(title.to_owned()));
+                    }
+                }
+            }
+            if !self.repository.update_conversation_title_if_current(
                 conversation_id,
                 &conversation.title,
                 title,
-            )?
-        {
-            return Ok(None);
+            )? {
+                return Ok(None);
+            }
         }
         Ok(Some(title.to_owned()))
     }

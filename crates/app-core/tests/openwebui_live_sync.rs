@@ -43,6 +43,31 @@ struct RemoteChatCleanup {
     chat_id: Option<String>,
 }
 
+fn json_difference_paths(left: &Value, right: &Value) -> Vec<String> {
+    fn collect(left: &Value, right: &Value, path: &str, differences: &mut Vec<String>) {
+        match (left, right) {
+            (Value::Object(left), Value::Object(right)) => {
+                let mut keys = left.keys().chain(right.keys()).collect::<Vec<_>>();
+                keys.sort();
+                keys.dedup();
+                for key in keys {
+                    let child_path = format!("{path}/{key}");
+                    match (left.get(key), right.get(key)) {
+                        (Some(left), Some(right)) => collect(left, right, &child_path, differences),
+                        _ => differences.push(child_path),
+                    }
+                }
+            }
+            _ if left != right => differences.push(path.to_owned()),
+            _ => {}
+        }
+    }
+
+    let mut differences = Vec::new();
+    collect(left, right, "", &mut differences);
+    differences
+}
+
 async fn delete_and_verify_chat(
     client: &OpenWebUiClient,
     base_url: &str,
@@ -120,16 +145,15 @@ impl Drop for RemoteChatCleanup {
             let list_api_key = self.list_api_key.clone();
             let _ = std::thread::spawn(move || {
                 if let Ok(runtime) = Builder::new_current_thread().enable_all().build() {
-                    if runtime
-                        .block_on(delete_and_verify_chat(
-                            &client,
-                            &base_url,
-                            list_api_key.as_deref(),
-                            &chat_id,
-                        ))
-                        .is_err()
-                    {
-                        eprintln!("cleanup could not verify disposable chat {chat_id} is absent");
+                    if let Err(reason) = runtime.block_on(delete_and_verify_chat(
+                        &client,
+                        &base_url,
+                        list_api_key.as_deref(),
+                        &chat_id,
+                    )) {
+                        eprintln!(
+                            "cleanup could not verify disposable chat {chat_id} is absent: {reason}"
+                        );
                     }
                 }
             })
@@ -462,6 +486,23 @@ async fn live_upload_reads_back_exact_chat_then_deletes_only_its_probe() {
         .expect("rename should enqueue a sync update");
     let renamed_local = app.load_conversation(local_id).unwrap().unwrap();
     let renamed_remote = client.get_chat(&remote_chat_id).await.unwrap();
+    if rename_queue.state != SyncQueueState::Completed {
+        let repository = SqliteRepository::open(&database_path).unwrap();
+        let (base_json, base_observed_at_ms) = repository
+            .load_sync_base(&instance.id.to_string(), local_id)
+            .unwrap()
+            .expect("mapped probe should have a saved sync base");
+        let base: Value = serde_json::from_str(&base_json).unwrap();
+        eprintln!(
+            "rename diagnostic: state={:?} error={:?} base_observed_at_ms={} base_title={:?} remote_title={:?} changed_paths={:?}",
+            rename_queue.state,
+            rename_queue.last_error,
+            base_observed_at_ms,
+            openwebui_chat_title(&base),
+            openwebui_chat_title(&renamed_remote),
+            json_difference_paths(&base, &renamed_remote),
+        );
+    }
     assert_eq!(rename_queue.state, SyncQueueState::Completed);
     assert_eq!(renamed_local.title, "Live rename acceptance probe");
     assert_eq!(

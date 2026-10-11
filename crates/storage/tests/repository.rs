@@ -433,6 +433,128 @@ fn common_sync_base_survives_database_reopen_and_is_instance_scoped() {
 }
 
 #[test]
+fn generated_title_refresh_atomically_updates_conversation_and_matching_sync_base() {
+    let mut repository = SqliteRepository::open_in_memory().unwrap();
+    let conversation = Conversation::new("New conversation");
+    repository.save_conversation(&conversation).unwrap();
+    let old_base = r#"{"chat":{"title":"New conversation"}}"#;
+    let new_base = r#"{"chat":{"title":"Generated title"}}"#;
+    repository
+        .save_sync_base("instance-a", conversation.id, old_base, 10)
+        .unwrap();
+
+    let updated = repository
+        .update_conversation_title_and_sync_base_if_current(
+            conversation.id,
+            "instance-a",
+            "New conversation",
+            "Generated title",
+            (old_base, 10),
+            (new_base, 20),
+        )
+        .unwrap();
+
+    assert!(updated);
+    assert_eq!(
+        repository
+            .load_conversation(conversation.id)
+            .unwrap()
+            .unwrap()
+            .title,
+        "Generated title"
+    );
+    assert_eq!(
+        repository
+            .load_sync_base("instance-a", conversation.id)
+            .unwrap(),
+        Some((new_base.to_owned(), 20))
+    );
+}
+
+#[test]
+fn generated_title_refresh_does_not_overwrite_a_newer_sync_base() {
+    let mut repository = SqliteRepository::open_in_memory().unwrap();
+    let conversation = Conversation::new("New conversation");
+    repository.save_conversation(&conversation).unwrap();
+    let stale_base = r#"{"chat":{"title":"New conversation"}}"#;
+    let newer_base = r#"{"chat":{"title":"A newer remote edit"}}"#;
+    repository
+        .save_sync_base("instance-a", conversation.id, stale_base, 10)
+        .unwrap();
+    repository
+        .save_sync_base("instance-a", conversation.id, newer_base, 15)
+        .unwrap();
+
+    let updated = repository
+        .update_conversation_title_and_sync_base_if_current(
+            conversation.id,
+            "instance-a",
+            "New conversation",
+            "Generated title",
+            (stale_base, 10),
+            (r#"{"chat":{"title":"Generated title"}}"#, 20),
+        )
+        .unwrap();
+
+    assert!(!updated);
+    assert_eq!(
+        repository
+            .load_conversation(conversation.id)
+            .unwrap()
+            .unwrap()
+            .title,
+        "New conversation"
+    );
+    assert_eq!(
+        repository
+            .load_sync_base("instance-a", conversation.id)
+            .unwrap(),
+        Some((newer_base.to_owned(), 15))
+    );
+}
+
+#[test]
+fn generated_title_refresh_does_not_overwrite_same_snapshot_with_newer_observation() {
+    let mut repository = SqliteRepository::open_in_memory().unwrap();
+    let conversation = Conversation::new("New conversation");
+    repository.save_conversation(&conversation).unwrap();
+    let current_base = r#"{"chat":{"title":"New conversation"}}"#;
+    repository
+        .save_sync_base("instance-a", conversation.id, current_base, 10)
+        .unwrap();
+    repository
+        .save_sync_base("instance-a", conversation.id, current_base, 15)
+        .unwrap();
+
+    let updated = repository
+        .update_conversation_title_and_sync_base_if_current(
+            conversation.id,
+            "instance-a",
+            "New conversation",
+            "Generated title",
+            (current_base, 10),
+            (r#"{"chat":{"title":"Generated title"}}"#, 20),
+        )
+        .unwrap();
+
+    assert!(!updated);
+    assert_eq!(
+        repository
+            .load_conversation(conversation.id)
+            .unwrap()
+            .unwrap()
+            .title,
+        "New conversation"
+    );
+    assert_eq!(
+        repository
+            .load_sync_base("instance-a", conversation.id)
+            .unwrap(),
+        Some((current_base.to_owned(), 15))
+    );
+}
+
+#[test]
 fn updates_streamed_message_content_without_duplicate_rows() {
     let mut conversation = Conversation::new("Streaming update");
     let user = conversation

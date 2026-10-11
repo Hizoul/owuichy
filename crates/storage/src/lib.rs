@@ -474,6 +474,59 @@ impl SqliteRepository {
         Ok(changed > 0)
     }
 
+    pub fn update_conversation_title_and_sync_base_if_current(
+        &mut self,
+        conversation_id: ConversationId,
+        backend: &str,
+        expected_title: &str,
+        title: &str,
+        expected_base: (&str, i64),
+        replacement_base: (&str, i64),
+    ) -> Result<bool, StorageError> {
+        let (expected_base_json, expected_observed_at_ms) = expected_base;
+        let (snapshot_json, observed_at_ms) = replacement_base;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let is_deleted = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM incoming_remote_deletions
+             WHERE backend = ?1 AND conversation_id = ?2)",
+            params![backend, conversation_id.to_string()],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if is_deleted {
+            transaction.rollback()?;
+            return Ok(false);
+        }
+        let title_changed = transaction.execute(
+            "UPDATE conversations SET title = ?1 WHERE id = ?2 AND title = ?3",
+            params![title, conversation_id.to_string(), expected_title],
+        )?;
+        if title_changed != 1 {
+            transaction.rollback()?;
+            return Ok(false);
+        }
+        let base_changed = transaction.execute(
+            "UPDATE sync_bases SET snapshot_json = ?1, observed_at_ms = ?2
+             WHERE backend = ?3 AND conversation_id = ?4
+                AND snapshot_json = ?5 AND observed_at_ms = ?6",
+            params![
+                snapshot_json,
+                observed_at_ms,
+                backend,
+                conversation_id.to_string(),
+                expected_base_json,
+                expected_observed_at_ms,
+            ],
+        )?;
+        if base_changed != 1 {
+            transaction.rollback()?;
+            return Ok(false);
+        }
+        transaction.commit()?;
+        Ok(true)
+    }
+
     pub fn delete_conversation(&mut self, id: ConversationId) -> Result<(), StorageError> {
         let transaction = self.connection.transaction()?;
         let id_text = id.to_string();
