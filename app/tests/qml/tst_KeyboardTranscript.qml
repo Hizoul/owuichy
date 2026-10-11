@@ -57,6 +57,7 @@ Rectangle {
             branchDirection = 0
             transcript.followingTail = true
             transcript.streamingText = ""
+            transcript.reasoningExpandedByDefault = false
             transcript.conversationId = "test-conversation"
             transcript.messageLines = ["Question", "Answer", "Another question"]
             transcript.messageRoles = ["user", "assistant", "user"]
@@ -136,6 +137,80 @@ Rectangle {
             keyClick(Qt.Key_Tab, Qt.ShiftModifier)
             verify(beforeTranscript.activeFocus,
                    "the previous Tab should leave the transcript")
+        }
+
+        function test_messageRowsUseDocumentFlowInsteadOfAlternatingCards() {
+            wait(0)
+            const background = transcript.listView.itemAtIndex(0).background
+            compare(background.color.a, 0,
+                    "messages should sit on the transcript surface without alternating cards")
+        }
+
+        function test_messageActionsAreQuietUntilTheRowIsHoveredOrFocused() {
+            afterTranscript.forceActiveFocus()
+            wait(0)
+            const row = transcript.listView.itemAtIndex(0)
+            const editAction = findChild(row, "editMessageButton")
+            verify(editAction !== null, "user messages should expose their edit action")
+            verify(!editAction.visible,
+                   "message actions should not occupy the transcript until interaction")
+
+            transcript.listView.forceActiveFocus()
+            verify(editAction.visible,
+                   "keyboard focus on a message row should reveal its actions")
+        }
+
+        function test_copyAnswerActionIsAvailableOnlyOnAnInteractiveAssistantRow() {
+            transcript.messageRoles = ["assistant"]
+            transcript.messageLines = ["<p>Complete answer</p>"]
+            afterTranscript.forceActiveFocus()
+            wait(0)
+            const row = transcript.listView.itemAtIndex(0)
+            const copyAction = findChild(row, "copyAnswerButton")
+            verify(copyAction !== null)
+            verify(!copyAction.visible,
+                   "copy should remain quiet until the assistant row is active")
+
+            transcript.listView.forceActiveFocus()
+            verify(copyAction.visible)
+            mouseClick(copyAction)
+            compare(findChild(row, "messageBody").selectedText, "",
+                    "copying should not leave the whole answer selected")
+        }
+
+        function test_reasoningMarkupSplitsOutOfTheAnswerForDisclosure() {
+            const parts = transcript.splitReasoning(
+                "<p>Answer</p><blockquote><p><strong>Reasoning</strong></p>"
+                    + "<p>Private thought</p></blockquote><hr /><p>Sources</p>")
+            compare(parts.answer, "<p>Answer</p><hr /><p>Sources</p>")
+            compare(parts.reasoning, "<p>Private thought</p>")
+        }
+
+        function test_reasoningDisclosureStartsCollapsedAndHonorsTheDefault() {
+            transcript.messageRoles = ["assistant"]
+            transcript.messageLines = [
+                "<p>Answer</p><blockquote><p><strong>Reasoning</strong></p>"
+                    + "<p>Private thought</p></blockquote>"]
+            wait(0)
+            let row = transcript.listView.itemAtIndex(0)
+            let toggle = findChild(row, "reasoningToggleButton")
+            let body = findChild(row, "reasoningBody")
+            verify(toggle !== null)
+            verify(!body.visible, "reasoning should start collapsed")
+            verify(!findChild(row, "messageBody").text.includes("Private thought"),
+                   "reasoning should not remain in the answer body")
+
+            mouseClick(toggle)
+            verify(body.visible, "the disclosure button should reveal reasoning")
+
+            transcript.reasoningExpandedByDefault = true
+            transcript.messageLines = [
+                "<p>Next answer</p><blockquote><p><strong>Reasoning</strong></p>"
+                    + "<p>Another thought</p></blockquote>"]
+            wait(0)
+            row = transcript.listView.itemAtIndex(0)
+            body = findChild(row, "reasoningBody")
+            verify(body.visible, "the saved preference should expand new reasoning")
         }
 
         function test_messageTextCanBeSelectedAndCopied() {

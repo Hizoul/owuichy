@@ -1,6 +1,6 @@
 # Omarchy integration research
 
-**Status:** M7 in progress; installed Omarchy 4.0.4 and the local OmaChat plugin were inspected. The source adapter opens the full native Qt UI directly from the bar and switches that same window between anchored-floating and normal compositor-managed modes. Palette file reads now run off the UI thread, stale theme results are ignored, and Hyprland presentation failures are surfaced in the window header. Anchored windows now fit the selected monitor's scaled work area (including reserved edges), with a 480×360 logical minimum when space permits; headless tests and native QML smoke pass. Live bar placement/Pop out/small-display visuals still require user verification.
+**Status:** M7 verified complete against installed Omarchy 4.0.4 and the local plugin. The app opens the full native Qt UI directly from the bar and switches that same window between anchored-floating and normal compositor-managed modes. Palette reads run off the UI thread, stale theme results are ignored, and Hyprland presentation failures are surfaced in the window header. The user verified the installed bar click, anchor placement, cold start without tiling/reflow, hide/show, Pop out/return, standalone launch and plugin-free operation. Small-display behavior is out of scope.
 
 ## Boundary
 The main product is a normal native Linux application and remains the only chat UI. The disposable shell integration is presentation-only: it sends an icon-relative bar toggle over app-owned D-Bus and contains no inference, SQLite, credentials, provider/Open WebUI networking, search, or sync logic. The app reads the active Omarchy `colors.toml` palette when available and remains usable with its native fallback palette elsewhere.
@@ -9,8 +9,8 @@ The locally tested native Arch package installs an absolute-path activation
 descriptor under `/usr/share/dbus-1/services/` and an optional plugin template
 under `/usr/share/omarchy-owui/`; it never copies/enables user plugins or edits
 desktop configuration. Installed release standalone launch and private-bus cold
-activation pass in a disposable Arch runtime container. This does not close live
-bar-click/placement/Pop out or small-display acceptance. See `install-arch.md`.
+activation pass in a disposable Arch runtime container. The user separately
+verified live bar-click/placement/Pop out behavior. See `install-arch.md`.
 
 ## Current shell model found in installed Omarchy 4.0.4
 One long-running Quickshell process loads third-party QML plugins from `~/.config/omarchy/plugins/<id>/`, with a `manifest.json` describing `bar-widget` and `panel` entry points. The shell exposes `omarchy-shell shell toggle <id> <payloadJson>` to summon/hide panels. `FloatingWindow` panels expose `open(payloadJson)` and `close()` lifecycle methods; window close should call the injected `shell.hide(id)` to keep shell state consistent. `Quickshell.execDetached` is present in installed plugins and is used for process/IPC calls. Plugin code is unsandboxed and should be reviewed before enabling.
@@ -23,9 +23,9 @@ One long-running Quickshell process loads third-party QML plugins from `~/.confi
 - The D-Bus activation service launches the app hidden in Omarchy presentation mode. The native app remains independently launchable outside Omarchy/Hyprland; `OMARCHY_OWUI_PRESENTATION=omarchy|native` is available as a development override.
 - Theme colors are refreshed from the active Omarchy palette at startup and while the integration is enabled. The plugin receives no credentials or durable app state.
 
-## Remaining M7 checks
-- The user should verify the updated bar button's anchor position, hide/show behavior, and **Pop out** mode in the live shell; source-level checks do not prove compositor visuals.
-- **Implemented and locally verified:** anchored presentation computes fitted dimensions from the selected monitor's logical work area, issues a Hyprland resize before clamping/moving, and permits Qt to honor the resulting compact size down to 480×360 logical pixels. The bar coordinate helper uses the installed Omarchy screen-coordinate API and a 2-logical-pixel gap. Live no-flash placement and small-display layout/interaction still require user verification.
+## M7 acceptance — user verified
+- The installed app/plugin passed user visual acceptance for actual bar clicks, anchor placement, cold start without tiling/reflow, hide/show, Pop out/return, standalone launch and plugin-free operation.
+- Anchored presentation computes fitted dimensions from the selected monitor's logical work area, issues a Hyprland resize before clamping/moving, and permits Qt to honor compact sizes down to 480×360 logical pixels. The bar coordinate helper uses the installed Omarchy coordinate conversion and a 2-logical-pixel gap. Small-display layout/interaction is out of scope.
 - `cargo test -p omarchy-owui`, `cargo clippy -p omarchy-owui --all-targets -- -D warnings`, rustfmt, native QML/history smoke, palette smoke, `qmllint`, `omarchy plugin validate`, and `git diff --check` have passed for the source tree.
 - A local cold-start `busctl` call exposed `ToggleAt` and `PopOut`, returned `b true`, and reported the app PID. The isolated headless activation attempt is not part of the smoke script because the session manager inherited desktop portal/display state rather than the test's offscreen environment.
 - No active user shell plugin or Hyprland configuration was modified during this source change. The optional global shortcut and manual install steps remain in the plugin README.

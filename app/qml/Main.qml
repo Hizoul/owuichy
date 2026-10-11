@@ -39,6 +39,22 @@ ApplicationWindow {
         id: savedSettings
         property bool barClickRestoresFloating: false
         property string shortcutOverrides: "{}"
+        property string uiDensity: "comfortable"
+        property bool expandReasoningByDefault: false
+    }
+
+    UiMetrics {
+        id: uiMetrics
+        density: savedSettings.uiDensity
+    }
+
+    SearchTogglePolicy {
+        id: searchTogglePolicy
+        busy: root.backend.busy
+        syncPolicy: root.backend.sync_policy
+        hasSelectedInstance: root.backend.active_openwebui_instance_id.length > 0
+        capabilityKnown: root.backend.web_search_capability_known
+        webSearchAvailable: root.backend.web_search_available
     }
 
     Timer {
@@ -564,10 +580,18 @@ ApplicationWindow {
             if (Qt.application.arguments.includes("--smoke-settings-write")) {
                 root.toggleSettingsView()
                 root.setBarClickRestoresFloating(true)
-                root.backend.reportSettingsSmoke(settingsPanel.visible && !chatPanel.visible)
+                root.setUiDensity("compact")
+                savedSettings.expandReasoningByDefault = true
+                root.backend.reportSettingsSmoke(
+                    settingsPanel.visible && !chatPanel.visible,
+                    savedSettings.uiDensity === "compact",
+                    savedSettings.expandReasoningByDefault)
                 Qt.quit()
             } else if (Qt.application.arguments.includes("--smoke-settings-read")) {
-                root.backend.reportSettingsSmoke(false)
+                root.backend.reportSettingsSmoke(
+                    false,
+                    savedSettings.uiDensity === "compact",
+                    savedSettings.expandReasoningByDefault)
                 Qt.quit()
             } else {
                 const initialSerial = root.backend.presentation_serial
@@ -773,19 +797,24 @@ ApplicationWindow {
         backend.bar_click_restores_floating = enabled
     }
 
+    function setUiDensity(density) {
+        if (density === "comfortable" || density === "compact")
+            savedSettings.uiDensity = density
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
 
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 56
+            Layout.preferredHeight: uiMetrics.spacing(56)
             color: root.themeSurface
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 20
-                anchors.rightMargin: 20
+                anchors.leftMargin: uiMetrics.spacing(20)
+                anchors.rightMargin: uiMetrics.spacing(20)
                 Label {
                     text: qsTr("Omarchy Chat")
                     color: root.themeForeground
@@ -822,12 +851,13 @@ ApplicationWindow {
             spacing: 0
 
             Rectangle {
-                Layout.preferredWidth: 300
+                Layout.preferredWidth: uiMetrics.spacing(300)
                 Layout.fillHeight: true
                 color: root.themeSurfaceAlt
                 ColumnLayout {
                     anchors.fill: parent
-                    anchors.margins: 16
+                    anchors.margins: uiMetrics.spacing(16)
+                    spacing: uiMetrics.spacing(8)
                     Label {
                         text: qsTr("Conversations")
                         color: root.themeForeground
@@ -862,6 +892,7 @@ ApplicationWindow {
                     }
                     KeyboardConversationList {
                         id: conversationList
+                        metrics: uiMetrics
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         visible: localSearchField.text.trim().length === 0
@@ -968,8 +999,8 @@ ApplicationWindow {
                 visible: !root.settingsVisible
                 ColumnLayout {
                     anchors.fill: parent
-                    anchors.margins: 28
-                    spacing: 16
+                    anchors.margins: uiMetrics.spacing(28)
+                    spacing: uiMetrics.spacing(16)
 
                     Label {
                         Layout.alignment: Qt.AlignHCenter
@@ -980,6 +1011,8 @@ ApplicationWindow {
 
                     KeyboardTranscript {
                         id: messageTranscript
+                        metrics: uiMetrics
+                        reasoningExpandedByDefault: savedSettings.expandReasoningByDefault
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         messageLines: root.backend.message_lines
@@ -1081,12 +1114,9 @@ ApplicationWindow {
                         CheckBox {
                             id: searchToggle
                             text: qsTr("Search")
-                            enabled: !root.backend.busy
-                                && root.backend.sync_policy === "Synced"
-                                && root.backend.web_search_available
-                                && root.backend.active_openwebui_instance_id.length > 0
+                            enabled: searchTogglePolicy.toggleEnabled
                             ToolTip.visible: hovered
-                            ToolTip.text: qsTr("Search uses the selected Open WebUI instance and requires this conversation to be Synced.")
+                            ToolTip.text: searchTogglePolicy.tooltipText
                         }
                         Label {
                             Layout.fillWidth: true
@@ -1128,13 +1158,11 @@ ApplicationWindow {
                                 && root.backend.active_conversation_id.length > 0
                             onClicked: textAttachmentDialog.open()
                         }
-                        TextArea {
+                        AutoGrowingTextArea {
                             id: composer
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 74
                             enabled: !root.backend.busy
                             placeholderText: qsTr("Ask anything…")
-                            wrapMode: TextEdit.Wrap
                             Keys.onPressed: function(event) {
                                 const route = editorRouter.route(
                                     event.key, event.modifiers,
@@ -1179,9 +1207,7 @@ ApplicationWindow {
                             enabled: !root.backend.busy
                                 && root.backend.active_conversation_id.length > 0
                                 && (searchToggle.checked
-                                    ? root.backend.sync_policy === "Synced"
-                                        && root.backend.web_search_available
-                                        && root.backend.active_openwebui_instance_id.length > 0
+                                    ? searchTogglePolicy.toggleEnabled
                                     : inferenceRouteSelector.currentText === "Open WebUI"
                                         ? root.backend.sync_policy === "Synced"
                                             && root.backend.active_openwebui_instance_id.length > 0
@@ -1197,6 +1223,13 @@ ApplicationWindow {
                             }
                         }
                     }
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("%1 sends · Shift+Enter inserts a line")
+                            .arg(actionRegistry.bindingText("send"))
+                        color: root.themeMuted
+                        font.pixelSize: 12
+                    }
                 }
             }
 
@@ -1210,18 +1243,68 @@ ApplicationWindow {
                 ScrollView {
                     id: settingsScroll
                     anchors.fill: parent
-                    anchors.margins: 28
+                    anchors.margins: uiMetrics.spacing(28)
                     clip: true
 
                     ColumnLayout {
                         width: settingsScroll.availableWidth
-                        spacing: 16
+                        spacing: uiMetrics.spacing(16)
 
                         Label {
                             text: qsTr("Settings")
                             color: root.themeForeground
                             font.pixelSize: 22
                             font.weight: Font.DemiBold
+                        }
+
+                        GroupBox {
+                            Layout.fillWidth: true
+                            title: qsTr("Appearance")
+                            ColumnLayout {
+                                anchors.fill: parent
+                                spacing: uiMetrics.spacing(8)
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: qsTr("Layout density")
+                                        color: root.themeForeground
+                                    }
+                                    ComboBox {
+                                        id: densitySelector
+                                        model: [qsTr("Comfortable"), qsTr("Compact")]
+                                        currentIndex: savedSettings.uiDensity === "compact" ? 1 : 0
+                                        onActivated: root.setUiDensity(
+                                            currentIndex === 1 ? "compact" : "comfortable")
+                                    }
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("Comfortable uses more breathing room. Compact reduces spacing while keeping Omarchy colors and text sizes.")
+                                    color: root.themeMuted
+                                    wrapMode: Text.Wrap
+                                }
+                            }
+                        }
+
+                        GroupBox {
+                            Layout.fillWidth: true
+                            title: qsTr("Transcript")
+                            ColumnLayout {
+                                anchors.fill: parent
+                                spacing: uiMetrics.spacing(8)
+                                CheckBox {
+                                    text: qsTr("Expand reasoning by default")
+                                    checked: savedSettings.expandReasoningByDefault
+                                    onToggled: savedSettings.expandReasoningByDefault = checked
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("Reasoning stays collapsed for each answer unless you expand it or change this preference.")
+                                    color: root.themeMuted
+                                    wrapMode: Text.Wrap
+                                }
+                            }
                         }
 
                         GroupBox {
@@ -1555,7 +1638,16 @@ ApplicationWindow {
         function onMessage_linesChanged() { root.completeSmokeWhenReady() }
         function onBusyChanged() { root.completeSmokeWhenReady() }
         function onSync_policyChanged() { if (root.backend.sync_policy !== "Synced") searchToggle.checked = false }
-        function onWeb_search_availableChanged() { if (!root.backend.web_search_available) searchToggle.checked = false }
+        function onWeb_search_availableChanged() {
+            if (root.backend.web_search_capability_known
+                    && !root.backend.web_search_available)
+                searchToggle.checked = false
+        }
+        function onWeb_search_capability_knownChanged() {
+            if (root.backend.web_search_capability_known
+                    && !root.backend.web_search_available)
+                searchToggle.checked = false
+        }
         function onEdit_draftChanged() {
             if (root.backend.edit_source_message_id.length > 0) {
                 composer.text = root.backend.edit_draft

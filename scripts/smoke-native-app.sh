@@ -57,6 +57,14 @@ if [[ "$settings_read_status" -ne 0 || "$settings_read_output" != *SETTINGS_PERS
     printf 'bar presentation preference did not persist across app launches\n' >&2
     exit 1
 fi
+if [[ "$settings_read_output" != *UI_DENSITY_PERSISTED* ]]; then
+    printf 'UI density preference did not persist across app launches\n' >&2
+    exit 1
+fi
+if [[ "$settings_read_output" != *REASONING_DEFAULT_EXPANSION_PERSISTED* ]]; then
+    printf 'reasoning expansion preference did not persist across app launches\n' >&2
+    exit 1
+fi
 
 set +e
 title_color_output="$(XDG_DATA_HOME="$test_data" OMARCHY_OWUI_PRESENTATION=omarchy \

@@ -13,6 +13,7 @@ FocusScope {
     property var downShortcuts: ["Down", "j"]
     property string activeConversationId: ""
     property Item composerTarget: null
+    property var metrics: null
     property color foreground: "white"
     property color muted: "#aeb6c4"
     property color accent: "#8ab4ff"
@@ -44,6 +45,7 @@ FocusScope {
         focus: true
         activeFocusOnTab: true
         keyNavigationEnabled: false
+        spacing: root.metrics ? root.metrics.spacing(4) : 4
         currentIndex: root.conversationIds.indexOf(root.activeConversationId)
 
         Keys.priority: Keys.BeforeItem
@@ -75,11 +77,15 @@ FocusScope {
             readonly property bool keyboardCurrent:
                 index === listView.currentIndex && listView.activeFocus
             width: listView.width
-            height: Math.max(implicitHeight, 48)
+            height: Math.max(implicitHeight, root.metrics ? root.metrics.spacing(48) : 48)
+            leftPadding: root.metrics ? root.metrics.spacing(8) : 8
+            rightPadding: root.metrics ? root.metrics.spacing(8) : 8
+            topPadding: root.metrics ? root.metrics.spacing(6) : 6
+            bottomPadding: root.metrics ? root.metrics.spacing(6) : 6
             highlighted: root.activeConversationId === root.conversationIds[index]
             onClicked: root.activate(index, false)
             background: Rectangle {
-                radius: 6
+                radius: root.metrics ? root.metrics.radius(6) : 6
                 color: delegateRoot.highlighted
                     ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.22)
                     : (delegateRoot.keyboardCurrent
@@ -96,6 +102,7 @@ FocusScope {
                 }
             }
             contentItem: RowLayout {
+                spacing: root.metrics ? root.metrics.spacing(8) : 8
                 Label {
                     id: titleTextLabel
                     Layout.fillWidth: true

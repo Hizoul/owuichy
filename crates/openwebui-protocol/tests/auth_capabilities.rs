@@ -161,11 +161,34 @@ async fn discovers_web_search_from_user_permissions_when_public_config_omits_it(
 }
 
 #[tokio::test]
+async fn effective_user_permission_can_override_a_disabled_public_search_flag() {
+    let (base_url, server) = start_mock_server_with_permission_status(
+        3,
+        r#"{"version":"0.12.0","features":{"web_search":false}}"#,
+        200,
+        true,
+    );
+    let client = OpenWebUiClient::new(
+        &base_url,
+        OpenWebUiAuth::ApiKey(SecretValue::new("synthetic-api-key")),
+    )
+    .unwrap();
+
+    let capabilities = client.discover_capabilities().await.unwrap();
+    let requests = server.join().unwrap();
+
+    assert_eq!(capabilities.web_search, Some(true));
+    assert!(requests
+        .iter()
+        .any(|request| request.starts_with("GET /api/v1/auths/ ")));
+}
+
+#[tokio::test]
 async fn unavailable_optional_permissions_do_not_block_model_discovery() {
     for status in [403, 404] {
         let (base_url, server) = start_mock_server_with_permission_status(
             3,
-            r#"{"version":"0.11.4","features":{}}"#,
+            r#"{"version":"0.12.0","features":{"web_search":false}}"#,
             status,
             true,
         );

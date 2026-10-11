@@ -108,8 +108,9 @@ The packaged D-Bus descriptor is already installed; do not copy a competing
 user descriptor. No global Hyprland shortcut is installed. Review the template
 before enabling it: it runs in the shell process. User-customized copies do not
 update automatically when the native package upgrades. Actual bar clicks,
-placement, Pop out, scale/monitor behavior and small-display fit remain separate
-live user acceptance gates.
+The user has verified the installed bar click, anchor placement, no-flash cold
+start, hide/show, Pop out/return, scale/monitor behavior, standalone launch and
+plugin-free operation. Small-display behavior is out of scope.
 
 ## Data, backups and failure recovery
 

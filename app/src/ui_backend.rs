@@ -1,7 +1,9 @@
-use crate::markdown::{escape_html_text, is_safe_external_link, render_markdown};
+use crate::markdown::{
+    escape_html_text, is_safe_external_link, render_markdown, render_markdown_with_sources,
+};
 use conversation_model::{
     BranchNavigationState, ContentBlock, Conversation, ConversationId, GenerationRoute,
-    GenerationState, Message, MessageId, MessageRole, SyncPolicy, TextAttachment,
+    GenerationState, Message, MessageId, MessageRole, Source, SyncPolicy, TextAttachment,
 };
 use core::pin::Pin;
 use cxx_qt::Threading;
@@ -58,6 +60,17 @@ fn new_conversation_defaults(
             search_enabled: false,
         }
     }
+}
+
+fn web_search_capability_state(capability: Option<bool>) -> (bool, bool) {
+    (capability == Some(true), capability.is_some())
+}
+
+fn capability_refresh_matches_selection(
+    active_instance_id: &str,
+    requested_instance_id: &str,
+) -> bool {
+    !requested_instance_id.is_empty() && active_instance_id == requested_instance_id
 }
 
 fn is_bar_activation(value: Option<&str>) -> bool {
@@ -267,6 +280,7 @@ pub mod qobject {
         #[qproperty(QString, sync_policy)]
         #[qproperty(QString, sync_status)]
         #[qproperty(bool, web_search_available)]
+        #[qproperty(bool, web_search_capability_known)]
         #[qproperty(bool, openwebui_settings_loaded)]
         #[qproperty(bool, debug_smoke_test_enabled)]
         #[qproperty(QStringList, conversation_sync_states)]
@@ -320,7 +334,12 @@ pub mod qobject {
 
         #[qinvokable]
         #[cxx_name = "reportSettingsSmoke"]
-        fn report_settings_smoke(self: Pin<&mut AppBackend>, settings_visible: bool);
+        fn report_settings_smoke(
+            self: Pin<&mut AppBackend>,
+            settings_visible: bool,
+            ui_density_compact: bool,
+            reasoning_expanded_by_default: bool,
+        );
 
         #[qinvokable]
         #[cxx_name = "loadOpenWebUiSettings"]
@@ -518,6 +537,7 @@ pub struct AppBackendRust {
     sync_policy: QString,
     sync_status: QString,
     web_search_available: bool,
+    web_search_capability_known: bool,
     openwebui_settings_loaded: bool,
     debug_smoke_test_enabled: bool,
     conversation_sync_states: QStringList,
@@ -590,6 +610,7 @@ impl Default for AppBackendRust {
             sync_policy: QString::from("Local Only"),
             sync_status: QString::from("Local Only"),
             web_search_available: false,
+            web_search_capability_known: false,
             openwebui_settings_loaded: false,
             debug_smoke_test_enabled: debug_smoke_test_enabled(
                 cfg!(debug_assertions),
@@ -616,10 +637,15 @@ impl qobject::AppBackend {
         }
     }
 
-    pub fn report_settings_smoke(self: Pin<&mut Self>, settings_visible: bool) {
+    pub fn report_settings_smoke(
+        self: Pin<&mut Self>,
+        settings_visible: bool,
+        ui_density_compact: bool,
+        reasoning_expanded_by_default: bool,
+    ) {
         if std::env::var_os("OMARCHY_OWUI_SMOKE_TEST").is_some() {
             let preference = *self.bar_click_restores_floating();
-            println!("SETTINGS_STATE visible={settings_visible} preference={preference}");
+            println!("SETTINGS_STATE visible={settings_visible} preference={preference} ui_density_compact={ui_density_compact} reasoning_expanded_by_default={reasoning_expanded_by_default}");
             if preference {
                 println!(
                     "{}",
@@ -627,6 +653,26 @@ impl qobject::AppBackend {
                         "SETTINGS_WRITE_READY"
                     } else {
                         "SETTINGS_PERSISTED_READY"
+                    }
+                );
+            }
+            if ui_density_compact {
+                println!(
+                    "{}",
+                    if settings_visible {
+                        "UI_DENSITY_WRITE_READY"
+                    } else {
+                        "UI_DENSITY_PERSISTED"
+                    }
+                );
+            }
+            if reasoning_expanded_by_default {
+                println!(
+                    "{}",
+                    if settings_visible {
+                        "REASONING_DEFAULT_EXPANSION_WRITE_READY"
+                    } else {
+                        "REASONING_DEFAULT_EXPANSION_PERSISTED"
                     }
                 );
             }
@@ -1195,6 +1241,7 @@ impl qobject::AppBackend {
                         selected_name,
                         selected_url,
                         search_available,
+                        search_capability_known,
                         openwebui_model_names,
                         selected_openwebui_model,
                     ) = instances
@@ -1202,11 +1249,14 @@ impl qobject::AppBackend {
                         .map(|instance| {
                             let model_names = instance.model_ids.clone();
                             let selected_model = model_names.first().cloned().unwrap_or_default();
+                            let (search_available, search_capability_known) =
+                                web_search_capability_state(instance.web_search);
                             (
                                 instance.id.to_string(),
                                 instance.name.clone(),
                                 instance.base_url.clone(),
-                                instance.web_search == Some(true),
+                                search_available,
+                                search_capability_known,
                                 model_names,
                                 selected_model,
                             )
@@ -1215,6 +1265,9 @@ impl qobject::AppBackend {
                     let _ = qt_thread.queue(move |mut backend| {
                         backend.as_mut().set_openwebui_settings_loaded(true);
                         backend.as_mut().set_web_search_available(search_available);
+                        backend
+                            .as_mut()
+                            .set_web_search_capability_known(search_capability_known);
                         backend
                             .as_mut()
                             .set_openwebui_model_names(to_qstring_list(openwebui_model_names));
@@ -1289,27 +1342,47 @@ impl qobject::AppBackend {
 
     pub fn refresh_openwebui_capabilities(self: Pin<&mut Self>, instance_id: QString) {
         let instance_id = instance_id.to_string();
+        let requested_instance_id = instance_id.clone();
         let previous_model = self.selected_openwebui_model().to_string();
         let qt_thread = self.qt_thread();
         thread::spawn(move || {
-            let (search_available, model_names) = Uuid::parse_str(&instance_id)
-                .ok()
-                .and_then(|id| {
-                    let app = AppCore::open(database_file().ok()?).ok()?;
-                    app.list_openwebui_instances()
-                        .ok()?
-                        .into_iter()
-                        .find(|instance| instance.id == id)
-                        .map(|instance| (instance.web_search == Some(true), instance.model_ids))
-                })
-                .unwrap_or_default();
+            let (search_available, search_capability_known, model_names) =
+                Uuid::parse_str(&instance_id)
+                    .ok()
+                    .and_then(|id| {
+                        let app = AppCore::open(database_file().ok()?).ok()?;
+                        app.list_openwebui_instances()
+                            .ok()?
+                            .into_iter()
+                            .find(|instance| instance.id == id)
+                            .map(|instance| {
+                                let (search_available, search_capability_known) =
+                                    web_search_capability_state(instance.web_search);
+                                (
+                                    search_available,
+                                    search_capability_known,
+                                    instance.model_ids,
+                                )
+                            })
+                    })
+                    .unwrap_or_default();
             let selected_model = if model_names.contains(&previous_model) {
                 previous_model
             } else {
                 model_names.first().cloned().unwrap_or_default()
             };
             let _ = qt_thread.queue(move |mut backend| {
+                let active_instance_id = backend.active_openwebui_instance_id().to_string();
+                if !capability_refresh_matches_selection(
+                    &active_instance_id,
+                    &requested_instance_id,
+                ) {
+                    return;
+                }
                 backend.as_mut().set_web_search_available(search_available);
+                backend
+                    .as_mut()
+                    .set_web_search_capability_known(search_capability_known);
                 backend
                     .as_mut()
                     .set_openwebui_model_names(to_qstring_list(model_names));
@@ -1417,6 +1490,12 @@ impl qobject::AppBackend {
                                 selected_id.to_string().as_str(),
                             ));
                         if let Some(instance) = selected {
+                            let (search_available, search_capability_known) =
+                                web_search_capability_state(instance.web_search);
+                            backend.as_mut().set_web_search_available(search_available);
+                            backend
+                                .as_mut()
+                                .set_web_search_capability_known(search_capability_known);
                             backend
                                 .as_mut()
                                 .set_openwebui_instance_name(QString::from(instance.name.as_str()));
@@ -4060,20 +4139,20 @@ fn render_message(message: &Message) -> String {
     };
     let mut content = String::new();
     let mut reasoning = String::new();
-    let mut sources = Vec::new();
+    let mut sources: Vec<Source> = Vec::new();
     let mut attachments = Vec::new();
     for block in &message.content_blocks {
         match block {
             ContentBlock::Text(text) => content.push_str(text),
             ContentBlock::Reasoning(text) => reasoning.push_str(text),
-            ContentBlock::Source(source) => sources.push(source),
+            ContentBlock::Source(source) => sources.push(source.clone()),
             ContentBlock::Attachment(attachment) => attachments.push(attachment),
         }
     }
     let mut rendered = format!(
         "<p><strong>{}:</strong></p>{}",
         escape_html_text(role),
-        render_markdown(&content)
+        render_markdown_with_sources(&content, &sources)
     );
     if !reasoning.is_empty() {
         rendered.push_str("<blockquote><p><strong>Reasoning</strong></p>");
@@ -4081,11 +4160,12 @@ fn render_message(message: &Message) -> String {
         rendered.push_str("</blockquote>");
     }
     if !sources.is_empty() {
-        rendered.push_str("<hr /><p><strong>Sources:</strong></p><ul>");
-        for source in sources {
+        rendered.push_str("<hr /><p><strong>Sources</strong></p><ol>");
+        for source in &sources {
             let title = escape_html_text(&source.title);
             let url = escape_html_text(&source.url);
             rendered.push_str("<li>");
+            rendered.push_str("<p>");
             if is_safe_external_link(&source.url) {
                 rendered.push_str("<a href=\"");
                 rendered.push_str(&url);
@@ -4095,8 +4175,9 @@ fn render_message(message: &Message) -> String {
             } else {
                 rendered.push_str(&title);
             }
-            rendered.push_str(" — ");
+            rendered.push_str("</p><p><small>");
             rendered.push_str(&url);
+            rendered.push_str("</small></p>");
             if let Some(snippet) = source
                 .snippet
                 .as_deref()
@@ -4108,7 +4189,7 @@ fn render_message(message: &Message) -> String {
             }
             rendered.push_str("</li>");
         }
-        rendered.push_str("</ul>");
+        rendered.push_str("</ol>");
     }
     if !attachments.is_empty() {
         rendered.push_str("<hr /><p><strong>Attachments:</strong></p><ul>");
@@ -4173,12 +4254,13 @@ fn render_message(message: &Message) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        clear_pending_text_attachments, current_generation_owner, debug_smoke_test_enabled,
-        generation_owner_is_alive, integration_enabled, is_bar_activation, merge_conversation_rows,
-        new_conversation_defaults, next_or_cancel_or_deadline, parse_omarchy_palette,
-        parse_test_sync_worker_lease_ms, pending_text_attachments, read_text_attachment,
-        recover_startup_generations, render_message, retry_sync_worker_startup,
-        should_discover_remote_chats, stage_text_attachment, AppCore, StreamUpdateCadence,
+        capability_refresh_matches_selection, clear_pending_text_attachments,
+        current_generation_owner, debug_smoke_test_enabled, generation_owner_is_alive,
+        integration_enabled, is_bar_activation, merge_conversation_rows, new_conversation_defaults,
+        next_or_cancel_or_deadline, parse_omarchy_palette, parse_test_sync_worker_lease_ms,
+        pending_text_attachments, read_text_attachment, recover_startup_generations,
+        render_message, retry_sync_worker_startup, should_discover_remote_chats,
+        stage_text_attachment, web_search_capability_state, AppCore, StreamUpdateCadence,
         StreamWait, SyncQueueState, MAX_PENDING_TEXT_ATTACHMENTS, MAX_TEXT_ATTACHMENT_BYTES,
     };
     use conversation_model::{
@@ -4197,6 +4279,26 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
     use uuid::Uuid;
+
+    #[test]
+    fn unknown_search_capability_is_distinct_from_explicit_denial() {
+        assert_eq!(web_search_capability_state(Some(true)), (true, true));
+        assert_eq!(web_search_capability_state(Some(false)), (false, true));
+        assert_eq!(web_search_capability_state(None), (false, false));
+    }
+
+    #[test]
+    fn capability_refresh_only_applies_to_the_still_selected_instance() {
+        assert!(capability_refresh_matches_selection(
+            "instance-a",
+            "instance-a"
+        ));
+        assert!(!capability_refresh_matches_selection(
+            "instance-b",
+            "instance-a"
+        ));
+        assert!(!capability_refresh_matches_selection("", ""));
+    }
 
     #[test]
     fn openwebui_recovery_smoke_requires_debug_build_and_ipc_isolation() {
@@ -5121,6 +5223,81 @@ red = "#ff4455"
         assert!(rendered.contains("&lt;img src=x onerror=alert(1)&gt;Release notes"));
         assert!(!rendered.contains("<img src=x"));
         assert!(rendered.contains("Published today"));
+    }
+
+    #[test]
+    fn renders_search_sources_as_an_ordered_linked_list() {
+        let message = Message {
+            id: MessageId(Uuid::new_v4()),
+            parent_id: None,
+            role: MessageRole::Assistant,
+            timestamp_ms: 1,
+            provider: None,
+            model: None,
+            content_blocks: vec![
+                ContentBlock::Text("Answer with citations [1] and [2].".into()),
+                ContentBlock::Source(Source {
+                    title: "First source".into(),
+                    url: "https://example.test/first".into(),
+                    snippet: Some("First detail".into()),
+                }),
+                ContentBlock::Source(Source {
+                    title: "Second source".into(),
+                    url: "https://example.test/second".into(),
+                    snippet: Some("Second detail".into()),
+                }),
+            ],
+            metadata: BTreeMap::new(),
+            remote_mappings: BTreeMap::new(),
+        };
+
+        let rendered = render_message(&message);
+
+        assert!(rendered.contains("<ol>"));
+        assert!(rendered.contains("<a href=\"https://example.test/first\">First source</a>"));
+        assert!(rendered.contains("<a href=\"https://example.test/second\">Second source</a>"));
+        assert!(rendered.contains("First detail"));
+        assert!(rendered.contains("Second detail"));
+    }
+
+    #[test]
+    fn links_numeric_citations_only_to_matching_safe_sources() {
+        let message = Message {
+            id: MessageId(Uuid::new_v4()),
+            parent_id: None,
+            role: MessageRole::Assistant,
+            timestamp_ms: 1,
+            provider: None,
+            model: None,
+            content_blocks: vec![
+                ContentBlock::Text(
+                    "Claims are backed by [1] and [2]. Existing [link](https://existing.test) and inline code `[1]` stay intact.\n\n```text\n[1]\n```".into(),
+                ),
+                ContentBlock::Source(Source {
+                    title: "Safe source".into(),
+                    url: "https://example.test/safe".into(),
+                    snippet: None,
+                }),
+                ContentBlock::Source(Source {
+                    title: "Unsafe source".into(),
+                    url: "javascript:alert(1)".into(),
+                    snippet: None,
+                }),
+            ],
+            metadata: BTreeMap::new(),
+            remote_mappings: BTreeMap::new(),
+        };
+
+        let rendered = render_message(&message);
+
+        assert!(
+            rendered.contains("<a href=\"https://example.test/safe\">[1]</a>"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("<a href=\"https://existing.test\">link</a>"));
+        assert!(rendered.contains("<code>[1]</code>"));
+        assert!(rendered.contains("[2]"));
+        assert!(!rendered.contains("href=\"javascript:"));
     }
 
     #[test]

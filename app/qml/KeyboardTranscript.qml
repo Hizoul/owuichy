@@ -7,6 +7,7 @@ FocusScope {
     property var messageLines: []
     property var messageRoles: []
     property string streamingText: ""
+    property bool reasoningExpandedByDefault: false
     property string conversationId: ""
     property bool followingTail: true
     property bool adjustingTail: false
@@ -18,6 +19,7 @@ FocusScope {
     property color surface: "#20242b"
     property color surfaceAlt: "#292e37"
     property color accent: "#8ab4ff"
+    property var metrics: null
     property bool busy: false
     property bool canNavigatePreviousBranch: false
     property bool canNavigateNextBranch: false
@@ -54,6 +56,23 @@ FocusScope {
         })
     }
 
+    function splitReasoning(html) {
+        const value = String(html || "")
+        const opening = "<blockquote><p><strong>Reasoning</strong></p>"
+        const closing = "</blockquote>"
+        const start = value.indexOf(opening)
+        if (start < 0)
+            return { answer: value, reasoning: "" }
+        const contentStart = start + opening.length
+        const end = value.indexOf(closing, contentStart)
+        if (end < 0)
+            return { answer: value, reasoning: "" }
+        return {
+            answer: value.slice(0, start) + value.slice(end + closing.length),
+            reasoning: value.slice(contentStart, end)
+        }
+    }
+
     onConversationIdChanged: {
         resettingConversation = true
         followingTail = true
@@ -70,7 +89,7 @@ FocusScope {
         anchors.fill: parent
         clip: true
         focus: true
-        spacing: 12
+        spacing: root.metrics ? root.metrics.spacing(12) : 12
         model: root.messageLines
         currentIndex: count > 0 ? count - 1 : -1
         activeFocusOnTab: true
@@ -132,19 +151,26 @@ FocusScope {
             id: messageRow
             required property int index
             required property string modelData
+            readonly property var renderedParts: root.splitReasoning(modelData)
+            property bool reasoningExpansionOverridden: false
+            property bool reasoningExpandedOverride: false
+            readonly property bool reasoningExpanded: reasoningExpansionOverridden
+                ? reasoningExpandedOverride : root.reasoningExpandedByDefault
             readonly property bool isStreamingMessage:
                 index === messageList.count - 1
                     && root.messageRoles[index] === "assistant"
                     && root.streamingText.length > 0
             width: messageList.width
-            height: messageContent.implicitHeight + 24
+            height: messageContent.implicitHeight
+                + (root.metrics ? root.metrics.spacing(24) : 24)
             highlighted: index === messageList.currentIndex && messageList.activeFocus
             Accessible.name: (root.messageRoles[index] || "message") + ": " + modelData
             Accessible.role: Accessible.ListItem
+            onModelDataChanged: reasoningExpansionOverridden = false
             onClicked: messageList.currentIndex = index
             background: Rectangle {
-                radius: 8
-                color: index % 2 === 0 ? root.surface : root.surfaceAlt
+                radius: 0
+                color: "transparent"
                 border.width: messageRow.highlighted ? 2 : 0
                 border.color: root.accent
             }
@@ -156,7 +182,7 @@ FocusScope {
                     objectName: "messageBody"
                     Layout.fillWidth: true
                     visible: !messageRow.isStreamingMessage
-                    text: messageRow.modelData
+                    text: messageRow.renderedParts.answer
                     textFormat: TextEdit.RichText
                     color: root.foreground
                     wrapMode: TextEdit.Wrap
@@ -168,7 +194,40 @@ FocusScope {
                         if (link.startsWith("https://") || link.startsWith("http://"))
                             Qt.openUrlExternally(link)
                     }
-                    padding: 12
+                    padding: root.metrics ? root.metrics.spacing(12) : 12
+                }
+                ColumnLayout {
+                    objectName: "reasoningDisclosure"
+                    Layout.fillWidth: true
+                    visible: !messageRow.isStreamingMessage
+                        && messageRow.renderedParts.reasoning.length > 0
+                    spacing: root.metrics ? root.metrics.spacing(4) : 4
+                    Button {
+                        objectName: "reasoningToggleButton"
+                        Layout.alignment: Qt.AlignLeft
+                        text: messageRow.reasoningExpanded
+                            ? qsTr("Hide reasoning") : qsTr("Show reasoning")
+                        Accessible.name: messageRow.reasoningExpanded
+                            ? qsTr("Hide reasoning") : qsTr("Show reasoning")
+                        onClicked: {
+                            messageRow.reasoningExpandedOverride = !messageRow.reasoningExpanded
+                            messageRow.reasoningExpansionOverridden = true
+                        }
+                    }
+                    TextEdit {
+                        objectName: "reasoningBody"
+                        Layout.fillWidth: true
+                        visible: messageRow.reasoningExpanded
+                        text: messageRow.renderedParts.reasoning
+                        textFormat: TextEdit.RichText
+                        color: root.foreground
+                        wrapMode: TextEdit.Wrap
+                        readOnly: true
+                        selectByMouse: true
+                        persistentSelection: true
+                        activeFocusOnTab: false
+                        padding: root.metrics ? root.metrics.spacing(12) : 12
+                    }
                 }
                 TextEdit {
                     objectName: "streamingBody"
@@ -182,23 +241,42 @@ FocusScope {
                     selectByMouse: true
                     persistentSelection: true
                     activeFocusOnTab: false
-                    padding: 12
+                    padding: root.metrics ? root.metrics.spacing(12) : 12
                 }
                 Button {
+                    objectName: "editMessageButton"
                     Layout.alignment: Qt.AlignRight
                     activeFocusOnTab: false
                     visible: root.messageRoles[messageRow.index] === "user"
+                        && (messageRow.hovered || messageRow.highlighted)
                     enabled: visible && !root.busy
                     text: qsTr("Edit & Resubmit")
                     onClicked: root.editRequested(messageRow.index)
                 }
                 Button {
+                    objectName: "regenerateMessageButton"
                     Layout.alignment: Qt.AlignRight
                     activeFocusOnTab: false
                     visible: root.messageRoles[messageRow.index] === "assistant"
+                        && (messageRow.hovered || messageRow.highlighted)
                     enabled: visible && !root.busy
                     text: qsTr("Regenerate")
                     onClicked: root.regenerateRequested(messageRow.index)
+                }
+                Button {
+                    objectName: "copyAnswerButton"
+                    Layout.alignment: Qt.AlignRight
+                    activeFocusOnTab: false
+                    visible: root.messageRoles[messageRow.index] === "assistant"
+                        && !messageRow.isStreamingMessage
+                        && (messageRow.hovered || messageRow.highlighted)
+                    text: qsTr("Copy answer")
+                    Accessible.name: qsTr("Copy assistant answer")
+                    onClicked: {
+                        messageBody.selectAll()
+                        messageBody.copy()
+                        messageBody.deselect()
+                    }
                 }
             }
         }

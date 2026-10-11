@@ -599,8 +599,8 @@ impl OpenWebUiClient {
                 &["web_search"],
             ],
         );
-        let web_search = if configured_web_search.is_some() {
-            configured_web_search
+        let user_web_search = if configured_web_search == Some(true) {
+            None
         } else {
             self.get_json("api/v1/auths/")
                 .await
@@ -609,6 +609,7 @@ impl OpenWebUiClient {
                 .and_then(|user| user.pointer("/permissions/features/web_search"))
                 .and_then(Value::as_bool)
         };
+        let web_search = resolve_web_search_capability(configured_web_search, user_web_search);
         Ok(OpenWebUiCapabilities {
             version: config
                 .get("version")
@@ -690,6 +691,13 @@ fn bool_at_paths(value: &Value, paths: &[&[&str]]) -> Option<bool> {
             .try_fold(value, |current, segment| current.get(*segment))
             .and_then(Value::as_bool)
     })
+}
+
+fn resolve_web_search_capability(
+    configured: Option<bool>,
+    user_permission: Option<bool>,
+) -> Option<bool> {
+    user_permission.or_else(|| configured.filter(|enabled| *enabled))
 }
 
 fn push_openwebui_output_segment(
@@ -2148,4 +2156,31 @@ pub fn from_openwebui_chat(
         conversation.updated_at_ms = conversation.updated_at_ms.max(last);
     }
     Ok(conversation)
+}
+
+#[cfg(test)]
+mod search_capability_tests {
+    use super::resolve_web_search_capability;
+
+    #[test]
+    fn effective_user_permission_overrides_the_public_config_flag() {
+        assert_eq!(
+            resolve_web_search_capability(Some(false), Some(true)),
+            Some(true)
+        );
+        assert_eq!(
+            resolve_web_search_capability(Some(true), Some(false)),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn disabled_public_config_without_permission_data_remains_unknown() {
+        assert_eq!(resolve_web_search_capability(Some(false), None), None);
+    }
+
+    #[test]
+    fn enabled_public_config_without_permission_data_remains_available() {
+        assert_eq!(resolve_web_search_capability(Some(true), None), Some(true));
+    }
 }
