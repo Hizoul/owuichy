@@ -10,6 +10,8 @@
 !spike/**
 !scripts/
 !scripts/**
+!integrations/
+!integrations/**
 !ci/
 !ci/Containerfile
 # Never send secrets or compiled artifacts in the build context.

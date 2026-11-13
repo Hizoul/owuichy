@@ -17,4 +17,5 @@ COPY app/ ./app/
 COPY crates/ ./crates/
 COPY spike/ ./spike/
 COPY scripts/ ./scripts/
+COPY integrations/ ./integrations/
 CMD ["dbus-run-session", "--", "bash", "scripts/verify-workspace.sh"]
