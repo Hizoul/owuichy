@@ -47,6 +47,8 @@ FocusScope {
         keyNavigationEnabled: false
         spacing: root.metrics ? root.metrics.spacing(4) : 4
         currentIndex: root.conversationIds.indexOf(root.activeConversationId)
+        Accessible.role: Accessible.List
+        Accessible.name: qsTr("Conversations")
 
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: function(event) {
@@ -76,6 +78,11 @@ FocusScope {
             property int titleLineCount: titleTextLabel.lineCount
             readonly property bool keyboardCurrent:
                 index === listView.currentIndex && listView.activeFocus
+            readonly property string syncState:
+                root.syncStates.length > index ? root.syncStates[index] : ""
+            Accessible.role: Accessible.ListItem
+            Accessible.name: qsTr("Conversation: %1").arg(modelData)
+                + (syncState.length > 0 ? qsTr(". Sync status: %1").arg(syncState) : "")
             width: listView.width
             height: Math.max(implicitHeight, root.metrics ? root.metrics.spacing(48) : 48)
             leftPadding: root.metrics ? root.metrics.spacing(8) : 8

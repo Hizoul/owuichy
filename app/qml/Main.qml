@@ -834,12 +834,15 @@ ApplicationWindow {
                 Button {
                     id: settingsButton
                     text: root.settingsVisible ? qsTr("Back") : qsTr("⚙ Settings")
+                    Accessible.name: root.settingsVisible
+                        ? qsTr("Return to chat") : qsTr("Open settings")
                     onClicked: root.toggleSettingsView()
                 }
                 Button {
                     visible: root.backend.omarchy_integration_enabled
                         && root.backend.presentation_mode === "anchored"
                     text: qsTr("Pop out")
+                    Accessible.name: qsTr("Pop out chat window")
                     onClicked: root.backend.popOutWindow()
                 }
             }
@@ -881,6 +884,7 @@ ApplicationWindow {
                     TextField {
                         id: localSearchField
                         Layout.fillWidth: true
+                        Accessible.name: qsTr("Search local history")
                         placeholderText: qsTr("Search local history")
                         onTextEdited: localSearchDebounce.restart()
                     }
@@ -915,6 +919,8 @@ ApplicationWindow {
                         clip: true
                         currentIndex: count > 0 ? 0 : -1
                         keyNavigationEnabled: false
+                        Accessible.role: Accessible.List
+                        Accessible.name: qsTr("Local history search results")
                         visible: localSearchField.text.trim().length > 0
                             && root.backend.local_search_query === localSearchField.text
                         model: root.backend.local_search_titles
@@ -943,9 +949,30 @@ ApplicationWindow {
                             }
                         }
                         delegate: ItemDelegate {
+                            id: searchResultDelegate
                             required property int index
                             required property string modelData
+                            readonly property bool keyboardCurrent:
+                                index === localSearchList.currentIndex
+                                && localSearchField.activeFocus
                             width: localSearchList.width
+                            highlighted: keyboardCurrent
+                            Accessible.role: Accessible.ListItem
+                            Accessible.name: qsTr("Conversation: %1").arg(modelData)
+                            Accessible.description:
+                                root.backend.local_search_excerpts[index]
+                            background: Rectangle {
+                                radius: uiMetrics.radius(6)
+                                color: searchResultDelegate.keyboardCurrent
+                                    ? Qt.rgba(root.themeAccent.r, root.themeAccent.g,
+                                              root.themeAccent.b, 0.12)
+                                    : (searchResultDelegate.hovered
+                                        ? Qt.rgba(root.themeAccent.r, root.themeAccent.g,
+                                                  root.themeAccent.b, 0.06)
+                                        : "transparent")
+                                border.width: searchResultDelegate.keyboardCurrent ? 2 : 0
+                                border.color: root.themeAccent
+                            }
                             contentItem: ColumnLayout {
                                 spacing: 3
                                 Label {
@@ -1057,6 +1084,7 @@ ApplicationWindow {
                         visible: root.backend.branch_navigation_label.length > 0
                         Button {
                             text: qsTr("‹")
+                            Accessible.name: qsTr("Previous response branch")
                             enabled: root.backend.can_navigate_previous_branch && !root.backend.busy
                             onClicked: root.backend.navigateActiveBranch(-1)
                         }
@@ -1066,6 +1094,7 @@ ApplicationWindow {
                         }
                         Button {
                             text: qsTr("›")
+                            Accessible.name: qsTr("Next response branch")
                             enabled: root.backend.can_navigate_next_branch && !root.backend.busy
                             onClicked: root.backend.navigateActiveBranch(1)
                         }
@@ -1083,6 +1112,7 @@ ApplicationWindow {
                         ComboBox {
                             id: inferenceRouteSelector
                             Layout.preferredWidth: 150
+                            Accessible.name: qsTr("Inference route")
                             model: ["Direct", "Open WebUI"]
                             currentIndex: root.backend.inference_route === "Open WebUI" ? 1 : 0
                             enabled: !root.backend.busy
@@ -1104,6 +1134,7 @@ ApplicationWindow {
                         ComboBox {
                             id: openWebUiModelSelector
                             Layout.preferredWidth: 210
+                            Accessible.name: qsTr("Open WebUI model")
                             visible: root.backend.inference_route === "Open WebUI"
                             enabled: !root.backend.busy && root.backend.openwebui_model_names.length > 0
                             model: root.backend.openwebui_model_names
@@ -1114,6 +1145,7 @@ ApplicationWindow {
                         CheckBox {
                             id: searchToggle
                             text: qsTr("Search")
+                            Accessible.name: qsTr("Use web search for this turn")
                             enabled: searchTogglePolicy.toggleEnabled
                             ToolTip.visible: hovered
                             ToolTip.text: searchTogglePolicy.tooltipText

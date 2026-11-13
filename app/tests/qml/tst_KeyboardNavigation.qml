@@ -93,6 +93,17 @@ Rectangle {
             verify(!composer.activeFocus, "mouse selection should retain its existing focus behavior")
         }
 
+        function test_conversationListAndRowsExposeAccessibleNames() {
+            createConversationList()
+            conversationList.syncStates = ["Synced", "Temporary"]
+
+            compare(conversationList.listView.Accessible.role, Accessible.List)
+            compare(conversationList.listView.Accessible.name, "Conversations")
+            compare(conversationList.listView.itemAtIndex(1).Accessible.role, Accessible.ListItem)
+            compare(conversationList.listView.itemAtIndex(1).Accessible.name,
+                    "Conversation: Retained conversation. Sync status: Temporary")
+        }
+
         function test_tabMovesFromConversationListToComposerAndShiftTabReturns() {
             createConversationList()
             conversationList.listView.forceActiveFocus()
