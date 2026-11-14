@@ -142,7 +142,7 @@
       },
       {
         "file": "crates/app-core/Cargo.toml",
-        "sha256": "c0d106010a22de895464c746412a18d27b81871f5921537ffb25ea986f25f75a"
+        "sha256": "a43a4ff8a3af242a3ad0d0176e355fb8f33f076523aa604bdf2ca987b7d14b97"
       },
       {
         "file": "crates/conversation-model/Cargo.toml",
