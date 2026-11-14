@@ -30,6 +30,12 @@ FocusScope {
     property var branchAvailability: function(messageIndex, direction) { return false }
     property var editShortcuts: ["e"]
     property var regenerateShortcuts: ["r"]
+    property var scrollLineUpShortcuts: ["h"]
+    property var scrollLineDownShortcuts: ["l"]
+    property var scrollHalfPageUpShortcuts: ["Ctrl+U"]
+    property var scrollHalfPageDownShortcuts: ["Ctrl+D"]
+    property var scrollPageUpShortcuts: ["PageUp"]
+    property var scrollPageDownShortcuts: ["PageDown"]
     readonly property alias listView: messageList
 
     signal editRequested(int messageIndex)
@@ -37,6 +43,40 @@ FocusScope {
     signal branchRequested(int direction, int messageIndex)
 
     Component.onCompleted: observedContentHeight = messageList.contentHeight
+
+    readonly property int lineStepPixels: 60
+
+    // Chords match shortcut-registry spelling: "j", "Up", "Ctrl+D", "PageUp".
+    // Ctrl/Alt/Meta are part of the chord so Ctrl+J never triggers plain "j".
+    // Shift is kept only for non-letter keys, so Shift+letter still behaves
+    // as the letter did before.
+    function chordFromEvent(event) {
+        let prefix = ""
+        if (event.modifiers & Qt.ControlModifier) prefix += "Ctrl+"
+        if (event.modifiers & Qt.AltModifier) prefix += "Alt+"
+        if (event.modifiers & Qt.MetaModifier) prefix += "Meta+"
+        const key = event.key
+        if (key >= Qt.Key_A && key <= Qt.Key_Z)
+            return prefix + String.fromCharCode(key).toLowerCase()
+        const names = {
+            [Qt.Key_Up]: "Up", [Qt.Key_Down]: "Down", [Qt.Key_Left]: "Left",
+            [Qt.Key_Right]: "Right", [Qt.Key_PageUp]: "PageUp",
+            [Qt.Key_PageDown]: "PageDown"
+        }
+        if (!(key in names))
+            return ""
+        if (event.modifiers & Qt.ShiftModifier) prefix += "Shift+"
+        return prefix + names[key]
+    }
+
+    function matches(shortcuts, chord) {
+        if (chord.length === 0)
+            return false
+        const wanted = chord.toLowerCase()
+        return shortcuts.some(function(sequence) {
+            return String(sequence).toLowerCase() === wanted
+        })
+    }
 
     function followTailIfNeeded() {
         if (!followingTail || messageList.count === 0)
@@ -114,37 +154,55 @@ FocusScope {
         }
 
         Keys.onPressed: function(event) {
-            const keyName = event.key === Qt.Key_Up ? "Up"
-                : event.key === Qt.Key_Down ? "Down"
-                : event.key === Qt.Key_Left ? "Left"
-                : event.key === Qt.Key_Right ? "Right"
-                : event.key >= Qt.Key_A && event.key <= Qt.Key_Z
-                    ? String.fromCharCode(event.key).toLowerCase() : ""
-            if (root.upShortcuts.indexOf(keyName) >= 0) {
+            const chord = root.chordFromEvent(event)
+            if (root.matches(root.upShortcuts, chord)) {
                 currentIndex = Math.max(0, currentIndex - 1)
                 positionViewAtIndex(currentIndex, ListView.Contain)
                 event.accepted = true
-            } else if (root.downShortcuts.indexOf(keyName) >= 0) {
+            } else if (root.matches(root.downShortcuts, chord)) {
                 currentIndex = Math.min(count - 1, currentIndex + 1)
                 positionViewAtIndex(currentIndex, ListView.Contain)
                 event.accepted = true
-            } else if (root.leftShortcuts.indexOf(keyName) >= 0
+            } else if (root.matches(root.scrollLineUpShortcuts, chord)) {
+                wheelScroll.scrollBy(-root.lineStepPixels)
+                event.accepted = true
+            } else if (root.matches(root.scrollLineDownShortcuts, chord)) {
+                wheelScroll.scrollBy(root.lineStepPixels)
+                event.accepted = true
+            } else if (root.matches(root.scrollHalfPageUpShortcuts, chord)) {
+                wheelScroll.scrollBy(-height / 2)
+                event.accepted = true
+            } else if (root.matches(root.scrollHalfPageDownShortcuts, chord)) {
+                wheelScroll.scrollBy(height / 2)
+                event.accepted = true
+            } else if (root.matches(root.scrollPageUpShortcuts, chord)) {
+                wheelScroll.scrollBy(-height * 0.9)
+                event.accepted = true
+            } else if (root.matches(root.scrollPageDownShortcuts, chord)) {
+                wheelScroll.scrollBy(height * 0.9)
+                event.accepted = true
+            } else if (root.matches(root.leftShortcuts, chord)
                        && root.branchAvailability(currentIndex, -1)) {
                 root.branchRequested(-1, currentIndex)
                 event.accepted = true
-            } else if (root.rightShortcuts.indexOf(keyName) >= 0
+            } else if (root.matches(root.rightShortcuts, chord)
                        && root.branchAvailability(currentIndex, 1)) {
                 root.branchRequested(1, currentIndex)
                 event.accepted = true
-            } else if (root.editShortcuts.indexOf(keyName) >= 0
+            } else if (root.matches(root.editShortcuts, chord)
                        && root.messageRoles[currentIndex] === "user" && !root.busy) {
                 root.editRequested(currentIndex)
                 event.accepted = true
-            } else if (root.regenerateShortcuts.indexOf(keyName) >= 0
+            } else if (root.matches(root.regenerateShortcuts, chord)
                        && root.messageRoles[currentIndex] === "assistant" && !root.busy) {
                 root.regenerateRequested(currentIndex)
                 event.accepted = true
             }
+        }
+
+        SmoothWheelHandler {
+            id: wheelScroll
+            flickable: messageList
         }
 
         delegate: ItemDelegate {

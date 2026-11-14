@@ -154,6 +154,24 @@ ApplicationWindow {
             ({ id: "next-branch", label: qsTr("Select next branch at the focused row"),
                group: qsTr("Messages"), defaultShortcuts: ["Right"],
                scope: "transcript", keywords: "alternate response" }),
+            ({ id: "scroll-line-up", label: qsTr("Scroll transcript up a line"),
+               group: qsTr("Navigation"), defaultShortcuts: ["h"],
+               scope: "transcript", keywords: "read long message up" }),
+            ({ id: "scroll-line-down", label: qsTr("Scroll transcript down a line"),
+               group: qsTr("Navigation"), defaultShortcuts: ["l"],
+               scope: "transcript", keywords: "read long message down" }),
+            ({ id: "scroll-half-page-up", label: qsTr("Scroll transcript up half a page"),
+               group: qsTr("Navigation"), defaultShortcuts: ["Ctrl+U"],
+               scope: "transcript", keywords: "read long message up" }),
+            ({ id: "scroll-half-page-down", label: qsTr("Scroll transcript down half a page"),
+               group: qsTr("Navigation"), defaultShortcuts: ["Ctrl+D"],
+               scope: "transcript", keywords: "read long message down" }),
+            ({ id: "scroll-page-up", label: qsTr("Scroll transcript up a page"),
+               group: qsTr("Navigation"), defaultShortcuts: ["PageUp"],
+               scope: "transcript", keywords: "read long message up" }),
+            ({ id: "scroll-page-down", label: qsTr("Scroll transcript down a page"),
+               group: qsTr("Navigation"), defaultShortcuts: ["PageDown"],
+               scope: "transcript", keywords: "read long message down" }),
             ({ id: "show-palette", label: qsTr("Open searchable action palette"),
                group: qsTr("App"), defaultShortcuts: ["?"], keywords: "help actions" }),
             ({ id: "settings", label: qsTr("Open settings"),
@@ -948,6 +966,9 @@ ApplicationWindow {
                                 event.accepted = true
                             }
                         }
+                        SmoothWheelHandler {
+                            flickable: localSearchList
+                        }
                         delegate: ItemDelegate {
                             id: searchResultDelegate
                             required property int index
@@ -1065,6 +1086,12 @@ ApplicationWindow {
                         rightShortcuts: actionRegistry.sequencesFor("next-branch")
                         editShortcuts: actionRegistry.sequencesFor("edit-message")
                         regenerateShortcuts: actionRegistry.sequencesFor("regenerate-message")
+                        scrollLineUpShortcuts: actionRegistry.sequencesFor("scroll-line-up")
+                        scrollLineDownShortcuts: actionRegistry.sequencesFor("scroll-line-down")
+                        scrollHalfPageUpShortcuts: actionRegistry.sequencesFor("scroll-half-page-up")
+                        scrollHalfPageDownShortcuts: actionRegistry.sequencesFor("scroll-half-page-down")
+                        scrollPageUpShortcuts: actionRegistry.sequencesFor("scroll-page-up")
+                        scrollPageDownShortcuts: actionRegistry.sequencesFor("scroll-page-down")
                         onEditRequested: function(messageIndex) {
                             root.backend.prepareUserEdit(messageIndex)
                         }

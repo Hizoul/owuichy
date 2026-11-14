@@ -336,5 +336,64 @@ Rectangle {
             verify(tail - transcript.listView.contentY <= 2,
                    "a newly selected conversation should open at its newest output")
         }
+
+        function longMessages() {
+            const paragraph = Array(60).fill("Long answer paragraph text.").join(" ")
+            transcript.messageLines = [paragraph, paragraph, paragraph]
+            transcript.messageRoles = ["user", "assistant", "user"]
+            transcript.followingTail = false
+            transcript.listView.contentY = 0
+            wait(50)
+        }
+
+        function test_chordsDoNotLeakIntoPlainLetterBindings() {
+            transcript.listView.forceActiveFocus()
+            transcript.listView.currentIndex = 0
+            keyClick("j", Qt.ControlModifier)
+            compare(transcript.listView.currentIndex, 0,
+                    "Ctrl+J is the list-focus chord and must not move the transcript cursor")
+        }
+
+        function test_hAndLScrollWithinTheCurrentLongMessage() {
+            longMessages()
+            transcript.listView.forceActiveFocus()
+            transcript.listView.currentIndex = 0
+            keyClick("l")
+            wait(300)
+            verify(transcript.listView.contentY > 0, "l should scroll down inside the message")
+            const afterDown = transcript.listView.contentY
+            keyClick("h")
+            wait(300)
+            verify(transcript.listView.contentY < afterDown, "h should scroll back up")
+            compare(transcript.listView.currentIndex, 0, "h and l must not move the message cursor")
+        }
+
+        function test_halfPageAndPageKeysScrollTheTranscript() {
+            longMessages()
+            transcript.listView.forceActiveFocus()
+            keyClick("d", Qt.ControlModifier)
+            wait(300)
+            const afterHalf = transcript.listView.contentY
+            verify(afterHalf > 0, "Ctrl+D should scroll down half a page")
+            keyClick("u", Qt.ControlModifier)
+            wait(300)
+            verify(transcript.listView.contentY < afterHalf, "Ctrl+U should scroll up half a page")
+            keyClick(Qt.Key_PageDown)
+            wait(300)
+            verify(transcript.listView.contentY > afterHalf, "PageDown should scroll down a page")
+            keyClick(Qt.Key_PageUp)
+            wait(300)
+            compare(transcript.listView.currentIndex, 0)
+        }
+
+        function test_jAndKStillMoveBetweenMessages() {
+            longMessages()
+            transcript.listView.forceActiveFocus()
+            transcript.listView.currentIndex = 0
+            keyClick("j")
+            compare(transcript.listView.currentIndex, 1)
+            keyClick("k")
+            compare(transcript.listView.currentIndex, 0)
+        }
     }
 }

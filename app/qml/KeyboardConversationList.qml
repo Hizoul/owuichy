@@ -70,6 +70,10 @@ FocusScope {
             }
         }
 
+        SmoothWheelHandler {
+            flickable: listView
+        }
+
         delegate: ItemDelegate {
             id: delegateRoot
             required property int index

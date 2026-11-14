@@ -16,7 +16,8 @@ fn main() {
             .qml_file("qml/UiMetrics.qml")
             .qml_file("qml/SearchTogglePolicy.qml")
             .qml_file("qml/DirectModelSelector.qml")
-            .qml_file("qml/ConversationHistoryLoadMore.qml"),
+            .qml_file("qml/ConversationHistoryLoadMore.qml")
+            .qml_file("qml/SmoothWheelHandler.qml"),
     )
     .qt_module("Network")
     .files(["src/ui_backend.rs"])
