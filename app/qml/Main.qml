@@ -319,8 +319,8 @@ ApplicationWindow {
     }
 
     function isComposerOrSearchFocused() {
-        return Window.window.activeFocusItem === composer
-            || Window.window.activeFocusItem === localSearchField
+        return root.activeFocusItem === composer
+            || root.activeFocusItem === localSearchField
     }
 
     function openRenameDialog(conversationId) {
@@ -659,6 +659,7 @@ ApplicationWindow {
 
     Dialog {
         id: temporaryPolicyConfirmation
+        implicitWidth: 420
         title: qsTr("Make conversation temporary?")
         modal: true
         standardButtons: Dialog.Ok | Dialog.Cancel
@@ -680,6 +681,7 @@ ApplicationWindow {
 
     Dialog {
         id: conflictRecoveryConfirmation
+        implicitWidth: 420
         title: qsTr("Upload a new remote copy?")
         modal: true
         standardButtons: Dialog.Ok | Dialog.Cancel
@@ -696,6 +698,7 @@ ApplicationWindow {
 
     Dialog {
         id: remoteDeletionRemovalConfirmation
+        implicitWidth: 420
         title: qsTr("Permanently remove local copy?")
         modal: true
         standardButtons: Dialog.Ok | Dialog.Cancel
