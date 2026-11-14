@@ -1,5 +1,6 @@
 use crate::markdown::{
-    escape_html_text, is_safe_external_link, render_markdown, render_markdown_with_sources,
+    escape_html_text, is_safe_external_link, plain_text_excerpt, render_markdown,
+    render_markdown_with_sources,
 };
 use conversation_model::{
     BranchNavigationState, ContentBlock, Conversation, ConversationId, GenerationRoute,
@@ -133,14 +134,14 @@ fn parse_omarchy_palette(contents: &str) -> Option<[String; 5]> {
             values.insert(key, value.to_owned());
         }
     }
-    let background = values.get("background").or_else(|| values.get("color0"))?;
-    let foreground = values.get("foreground").or_else(|| values.get("color7"))?;
-    let accent = values.get("accent").or_else(|| values.get("color4"))?;
-    let muted = values
-        .get("muted")
-        .or_else(|| values.get("color8"))
-        .unwrap_or(foreground);
-    let urgent = values.get("red").or_else(|| values.get("color1"))?;
+    // Canonical name first, then the legacy short name, then the ANSI slot
+    // (same chain as rusty-hermes theme/omarchy.rs).
+    let first = |keys: &[&str]| keys.iter().find_map(|key| values.get(*key));
+    let background = first(&["background", "bg", "color0"])?;
+    let foreground = first(&["foreground", "fg", "color7"])?;
+    let accent = first(&["accent", "color4"])?;
+    let muted = first(&["muted", "color8"]).unwrap_or(foreground);
+    let urgent = first(&["red", "color1"])?;
     Some([
         background.clone(),
         foreground.clone(),
@@ -284,6 +285,7 @@ pub mod qobject {
         #[qproperty(bool, openwebui_settings_loaded)]
         #[qproperty(bool, debug_smoke_test_enabled)]
         #[qproperty(QStringList, conversation_sync_states)]
+        #[qproperty(QStringList, conversation_snippets)]
         #[qproperty(bool, conversation_history_has_more)]
         #[qproperty(bool, conversation_history_loading)]
         #[qproperty(QStringList, local_search_ids)]
@@ -541,6 +543,7 @@ pub struct AppBackendRust {
     openwebui_settings_loaded: bool,
     debug_smoke_test_enabled: bool,
     conversation_sync_states: QStringList,
+    conversation_snippets: QStringList,
     conversation_history_has_more: bool,
     conversation_history_loading: bool,
     local_search_ids: QStringList,
@@ -617,6 +620,7 @@ impl Default for AppBackendRust {
                 std::env::var_os("OMARCHY_OWUI_TEST_DISABLE_IPC").is_some(),
             ),
             conversation_sync_states: QStringList::default(),
+            conversation_snippets: QStringList::default(),
             conversation_history_has_more: false,
             conversation_history_loading: false,
             local_search_ids: QStringList::default(),
@@ -950,28 +954,41 @@ impl qobject::AppBackend {
                     .iter()
                     .map(|conversation| conversation_sync_status(&app, conversation))
                     .collect::<Result<Vec<_>, _>>()?;
+                let snippets = conversations
+                    .iter()
+                    .map(|conversation| conversation_snippet(&app, conversation.id))
+                    .collect::<Vec<_>>();
                 Ok::<_, String>((
                     app,
                     titles,
                     ids,
                     states,
+                    snippets,
                     profiles.into_iter().next(),
                     title_refresh_targets,
                     history_has_more,
                 ))
             })();
 
-            let (app, titles, ids, states, profile, title_refresh_targets, history_has_more) =
-                match loaded {
-                    Ok(loaded) => loaded,
-                    Err(error) => {
-                        let _ = qt_thread.queue(move |mut backend| {
-                            backend.as_mut().set_busy(false);
-                            backend.as_mut().set_status(QString::from(error.as_str()));
-                        });
-                        return;
-                    }
-                };
+            let (
+                app,
+                titles,
+                ids,
+                states,
+                snippets,
+                profile,
+                title_refresh_targets,
+                history_has_more,
+            ) = match loaded {
+                Ok(loaded) => loaded,
+                Err(error) => {
+                    let _ = qt_thread.queue(move |mut backend| {
+                        backend.as_mut().set_busy(false);
+                        backend.as_mut().set_status(QString::from(error.as_str()));
+                    });
+                    return;
+                }
+            };
 
             let profile_for_ui = profile.clone();
             let _ = qt_thread.queue(move |mut backend| {
@@ -983,6 +1000,9 @@ impl qobject::AppBackend {
                 backend
                     .as_mut()
                     .set_conversation_sync_states(to_qstring_list(states));
+                backend
+                    .as_mut()
+                    .set_conversation_snippets(to_qstring_list(snippets));
                 backend
                     .as_mut()
                     .set_conversation_history_has_more(history_has_more);
@@ -1152,6 +1172,7 @@ impl qobject::AppBackend {
                             conversation.id.to_string(),
                             conversation.title.clone(),
                             conversation_sync_status(&app, conversation)?,
+                            conversation_snippet(&app, conversation.id),
                         ))
                     })
                     .collect::<Result<Vec<_>, String>>()?;
@@ -1167,24 +1188,9 @@ impl qobject::AppBackend {
                 }
                 Ok((fresh_rows, has_more)) => {
                     let _ = qt_thread.queue(move |mut backend| {
-                        let existing = qstring_list_to_vec(backend.conversation_titles())
-                            .into_iter()
-                            .zip(qstring_list_to_vec(backend.conversation_ids()))
-                            .zip(qstring_list_to_vec(backend.conversation_sync_states()))
-                            .map(|((title, id), state)| (id, title, state))
-                            .collect::<Vec<_>>();
+                        let existing = conversation_rows_from_backend(&backend);
                         let merged = merge_conversation_rows(fresh_rows, existing, &[]);
-                        backend.as_mut().set_conversation_titles(to_qstring_list(
-                            merged.iter().map(|(_, title, _)| title.clone()).collect(),
-                        ));
-                        backend.as_mut().set_conversation_ids(to_qstring_list(
-                            merged.iter().map(|(id, _, _)| id.clone()).collect(),
-                        ));
-                        backend
-                            .as_mut()
-                            .set_conversation_sync_states(to_qstring_list(
-                                merged.iter().map(|(_, _, state)| state.clone()).collect(),
-                            ));
+                        set_conversation_rows(backend.as_mut(), merged);
                         backend.as_mut().set_conversation_history_has_more(has_more);
                         backend.as_mut().set_conversation_history_loading(false);
                     });
@@ -1877,6 +1883,10 @@ impl qobject::AppBackend {
                     .position(|summary| summary.id == conversation.id)
                     .ok_or_else(|| "created conversation is missing from history".to_owned())?;
                 let sync_status = states[active_index].clone();
+                let snippets = summaries
+                    .iter()
+                    .map(|summary| conversation_snippet(&app, summary.id))
+                    .collect::<Vec<_>>();
                 let policy = match conversation.sync_policy {
                     SyncPolicy::LocalOnly => "Local Only",
                     SyncPolicy::Synced => "Synced",
@@ -1887,6 +1897,7 @@ impl qobject::AppBackend {
                     titles,
                     ids,
                     states,
+                    snippets,
                     policy.to_owned(),
                     sync_status,
                 ))
@@ -1895,7 +1906,7 @@ impl qobject::AppBackend {
             let _ = qt_thread.queue(move |mut backend| {
                 backend.as_mut().set_busy(false);
                 match result {
-                    Ok((conversation_id, titles, ids, states, policy, sync_status)) => {
+                    Ok((conversation_id, titles, ids, states, snippets, policy, sync_status)) => {
                         backend
                             .as_mut()
                             .set_conversation_titles(to_qstring_list(titles));
@@ -1903,6 +1914,9 @@ impl qobject::AppBackend {
                         backend
                             .as_mut()
                             .set_conversation_sync_states(to_qstring_list(states));
+                        backend
+                            .as_mut()
+                            .set_conversation_snippets(to_qstring_list(snippets));
                         backend
                             .as_mut()
                             .set_active_conversation_id(QString::from(conversation_id.as_str()));
@@ -1965,17 +1979,24 @@ impl qobject::AppBackend {
                     .iter()
                     .map(|summary| summary.id.to_string())
                     .collect::<Vec<_>>();
-                Ok::<_, String>((titles, ids))
+                let snippets = summaries
+                    .iter()
+                    .map(|summary| conversation_snippet(&app, summary.id))
+                    .collect::<Vec<_>>();
+                Ok::<_, String>((titles, ids, snippets))
             })();
 
             let _ = qt_thread.queue(move |mut backend| {
                 backend.as_mut().set_busy(false);
                 match result {
-                    Ok((titles, ids)) => {
+                    Ok((titles, ids, snippets)) => {
                         backend
                             .as_mut()
                             .set_conversation_titles(to_qstring_list(titles));
                         backend.as_mut().set_conversation_ids(to_qstring_list(ids));
+                        backend
+                            .as_mut()
+                            .set_conversation_snippets(to_qstring_list(snippets));
                         backend
                             .as_mut()
                             .set_status(QString::from("Conversation renamed"));
@@ -3364,7 +3385,68 @@ struct ConversationListSnapshot {
     titles: Vec<String>,
     ids: Vec<String>,
     states: Vec<String>,
+    snippets: Vec<String>,
     history_has_more: bool,
+}
+
+type ConversationRow = (String, String, String, String);
+
+/// Plain-text preview of a conversation's latest assistant answer on its active branch.
+/// Returns an empty string when the conversation cannot be loaded or has no answer yet.
+fn conversation_snippet(app: &AppCore, id: ConversationId) -> String {
+    let Ok(Some(conversation)) = app.load_conversation(id) else {
+        return String::new();
+    };
+    let Some(answer) = active_branch_messages(&conversation)
+        .into_iter()
+        .rev()
+        .find(|message| message.role == MessageRole::Assistant)
+    else {
+        return String::new();
+    };
+    let text = answer
+        .content_blocks
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    plain_text_excerpt(&text, SNIPPET_MAX_CHARS)
+}
+
+const SNIPPET_MAX_CHARS: usize = 160;
+
+fn conversation_rows_from_backend(backend: &qobject::AppBackend) -> Vec<ConversationRow> {
+    let snippets = qstring_list_to_vec(backend.conversation_snippets());
+    qstring_list_to_vec(backend.conversation_titles())
+        .into_iter()
+        .zip(qstring_list_to_vec(backend.conversation_ids()))
+        .zip(qstring_list_to_vec(backend.conversation_sync_states()))
+        .enumerate()
+        .map(|(index, ((title, id), state))| {
+            let snippet = snippets.get(index).cloned().unwrap_or_default();
+            (id, title, state, snippet)
+        })
+        .collect()
+}
+
+fn set_conversation_rows(mut backend: Pin<&mut qobject::AppBackend>, rows: Vec<ConversationRow>) {
+    backend.as_mut().set_conversation_titles(to_qstring_list(
+        rows.iter().map(|row| row.1.clone()).collect(),
+    ));
+    backend.as_mut().set_conversation_ids(to_qstring_list(
+        rows.iter().map(|row| row.0.clone()).collect(),
+    ));
+    backend
+        .as_mut()
+        .set_conversation_sync_states(to_qstring_list(
+            rows.iter().map(|row| row.2.clone()).collect(),
+        ));
+    backend
+        .as_mut()
+        .set_conversation_snippets(to_qstring_list(rows.into_iter().map(|row| row.3).collect()));
 }
 
 const REMOTE_CHAT_DISCOVERY_INTERVAL: Duration = Duration::from_secs(60);
@@ -3392,10 +3474,15 @@ fn conversation_list_snapshot(app: &AppCore) -> Result<ConversationListSnapshot,
         .iter()
         .map(|conversation| conversation_sync_status(app, conversation))
         .collect::<Result<Vec<_>, _>>()?;
+    let snippets = conversations
+        .iter()
+        .map(|conversation| conversation_snippet(app, conversation.id))
+        .collect();
     Ok(ConversationListSnapshot {
         titles,
         ids,
         states,
+        snippets,
         history_has_more,
     })
 }
@@ -3405,18 +3492,14 @@ fn apply_conversation_list_snapshot(
     snapshot: ConversationListSnapshot,
     removed_ids: &[ConversationId],
 ) {
-    let existing = qstring_list_to_vec(backend.conversation_titles())
-        .into_iter()
-        .zip(qstring_list_to_vec(backend.conversation_ids()))
-        .zip(qstring_list_to_vec(backend.conversation_sync_states()))
-        .map(|((title, id), state)| (id, title, state))
-        .collect::<Vec<_>>();
+    let existing = conversation_rows_from_backend(&backend);
     let incoming = snapshot
         .ids
         .into_iter()
         .zip(snapshot.titles)
         .zip(snapshot.states)
-        .map(|((id, title), state)| (id, title, state))
+        .zip(snapshot.snippets)
+        .map(|(((id, title), state), snippet)| (id, title, state, snippet))
         .collect::<Vec<_>>();
     let merged = merge_conversation_rows(
         incoming,
@@ -3427,25 +3510,15 @@ fn apply_conversation_list_snapshot(
             .collect::<Vec<_>>(),
     );
     let has_more = snapshot.history_has_more;
-    backend.as_mut().set_conversation_titles(to_qstring_list(
-        merged.iter().map(|(_, title, _)| title.clone()).collect(),
-    ));
-    backend.as_mut().set_conversation_ids(to_qstring_list(
-        merged.iter().map(|(id, _, _)| id.clone()).collect(),
-    ));
-    backend
-        .as_mut()
-        .set_conversation_sync_states(to_qstring_list(
-            merged.iter().map(|(_, _, state)| state.clone()).collect(),
-        ));
+    set_conversation_rows(backend.as_mut(), merged);
     backend.as_mut().set_conversation_history_has_more(has_more);
 }
 
 fn merge_conversation_rows(
-    incoming: Vec<(String, String, String)>,
-    existing: Vec<(String, String, String)>,
+    incoming: Vec<ConversationRow>,
+    existing: Vec<ConversationRow>,
     removed_ids: &[String],
-) -> Vec<(String, String, String)> {
+) -> Vec<ConversationRow> {
     let mut rows = Vec::with_capacity(incoming.len() + existing.len());
     let mut seen = HashSet::new();
     let removed = removed_ids.iter().collect::<HashSet<_>>();
@@ -4356,21 +4429,56 @@ mod tests {
     fn refreshed_history_rows_update_values_and_precede_preserved_older_rows() {
         let merged = merge_conversation_rows(
             vec![
-                ("recent".into(), "Fresh title".into(), "Synced".into()),
-                ("new".into(), "New chat".into(), "Local Only".into()),
+                (
+                    "recent".into(),
+                    "Fresh title".into(),
+                    "Synced".into(),
+                    "Fresh".into(),
+                ),
+                (
+                    "new".into(),
+                    "New chat".into(),
+                    "Local Only".into(),
+                    String::new(),
+                ),
             ],
             vec![
-                ("recent".into(), "Stale title".into(), "Pending".into()),
-                ("older".into(), "Older chat".into(), "Conflict".into()),
+                (
+                    "recent".into(),
+                    "Stale title".into(),
+                    "Pending".into(),
+                    "Stale".into(),
+                ),
+                (
+                    "older".into(),
+                    "Older chat".into(),
+                    "Conflict".into(),
+                    "Old".into(),
+                ),
             ],
             &[],
         );
         assert_eq!(
             merged,
             vec![
-                ("recent".into(), "Fresh title".into(), "Synced".into()),
-                ("new".into(), "New chat".into(), "Local Only".into()),
-                ("older".into(), "Older chat".into(), "Conflict".into()),
+                (
+                    "recent".into(),
+                    "Fresh title".into(),
+                    "Synced".into(),
+                    "Fresh".into()
+                ),
+                (
+                    "new".into(),
+                    "New chat".into(),
+                    "Local Only".into(),
+                    String::new()
+                ),
+                (
+                    "older".into(),
+                    "Older chat".into(),
+                    "Conflict".into(),
+                    "Old".into()
+                ),
             ]
         );
     }
@@ -4378,8 +4486,18 @@ mod tests {
     #[test]
     fn refreshed_history_rows_do_not_restore_removed_conversations() {
         let merged = merge_conversation_rows(
-            vec![("recent".into(), "Recent".into(), "Synced".into())],
-            vec![("deleted".into(), "Deleted".into(), "Pending".into())],
+            vec![(
+                "recent".into(),
+                "Recent".into(),
+                "Synced".into(),
+                String::new(),
+            )],
+            vec![(
+                "deleted".into(),
+                "Deleted".into(),
+                "Pending".into(),
+                String::new(),
+            )],
             &["deleted".into()],
         );
         assert_eq!(merged.len(), 1);
@@ -5189,6 +5307,66 @@ red = "#ff4455"
                 "#999999".to_owned(),
                 "#ff4455".to_owned(),
             ])
+        );
+    }
+
+    #[test]
+    fn omarchy_palette_accepts_legacy_names_and_ansi_fallbacks() {
+        let legacy = parse_omarchy_palette(
+            "bg = \"#101010\"\nfg = \"#eeeeee\"\naccent = \"#3366ff\"\ncolor1 = \"#ff4455\"\n",
+        );
+        assert_eq!(
+            legacy,
+            Some([
+                "#101010".to_owned(),
+                "#eeeeee".to_owned(),
+                "#3366ff".to_owned(),
+                "#eeeeee".to_owned(),
+                "#ff4455".to_owned(),
+            ])
+        );
+
+        let ansi = parse_omarchy_palette(
+            "color0 = \"#202020\"\ncolor7 = \"#dddddd\"\ncolor4 = \"#4477ff\"\ncolor8 = \"#777777\"\ncolor1 = \"#ff0000\"\n",
+        );
+        assert_eq!(
+            ansi,
+            Some([
+                "#202020".to_owned(),
+                "#dddddd".to_owned(),
+                "#4477ff".to_owned(),
+                "#777777".to_owned(),
+                "#ff0000".to_owned(),
+            ])
+        );
+    }
+
+    #[test]
+    fn omarchy_palette_prefers_canonical_names_over_legacy() {
+        let palette = parse_omarchy_palette(
+            "background = \"#111111\"\nbg = \"#999999\"\nforeground = \"#eeeeee\"\naccent = \"#3366ff\"\nred = \"#ff4455\"\n",
+        )
+        .expect("palette");
+        assert_eq!(palette[0], "#111111");
+    }
+
+    #[test]
+    fn omarchy_palette_rejects_incomplete_or_invalid_values() {
+        // Missing urgent source: the whole palette is rejected so the caller falls back.
+        assert_eq!(
+            parse_omarchy_palette(
+                "background = \"#101010\"\nforeground = \"#eeeeee\"\naccent = \"#3366ff\"\n"
+            ),
+            None
+        );
+        // Non-hex or shorthand values are not mapped.
+        assert_eq!(
+            parse_omarchy_palette("background = \"#fff\"\nforeground = \"#eeeeee\"\naccent = \"#3366ff\"\nred = \"#ff4455\"\n"),
+            None
+        );
+        assert_eq!(
+            parse_omarchy_palette("background = \"oops\"\nforeground = \"#eeeeee\"\naccent = \"#3366ff\"\nred = \"#ff4455\"\n"),
+            None
         );
     }
 

@@ -20,8 +20,10 @@ The initial navigation and help commits (`0d53952`, `00d5082`) are retained in G
 2. Use Up/Down and `j`/`k` to move within the focused conversation list or transcript. Keep the active conversation highlight distinct from the keyboard cursor.
 3. Treat the transcript as one Tab stop. Arrows/`j`/`k` move its message cursor; Tab leaves the transcript for the next region, and Shift+Tab returns to the previous region.
 4. Enter on a conversation-list row opens that conversation and focuses the composer. Enter in the composer sends; Shift+Enter inserts a newline.
-5. `i`/Ctrl+I focuses the composer; `/`/Ctrl+F focuses local conversation search.
+5. `i`/Ctrl+I focuses the composer; `/`/Ctrl+F opens local conversation history search full-screen.
 6. Ctrl+J/K while the composer or local search owns focus moves focus to the corresponding conversation list/results without switching chats. Enter performs the switch. Preserve the draft until that switch occurs.
+7. Layout modes: with a conversation selected, the conversation list collapses to a narrow icon rail (history/search and new-conversation buttons) and the transcript/composer fill the rest of the window. Full-screen history/search takes the whole window and hides the chat panel; the two full-screen states are never shown together. Opening the rail's history button, `/`, Ctrl+F or Ctrl+J/K opens it; Enter on a conversation or Escape (layered, after overlays) returns to chat detail. Opening settings leaves full-screen history.
+8. Conversation rows show the title and a one- or two-line plain-text snippet of the latest assistant answer (Markdown stripped, ellipsised).
 
 ## Agreed initial shortcut map
 
@@ -31,7 +33,8 @@ The initial navigation and help commits (`0d53952`, `00d5082`) are retained in G
 | Focus conversation list from composer/search | Ctrl+J / Ctrl+K; focus only, do not switch |
 | Open the cursor conversation | Enter |
 | Focus composer | `i` and Ctrl+I |
-| Focus local history search | `/` and Ctrl+F |
+| Focus local history search (full-screen) | `/` and Ctrl+F |
+| Close full-screen history | Layered Escape (no direct chord; user-bindable) |
 | New conversation | Ctrl+N |
 | Rename keyboard-cursor conversation | F2; do not switch chats first |
 | Attach text file | Ctrl+O |

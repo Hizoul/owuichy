@@ -21,11 +21,21 @@ ApplicationWindow {
     property string pendingRenameConversationId: ""
     property string recordingShortcutActionId: ""
     property bool shortcutSettingsLoaded: false
+    ChatDetailMode {
+        id: chatMode
+        activeConversationId: root.backend.active_conversation_id
+        settingsVisible: root.settingsVisible
+    }
 
     readonly property color themeBackground: root.backend.omarchy_theme_available
         ? root.backend.theme_background : "#17191f"
-    readonly property color themeSurface: Qt.darker(themeBackground, 1.18)
-    readonly property color themeSurfaceAlt: Qt.darker(themeBackground, 1.08)
+    ThemeSurfaces {
+        id: themeSurfaces
+        background: root.themeBackground
+        foreground: root.themeForeground
+    }
+    readonly property color themeSurface: themeSurfaces.surface
+    readonly property color themeSurfaceAlt: themeSurfaces.surfaceAlt
     readonly property color themeForeground: root.backend.omarchy_theme_available
         ? root.backend.theme_foreground : "#f1f3f6"
     readonly property color themeAccent: root.backend.omarchy_theme_available
@@ -64,10 +74,12 @@ ApplicationWindow {
         onTriggered: root.backend.applyWindowPresentation()
     }
 
+    // Theme follows the live Omarchy palette in every presentation mode, not only
+    // when the bar integration is on. Missing or invalid palettes fall back.
     Timer {
         interval: 2000
         repeat: true
-        running: root.backend.omarchy_integration_enabled
+        running: true
         onTriggered: root.backend.reloadOmarchyTheme()
     }
 
@@ -109,79 +121,13 @@ ApplicationWindow {
         presentationPending: root.backend.presentation_pending
     }
 
+    ActionDefinitions {
+        id: actionDefinitions
+    }
+
     ShortcutRegistry {
         id: actionRegistry
-        definitions: [
-            ({ id: "list-up", label: qsTr("Move up in the conversation list"),
-               group: qsTr("Navigation"), defaultShortcuts: ["Up", "k"],
-               scope: "list", keywords: "previous conversation cursor" }),
-            ({ id: "list-down", label: qsTr("Move down in the conversation list"),
-               group: qsTr("Navigation"), defaultShortcuts: ["Down", "j"],
-               scope: "list", keywords: "next conversation cursor" }),
-            ({ id: "open-conversation", label: qsTr("Open selected conversation"),
-               group: qsTr("Navigation"), defaultShortcuts: ["Enter"],
-               scope: "list", keywords: "select chat" }),
-            ({ id: "focus-list", label: qsTr("Focus conversation list or search results"),
-               group: qsTr("Navigation"), defaultShortcuts: ["Ctrl+J", "Ctrl+K"],
-               keywords: "focus sidebar" }),
-            ({ id: "focus-composer", label: qsTr("Focus composer"),
-               group: qsTr("Composer"), defaultShortcuts: ["i", "Ctrl+I"],
-               scope: "focus", keywords: "write prompt message" }),
-            ({ id: "focus-search", label: qsTr("Focus local history search"),
-               group: qsTr("Navigation"), defaultShortcuts: ["/", "Ctrl+F"],
-               scope: "focus", keywords: "find history" }),
-            ({ id: "send", label: qsTr("Send message (Shift+Enter inserts a newline)"),
-               group: qsTr("Composer"), defaultShortcuts: ["Enter"],
-               scope: "composer", keywords: "submit" }),
-            ({ id: "new-conversation", label: qsTr("New conversation"),
-               group: qsTr("Conversations"), defaultShortcuts: ["Ctrl+N"],
-               keywords: "create chat" }),
-            ({ id: "rename", label: qsTr("Rename keyboard-cursor conversation"),
-               group: qsTr("Conversations"), defaultShortcuts: ["F2"],
-               keywords: "title" }),
-            ({ id: "attach", label: qsTr("Attach text file"),
-               group: qsTr("Composer"), defaultShortcuts: ["Ctrl+O"],
-               keywords: "file upload" }),
-            ({ id: "edit-message", label: qsTr("Edit focused user message"),
-               group: qsTr("Messages"), defaultShortcuts: ["e"],
-               scope: "transcript", keywords: "resubmit prompt" }),
-            ({ id: "regenerate-message", label: qsTr("Regenerate focused assistant message"),
-               group: qsTr("Messages"), defaultShortcuts: ["r"],
-               scope: "transcript", keywords: "retry response" }),
-            ({ id: "previous-branch", label: qsTr("Select previous branch at the focused row"),
-               group: qsTr("Messages"), defaultShortcuts: ["Left"],
-               scope: "transcript", keywords: "alternate response" }),
-            ({ id: "next-branch", label: qsTr("Select next branch at the focused row"),
-               group: qsTr("Messages"), defaultShortcuts: ["Right"],
-               scope: "transcript", keywords: "alternate response" }),
-            ({ id: "scroll-line-up", label: qsTr("Scroll transcript up a line"),
-               group: qsTr("Navigation"), defaultShortcuts: ["h"],
-               scope: "transcript", keywords: "read long message up" }),
-            ({ id: "scroll-line-down", label: qsTr("Scroll transcript down a line"),
-               group: qsTr("Navigation"), defaultShortcuts: ["l"],
-               scope: "transcript", keywords: "read long message down" }),
-            ({ id: "scroll-half-page-up", label: qsTr("Scroll transcript up half a page"),
-               group: qsTr("Navigation"), defaultShortcuts: ["Ctrl+U"],
-               scope: "transcript", keywords: "read long message up" }),
-            ({ id: "scroll-half-page-down", label: qsTr("Scroll transcript down half a page"),
-               group: qsTr("Navigation"), defaultShortcuts: ["Ctrl+D"],
-               scope: "transcript", keywords: "read long message down" }),
-            ({ id: "scroll-page-up", label: qsTr("Scroll transcript up a page"),
-               group: qsTr("Navigation"), defaultShortcuts: ["PageUp"],
-               scope: "transcript", keywords: "read long message up" }),
-            ({ id: "scroll-page-down", label: qsTr("Scroll transcript down a page"),
-               group: qsTr("Navigation"), defaultShortcuts: ["PageDown"],
-               scope: "transcript", keywords: "read long message down" }),
-            ({ id: "show-palette", label: qsTr("Open searchable action palette"),
-               group: qsTr("App"), defaultShortcuts: ["?"], keywords: "help actions" }),
-            ({ id: "settings", label: qsTr("Open settings"),
-               group: qsTr("App"), defaultShortcuts: ["Ctrl+,"], keywords: "preferences" }),
-            ({ id: "toggle-presentation", label: qsTr("Toggle window presentation"),
-               group: qsTr("App"), defaultShortcuts: ["Ctrl+Shift+Space"],
-               keywords: "show hide floating" }),
-            ({ id: "stop", label: qsTr("Stop active generation"),
-               group: qsTr("Composer"), defaultShortcuts: ["Escape"], keywords: "cancel" })
-        ]
+        definitions: actionDefinitions.definitions
     }
 
     property var paletteActions: []
@@ -243,6 +189,9 @@ ApplicationWindow {
             } else if (definition.id === "stop") {
                 enabled = backend.busy && backend.can_cancel
                 reason = enabled ? "" : qsTr("No cancellable generation is active")
+            } else if (definition.id === "close-history") {
+                enabled = chatMode.historyFullScreen
+                reason = enabled ? "" : qsTr("Full-screen history is not open")
             }
             return ({ id: definition.id, label: definition.label,
                       group: definition.group,
@@ -280,7 +229,8 @@ ApplicationWindow {
             composer.forceActiveFocus()
             break
         case "focus-composer": composer.forceActiveFocus(); break
-        case "focus-search": localSearchField.forceActiveFocus(); break
+        case "focus-search": root.openLocalSearch(); break
+        case "close-history": root.closeHistory(); break
         case "focus-list": root.focusConversationListOrResults(); break
         case "new-conversation": root.createNewConversation(); break
         case "rename": root.openRenameDialog(root.cursorConversationId()); break
@@ -308,7 +258,21 @@ ApplicationWindow {
         }
     }
 
+    function openLocalSearch() {
+        chatMode.openHistory()
+        localSearchField.forceActiveFocus()
+    }
+
+    function closeHistory() {
+        chatMode.closeHistory()
+        if (root.backend.active_conversation_id.length > 0)
+            composer.forceActiveFocus()
+    }
+
     function focusConversationListOrResults() {
+        // The list is collapsed to a rail while a conversation is open; list focus opens history.
+        if (chatMode.railMode)
+            chatMode.openHistory()
         if (localSearchField.text.trim().length > 0 && localSearchList.count > 0) {
             if (localSearchList.currentIndex < 0)
                 localSearchList.currentIndex = 0
@@ -351,6 +315,8 @@ ApplicationWindow {
             temporaryPolicyConfirmation.reject()
         else if (renameConversationDialog.visible)
             renameConversationDialog.reject()
+        else if (chatMode.historyFullScreen)
+            root.closeHistory()
     }
 
     Shortcut {
@@ -381,7 +347,7 @@ ApplicationWindow {
         context: Qt.WindowShortcut
         enabled: !keyboardShortcutHelp.popup.visible && !root.settingsVisible
             && !keyboardShortcutHelp.editorFocused
-        onActivated: localSearchField.forceActiveFocus()
+        onActivated: root.openLocalSearch()
     }
 
     Shortcut {
@@ -389,7 +355,7 @@ ApplicationWindow {
         context: Qt.WindowShortcut
         enabled: !keyboardShortcutHelp.popup.visible && !root.settingsVisible
             && (!keyboardShortcutHelp.editorFocused || root.isComposerOrSearchFocused())
-        onActivated: localSearchField.forceActiveFocus()
+        onActivated: root.openLocalSearch()
     }
 
     Shortcut {
@@ -397,14 +363,7 @@ ApplicationWindow {
         context: Qt.WindowShortcut
         enabled: !keyboardShortcutHelp.popup.visible && !root.settingsVisible
             && root.isComposerOrSearchFocused()
-        onActivated: {
-            if (localSearchField.activeFocus && localSearchList.count > 0) {
-                localSearchList.currentIndex = Math.max(0, localSearchList.currentIndex)
-                localSearchList.forceActiveFocus()
-            } else {
-                conversationList.listView.forceActiveFocus()
-            }
-        }
+        onActivated: root.focusConversationListOrResults()
     }
 
     Shortcut {
@@ -412,14 +371,7 @@ ApplicationWindow {
         context: Qt.WindowShortcut
         enabled: !keyboardShortcutHelp.popup.visible && !root.settingsVisible
             && root.isComposerOrSearchFocused()
-        onActivated: {
-            if (localSearchField.activeFocus && localSearchList.count > 0) {
-                localSearchList.currentIndex = Math.max(0, localSearchList.currentIndex)
-                localSearchList.forceActiveFocus()
-            } else {
-                conversationList.listView.forceActiveFocus()
-            }
-        }
+        onActivated: root.focusConversationListOrResults()
     }
 
     Shortcut {
@@ -480,7 +432,7 @@ ApplicationWindow {
         overlayOpen: keyboardShortcutHelp.popup.visible || textAttachmentDialog.visible
             || renameConversationDialog.visible || temporaryPolicyConfirmation.visible
             || conflictRecoveryConfirmation.visible
-            || remoteDeletionRemovalConfirmation.visible
+            || remoteDeletionRemovalConfirmation.visible || chatMode.historyFullScreen
         editorFocused: keyboardShortcutHelp.editorFocused
         busy: root.backend.busy
         canStop: root.backend.can_cancel
@@ -490,6 +442,8 @@ ApplicationWindow {
             } else if (action === "leave-editor") {
                 if (root.settingsVisible)
                     settingsButton.forceActiveFocus()
+                else if (chatMode.railMode)
+                    railHistoryButton.forceActiveFocus()
                 else
                     root.focusConversationListOrResults()
             } else if (action === "stop") {
@@ -810,6 +764,7 @@ ApplicationWindow {
 
     function selectConversation(conversationId) {
         root.persistActiveComposerDraft()
+        chatMode.openConversation()
         root.backend.selectConversation(conversationId)
     }
 
@@ -875,17 +830,55 @@ ApplicationWindow {
             spacing: 0
 
             Rectangle {
-                Layout.preferredWidth: uiMetrics.spacing(300)
+                id: sidebarPanel
+                Layout.preferredWidth: chatMode.historyFullScreen ? root.width
+                    : (chatMode.railMode ? uiMetrics.spacing(56) : uiMetrics.spacing(300))
+                Layout.minimumWidth: chatMode.railMode ? uiMetrics.spacing(56) : 0
+                Layout.fillWidth: chatMode.historyFullScreen
                 Layout.fillHeight: true
                 color: root.themeSurfaceAlt
+                ColumnLayout {
+                    id: rail
+                    anchors.fill: parent
+                    anchors.margins: uiMetrics.spacing(8)
+                    spacing: uiMetrics.spacing(8)
+                    visible: chatMode.railMode
+                    Button {
+                        id: railHistoryButton
+                        Layout.fillWidth: true
+                        text: "☰"
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Conversation history and search (/)")
+                        Accessible.name: qsTr("Open conversation history and search")
+                        onClicked: root.openLocalSearch()
+                    }
+                    Button {
+                        Layout.fillWidth: true
+                        text: "＋"
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("New conversation")
+                        Accessible.name: qsTr("New conversation")
+                        enabled: !root.backend.busy && root.backend.openwebui_settings_loaded
+                        onClicked: root.createNewConversation()
+                    }
+                    Item { Layout.fillHeight: true }
+                }
                 ColumnLayout {
                     anchors.fill: parent
                     anchors.margins: uiMetrics.spacing(16)
                     spacing: uiMetrics.spacing(8)
+                    visible: !chatMode.railMode
                     Label {
                         text: qsTr("Conversations")
                         color: root.themeForeground
                         font.weight: Font.DemiBold
+                    }
+                    Button {
+                        Layout.fillWidth: true
+                        visible: chatMode.historyFullScreen
+                        text: qsTr("Close history")
+                        Accessible.name: qsTr("Close full-screen history")
+                        onClicked: root.closeHistory()
                     }
                     Button {
                         Layout.fillWidth: true
@@ -924,6 +917,7 @@ ApplicationWindow {
                         titles: root.backend.conversation_titles
                         conversationIds: root.backend.conversation_ids
                         syncStates: root.backend.conversation_sync_states
+                        snippets: root.backend.conversation_snippets
                         upShortcuts: actionRegistry.sequencesFor("list-up")
                         downShortcuts: actionRegistry.sequencesFor("list-down")
                         activeConversationId: root.backend.active_conversation_id
@@ -1047,7 +1041,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 color: root.themeBackground
-                visible: !root.settingsVisible
+                visible: chatMode.chatVisible
                 ColumnLayout {
                     anchors.fill: parent
                     anchors.margins: uiMetrics.spacing(28)

@@ -9,6 +9,7 @@ FocusScope {
     property var titles: []
     property var conversationIds: []
     property var syncStates: []
+    property var snippets: []
     property var upShortcuts: ["Up", "k"]
     property var downShortcuts: ["Down", "j"]
     property string activeConversationId: ""
@@ -114,13 +115,29 @@ FocusScope {
             }
             contentItem: RowLayout {
                 spacing: root.metrics ? root.metrics.spacing(8) : 8
-                Label {
-                    id: titleTextLabel
+                ColumnLayout {
                     Layout.fillWidth: true
-                    text: modelData
-                    color: root.foreground
-                    wrapMode: Text.Wrap
-                    maximumLineCount: 2
+                    spacing: 2
+                    Label {
+                        id: titleTextLabel
+                        Layout.fillWidth: true
+                        text: modelData
+                        color: root.foreground
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 2
+                    }
+                    Label {
+                        id: snippetLabel
+                        objectName: "conversationSnippet"
+                        Layout.fillWidth: true
+                        visible: text.length > 0
+                        text: root.snippets.length > index ? root.snippets[index] : ""
+                        color: root.muted
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                    }
                 }
                 Label {
                     text: root.syncStates.length > index ? root.syncStates[index] : ""

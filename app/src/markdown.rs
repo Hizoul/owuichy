@@ -125,9 +125,40 @@ pub(crate) fn escape_html_text(value: &str) -> String {
         .replace('\'', "&#39;")
 }
 
+/// Converts Markdown to single-line plain text for previews: markup is removed, whitespace is
+/// collapsed, and the result is truncated to `max_chars` characters with an ellipsis.
+pub fn plain_text_excerpt(markdown: &str, max_chars: usize) -> String {
+    let options =
+        Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH;
+    let mut plain = String::new();
+    for event in Parser::new_ext(markdown, options) {
+        match event {
+            Event::Text(text) | Event::Code(text) => {
+                plain.push_str(&text);
+            }
+            Event::SoftBreak | Event::HardBreak | Event::Rule => plain.push(' '),
+            Event::End(
+                TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::CodeBlock,
+            ) => plain.push(' '),
+            Event::End(TagEnd::TableCell) => plain.push(' '),
+            _ => {}
+        }
+    }
+    let collapsed = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= max_chars {
+        return collapsed;
+    }
+    let mut truncated = collapsed
+        .chars()
+        .take(max_chars.saturating_sub(1))
+        .collect::<String>();
+    truncated.push('…');
+    truncated
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{render_markdown, render_markdown_with_sources};
+    use super::{plain_text_excerpt, render_markdown, render_markdown_with_sources};
     use conversation_model::Source;
 
     #[test]
@@ -199,5 +230,25 @@ mod tests {
         let rendered = render_markdown_with_sources("é[no] [1]", &[source]);
 
         assert!(rendered.contains("é[no] <a href=\"https://example.test/source\">[1]</a>"));
+    }
+
+    #[test]
+    fn plain_text_excerpt_strips_markdown_and_collapses_lines() {
+        assert_eq!(
+            plain_text_excerpt(
+                "# Title\n\nSome **bold** and `code` [link](https://x.test) text.\n\n- item",
+                200
+            ),
+            "Title Some bold and code link text. item"
+        );
+    }
+
+    #[test]
+    fn plain_text_excerpt_drops_inline_html_and_ellipsises_long_text() {
+        assert_eq!(
+            plain_text_excerpt("Before <span>x</span> after", 200),
+            "Before x after"
+        );
+        assert_eq!(plain_text_excerpt("abcdefghij", 5), "abcd…");
     }
 }
