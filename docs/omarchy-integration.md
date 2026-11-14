@@ -21,7 +21,7 @@ One long-running Quickshell process loads third-party QML plugins from `~/.confi
 - **Pop out** changes that same window to a regular compositor-managed window. By default, later bar clicks hide/show it; an app settings checkbox can instead return it to anchored floating mode.
 - `Ctrl+Shift+Space` remains an in-app shortcut. No global shortcut or user Hyprland configuration is installed by the app.
 - The D-Bus activation service launches the app hidden in Omarchy presentation mode. The native app remains independently launchable outside Omarchy/Hyprland; `OMARCHY_OWUI_PRESENTATION=omarchy|native` is available as a development override.
-- Theme colors are refreshed from the active Omarchy palette at startup and while the integration is enabled. The plugin receives no credentials or durable app state.
+- Theme colors are read from the active Omarchy palette at startup and every 2 seconds in all presentation modes (serial-fenced, off the UI thread). The plugin receives no credentials or durable app state.
 
 ## M7 acceptance — user verified
 - The installed app/plugin passed user visual acceptance for actual bar clicks, anchor placement, cold start without tiling/reflow, hide/show, Pop out/return, standalone launch and plugin-free operation.
@@ -47,3 +47,11 @@ The app registers the user-session D-Bus name and exposes only presentation cont
 `integrations/omarchy-plugin/` declares only a bar-widget entry point. The bar button calls the app-owned `ToggleAt` method directly; the former intermediate panel was removed. The app's **Pop out** control switches the same native window to a normal compositor-managed mode. A D-Bus activation descriptor starts the app on demand with Omarchy presentation enabled and the initial window hidden. `integrations/omarchy-plugin/README.md` documents manual installation, the mode preference, theme override, and a user-managed Hyprland binding (`SUPER+A` example). Live installed-shell appearance and Pop out behavior remain pending confirmation.
 
 Theme palette reads are asynchronous and serial-fenced so a slower earlier read cannot overwrite a newer theme; unavailable palettes keep the native fallback. Hyprland presentation errors are returned from the worker and displayed in the app header rather than discarded. This source-level error display does not replace live compositor acceptance.
+
+## Theme adaptation: comparison with rusty-hermes and rusty-bui
+- **Source.** All three read the live Omarchy state (`<state>/omarchy/current/theme/colors.toml`). rusty-hermes (`theme/omarchy.rs`) parses it with legacy-name and ANSI fallbacks; rusty-bui is a shell plugin and takes colors from Omarchy's `Commons.Color` instead of parsing the file.
+- **Scheme colors from Omarchy.** Background, foreground, accent, muted and urgent come from the palette, with the same name chain as rusty-hermes: `background`/`bg`/`color0`, `foreground`/`fg`/`color7`, `accent`/`color4`, `muted`/`color8` (else foreground), `red`/`color1`.
+- **Surfaces.** rusty-hermes derives surfaces from `lighter_background`/`darker_background`; rusty-bui uses foreground tints. owui uses foreground tints (6% surface, 3% alt, 18% border): `Qt.darker(background)` made cards gray on light Omarchy themes, and tints work in both directions.
+- **Urgent (deliberate deviation).** rusty-hermes keeps the DEFAULT status set fixed and never takes status colors from the scheme. owui takes `red` as its urgent role, as rusty-bui does with `Commons.Color.urgent`, so error text follows the theme. Success, warning and info are not used by owui.
+- **Fallback.** Any unusable palette (missing required key, non-hex or shorthand value, unreadable file) keeps the neutral fixed palette for the whole app, as in rusty-hermes. A missing or unreadable file is not an error.
+- **Refresh.** Reads are asynchronous and serial-fenced, so a slower older read cannot overwrite a newer theme. The 2-second timer now runs in every presentation mode, not only when the bar integration is enabled, so standalone runs follow theme changes too.
