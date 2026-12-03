@@ -148,6 +148,10 @@ Item {
                 Accessible.role: Accessible.List
                 Accessible.name: qsTr("Available keyboard shortcuts")
 
+                SmoothWheelHandler {
+                    flickable: shortcutList
+                }
+
                 delegate: ItemDelegate {
                     required property var modelData
                     required property int index

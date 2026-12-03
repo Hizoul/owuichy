@@ -1306,6 +1306,10 @@ ApplicationWindow {
                         width: settingsScroll.availableWidth
                         spacing: uiMetrics.spacing(16)
 
+                        SmoothWheelHandler {
+                            flickable: settingsScroll.contentItem
+                        }
+
                         Label {
                             text: qsTr("Settings")
                             color: root.themeForeground
