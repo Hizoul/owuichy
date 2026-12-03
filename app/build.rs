@@ -1,4 +1,4 @@
-use cxx_qt_build::{CxxQtBuilder, QmlModule};
+use cxx_qt_build::{CxxQtBuilder, QResource, QResources, QmlModule};
 
 fn main() {
     CxxQtBuilder::new_qml_module(
@@ -22,6 +22,7 @@ fn main() {
             .qml_file("qml/ConversationHistoryLoadMore.qml")
             .qml_file("qml/SmoothWheelHandler.qml"),
     )
+    .qrc_resources(QResources::new().resource(QResource::new().file("assets/logo.svg")))
     .qt_module("Network")
     .files(["src/ui_backend.rs"])
     .build();

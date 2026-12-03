@@ -38,7 +38,7 @@ package() {
     install -Dm755 target/release/owuichy "$pkgdir/usr/bin/owuichy"
     install -Dm644 packaging/owuichy.desktop \
         "$pkgdir/usr/share/applications/owuichy.desktop"
-    install -Dm644 packaging/owuichy.svg \
+    install -Dm644 app/assets/logo.svg \
         "$pkgdir/usr/share/icons/hicolor/scalable/apps/owuichy.svg"
     install -Dm644 packaging/org.omarchy.OmarchyChat.service \
         "$pkgdir/usr/share/dbus-1/services/org.omarchy.OmarchyChat.service"

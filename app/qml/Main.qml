@@ -14,6 +14,7 @@ ApplicationWindow {
     visible: root.backend.presentation_visible
     opacity: presentationReadiness.opacity
     title: qsTr("Omarchy Chat")
+    icon.source: "qrc:/qt/qml/org/omarchy/owui/assets/logo.svg"
     color: root.themeBackground
     property int presentationActivationCount: 0
     property bool settingsVisible: false
