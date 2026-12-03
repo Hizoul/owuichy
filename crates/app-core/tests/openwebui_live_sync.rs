@@ -3,12 +3,12 @@ use conversation_model::{
     SyncPolicy,
 };
 use futures_util::StreamExt;
-use omarchy_owui_app_core::AppCore;
-use omarchy_owui_openwebui_protocol::{
+use owuichy_app_core::AppCore;
+use owuichy_openwebui_protocol::{
     openwebui_chat_title, to_openwebui_chat, OpenWebUiAuth, OpenWebUiClient, OpenWebUiError,
 };
-use omarchy_owui_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
-use omarchy_owui_storage::{SqliteRepository, SyncQueueState};
+use owuichy_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
+use owuichy_storage::{SqliteRepository, SyncQueueState};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};

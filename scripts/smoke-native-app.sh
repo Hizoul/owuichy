@@ -17,11 +17,11 @@ QT_QPA_PLATFORM=offscreen "$qmltestrunner" \
 test_data="$(mktemp -d)"
 trap 'rm -rf "$test_data"' EXIT
 export XDG_CONFIG_HOME="$test_data/config"
-QMAKE="$qmake_path" cargo build --manifest-path "$repo_root/Cargo.toml" -p omarchy-owui
-binary="$repo_root/target/debug/omarchy-owui"
+QMAKE="$qmake_path" cargo build --manifest-path "$repo_root/Cargo.toml" -p owuichy
+binary="$repo_root/target/debug/owuichy"
 
-presentation_output="$(XDG_DATA_HOME="$test_data" OMARCHY_OWUI_PRESENTATION=omarchy \
-    OMARCHY_OWUI_SMOKE_TEST=1 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+presentation_output="$(XDG_DATA_HOME="$test_data" OWUICHY_PRESENTATION=omarchy \
+    OWUICHY_SMOKE_TEST=1 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
     timeout 10s "$binary" --smoke-presentation 2>&1)"
 if [[ "$presentation_output" != *PRESENT_AGAIN_READY* ]]; then
     printf 'native QML did not raise an already-visible window on Present\n' >&2
@@ -34,8 +34,8 @@ if [[ -r "${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/current/theme/colors.tom
 fi
 
 set +e
-settings_write_output="$(XDG_DATA_HOME="$test_data" OMARCHY_OWUI_PRESENTATION=omarchy \
-    OMARCHY_OWUI_SMOKE_TEST=1 \
+settings_write_output="$(XDG_DATA_HOME="$test_data" OWUICHY_PRESENTATION=omarchy \
+    OWUICHY_SMOKE_TEST=1 \
     QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software timeout 5s \
     "$binary" --smoke-presentation --smoke-settings-write 2>&1)"
 settings_write_status=$?
@@ -47,8 +47,8 @@ if [[ "$settings_write_status" -ne 0 || "$settings_write_output" != *SETTINGS_WR
 fi
 
 set +e
-settings_read_output="$(XDG_DATA_HOME="$test_data" OMARCHY_OWUI_PRESENTATION=omarchy \
-    OMARCHY_OWUI_SMOKE_TEST=1 \
+settings_read_output="$(XDG_DATA_HOME="$test_data" OWUICHY_PRESENTATION=omarchy \
+    OWUICHY_SMOKE_TEST=1 \
     QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software timeout 5s \
     "$binary" --smoke-presentation --smoke-settings-read 2>&1)"
 settings_read_status=$?
@@ -67,7 +67,7 @@ if [[ "$settings_read_output" != *REASONING_DEFAULT_EXPANSION_PERSISTED* ]]; the
 fi
 
 set +e
-title_color_output="$(XDG_DATA_HOME="$test_data" OMARCHY_OWUI_PRESENTATION=omarchy \
+title_color_output="$(XDG_DATA_HOME="$test_data" OWUICHY_PRESENTATION=omarchy \
     QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software timeout 5s \
     "$binary" --smoke-title-wrap 2>&1)"
 title_color_status=$?
@@ -80,7 +80,7 @@ fi
 
 for defaults_mode in configured unconfigured; do
     set +e
-    defaults_output="$(XDG_DATA_HOME="$test_data" OMARCHY_OWUI_PRESENTATION=omarchy \
+    defaults_output="$(XDG_DATA_HOME="$test_data" OWUICHY_PRESENTATION=omarchy \
         QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software timeout 5s \
         "$binary" "--smoke-defaults-$defaults_mode" 2>&1)"
     defaults_status=$?
@@ -92,7 +92,7 @@ for defaults_mode in configured unconfigured; do
     fi
 done
 
-smoke_output="$(XDG_DATA_HOME="$test_data" OMARCHY_OWUI_SMOKE_TEST=1 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+smoke_output="$(XDG_DATA_HOME="$test_data" OWUICHY_SMOKE_TEST=1 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
     timeout 10s "$binary" --smoke-test 2>&1)"
 printf '%s\n' "$smoke_output"
 if [[ "$smoke_output" != *LOCAL_HISTORY_READY* ]]; then
@@ -111,7 +111,7 @@ if [[ "$smoke_output" != *LOCAL_SEARCH_READY* ]]; then
     printf 'smoke app did not find the streamed response in local history\n' >&2
     exit 1
 fi
-database="$test_data/omarchy-owui/client.sqlite3"
+database="$test_data/owuichy/client.sqlite3"
 if [[ ! -s "$database" ]]; then
     printf 'smoke app did not create its local database\n' >&2
     exit 1

@@ -10,10 +10,10 @@ use core::pin::Pin;
 use cxx_qt::Threading;
 use cxx_qt_lib::{QString, QStringList};
 use futures_util::StreamExt;
-use omarchy_owui_app_core::{database_path, AppCore};
-use omarchy_owui_openwebui_protocol::OpenWebUiAuth;
-use omarchy_owui_secret_storage::SecretValue;
-use omarchy_owui_storage::{ConversationSummary, SyncQueueState};
+use owuichy_app_core::{database_path, AppCore};
+use owuichy_openwebui_protocol::OpenWebUiAuth;
+use owuichy_secret_storage::SecretValue;
+use owuichy_storage::{ConversationSummary, SyncQueueState};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -95,7 +95,7 @@ fn integration_enabled(
 }
 
 fn omarchy_integration_enabled(plugin_activation: bool) -> bool {
-    let mode_override = std::env::var("OMARCHY_OWUI_PRESENTATION").ok();
+    let mode_override = std::env::var("OWUICHY_PRESENTATION").ok();
     integration_enabled(
         mode_override.as_deref(),
         plugin_activation,
@@ -554,7 +554,7 @@ pub struct AppBackendRust {
 
 impl Default for AppBackendRust {
     fn default() -> Self {
-        let bar_start = std::env::var("OMARCHY_OWUI_BAR_START").ok();
+        let bar_start = std::env::var("OWUICHY_BAR_START").ok();
         let plugin_activation = is_bar_activation(bar_start.as_deref());
         Self {
             status: QString::from("Loading local history…"),
@@ -617,7 +617,7 @@ impl Default for AppBackendRust {
             openwebui_settings_loaded: false,
             debug_smoke_test_enabled: debug_smoke_test_enabled(
                 cfg!(debug_assertions),
-                std::env::var_os("OMARCHY_OWUI_TEST_DISABLE_IPC").is_some(),
+                std::env::var_os("OWUICHY_TEST_DISABLE_IPC").is_some(),
             ),
             conversation_sync_states: QStringList::default(),
             conversation_snippets: QStringList::default(),
@@ -633,7 +633,7 @@ impl Default for AppBackendRust {
 
 impl qobject::AppBackend {
     pub fn report_presentation_smoke(self: Pin<&mut Self>) {
-        if std::env::var_os("OMARCHY_OWUI_SMOKE_TEST").is_some() {
+        if std::env::var_os("OWUICHY_SMOKE_TEST").is_some() {
             println!("PRESENT_AGAIN_READY");
             if *self.omarchy_theme_available() {
                 println!("OMARCHY_THEME_READY");
@@ -647,7 +647,7 @@ impl qobject::AppBackend {
         ui_density_compact: bool,
         reasoning_expanded_by_default: bool,
     ) {
-        if std::env::var_os("OMARCHY_OWUI_SMOKE_TEST").is_some() {
+        if std::env::var_os("OWUICHY_SMOKE_TEST").is_some() {
             let preference = *self.bar_click_restores_floating();
             println!("SETTINGS_STATE visible={settings_visible} preference={preference} ui_density_compact={ui_density_compact} reasoning_expanded_by_default={reasoning_expanded_by_default}");
             if preference {
@@ -797,7 +797,7 @@ impl qobject::AppBackend {
         // Native process fixtures share the user's session bus for Secret Service
         // access but must not register the global app service alongside the user UI.
         #[cfg(debug_assertions)]
-        if std::env::var_os("OMARCHY_OWUI_TEST_DISABLE_IPC").is_some() {
+        if std::env::var_os("OWUICHY_TEST_DISABLE_IPC").is_some() {
             return;
         }
         static IPC_STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
@@ -888,7 +888,7 @@ impl qobject::AppBackend {
 
             let _ = qt_thread.queue(move |mut backend| match result {
                 Ok((query, ids, titles, excerpts)) => {
-                    if std::env::var_os("OMARCHY_OWUI_SMOKE_TEST").is_some()
+                    if std::env::var_os("OWUICHY_SMOKE_TEST").is_some()
                         && ids.contains(&backend.active_conversation_id().to_string())
                     {
                         println!("LOCAL_SEARCH_READY");
@@ -1940,7 +1940,7 @@ impl qobject::AppBackend {
                         backend
                             .as_mut()
                             .set_status(QString::from("Conversation created"));
-                        if std::env::var_os("OMARCHY_OWUI_SMOKE_TEST").is_some() {
+                        if std::env::var_os("OWUICHY_SMOKE_TEST").is_some() {
                             println!("LOCAL_HISTORY_READY");
                         }
                     }
@@ -3052,7 +3052,7 @@ impl qobject::AppBackend {
             if let Ok(mut active) = ACTIVE_CANCEL.get_or_init(|| Mutex::new(None)).lock() {
                 *active = None;
             }
-            let smoke_test = std::env::var_os("OMARCHY_OWUI_SMOKE_TEST").is_some();
+            let smoke_test = std::env::var_os("OWUICHY_SMOKE_TEST").is_some();
             let mut failure_state_saved = None;
             let error_snapshot = if result.is_err() {
                 persisted_assistant_message_id.and_then(|assistant_id| {
@@ -3258,7 +3258,7 @@ impl qobject::AppBackend {
             let profile_name = profile.name.clone();
             let profile_base_url = profile.base_url.clone();
             let selected_model = profile.default_model.clone().unwrap_or_default();
-            let smoke_test = std::env::var_os("OMARCHY_OWUI_SMOKE_TEST").is_some();
+            let smoke_test = std::env::var_os("OWUICHY_SMOKE_TEST").is_some();
             let _ = qt_thread.queue(move |mut backend| {
                 backend.as_mut().set_busy(false);
                 backend
@@ -3629,7 +3629,7 @@ fn parse_test_sync_worker_lease_ms(value: Option<&str>) -> Option<i64> {
 fn sync_worker_lease_duration_ms() -> i64 {
     #[cfg(debug_assertions)]
     if let Some(duration) = parse_test_sync_worker_lease_ms(
-        std::env::var("OMARCHY_OWUI_TEST_SYNC_LEASE_MS")
+        std::env::var("OWUICHY_TEST_SYNC_LEASE_MS")
             .ok()
             .as_deref(),
     ) {
@@ -3761,8 +3761,8 @@ fn retry_sync_worker_startup<T>(
 
 #[cfg(debug_assertions)]
 fn effective_provider_base_url(base_url: String) -> String {
-    if std::env::var_os("OMARCHY_OWUI_SMOKE_TEST").is_some() {
-        if let Ok(smoke_url) = std::env::var("OMARCHY_OWUI_SMOKE_BASE_URL") {
+    if std::env::var_os("OWUICHY_SMOKE_TEST").is_some() {
+        if let Ok(smoke_url) = std::env::var("OWUICHY_SMOKE_BASE_URL") {
             return smoke_url;
         }
     }
@@ -4341,10 +4341,10 @@ mod tests {
         MessageId, MessageRole, Source, SyncPolicy, TextAttachment,
     };
     use futures_util::StreamExt;
-    use omarchy_owui_openwebui_protocol::{
+    use owuichy_openwebui_protocol::{
         to_openwebui_chat, OpenWebUiAuth, OpenWebUiClient, OpenWebUiError,
     };
-    use omarchy_owui_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
+    use owuichy_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
     use serde_json::{json, Value};
     use std::collections::{BTreeMap, HashMap};
     use std::path::PathBuf;
@@ -4525,11 +4525,11 @@ mod tests {
         }
     }
 
-    const LIVE_TASK_CHILD_DB_ENV: &str = "OMARCHY_OWUI_LIVE_TASK_CHILD_DB";
-    const LIVE_TASK_CHILD_INSTANCE_ENV: &str = "OMARCHY_OWUI_LIVE_TASK_CHILD_INSTANCE";
-    const LIVE_TASK_CHILD_CONVERSATION_ENV: &str = "OMARCHY_OWUI_LIVE_TASK_CHILD_CONVERSATION";
-    const LIVE_TASK_CHILD_READY_ENV: &str = "OMARCHY_OWUI_LIVE_TASK_CHILD_READY";
-    const LIVE_TASK_CHILD_COMPLETE_ENV: &str = "OMARCHY_OWUI_LIVE_TASK_CHILD_COMPLETE";
+    const LIVE_TASK_CHILD_DB_ENV: &str = "OWUICHY_LIVE_TASK_CHILD_DB";
+    const LIVE_TASK_CHILD_INSTANCE_ENV: &str = "OWUICHY_LIVE_TASK_CHILD_INSTANCE";
+    const LIVE_TASK_CHILD_CONVERSATION_ENV: &str = "OWUICHY_LIVE_TASK_CHILD_CONVERSATION";
+    const LIVE_TASK_CHILD_READY_ENV: &str = "OWUICHY_LIVE_TASK_CHILD_READY";
+    const LIVE_TASK_CHILD_COMPLETE_ENV: &str = "OWUICHY_LIVE_TASK_CHILD_COMPLETE";
 
     struct LiveCredentialCleanup(CredentialId);
 
@@ -4673,11 +4673,11 @@ mod tests {
 
     #[test]
     fn startup_recovery_interrupts_a_direct_generation_after_its_owner_is_killed() {
-        const OWNER_FILE_ENV: &str = "OMARCHY_OWUI_GENERATION_OWNER_FILE";
+        const OWNER_FILE_ENV: &str = "OWUICHY_GENERATION_OWNER_FILE";
         let directory = std::env::temp_dir();
         let suffix = Uuid::new_v4();
-        let database = directory.join(format!("omarchy-owui-kill-{suffix}.sqlite3"));
-        let owner_file = directory.join(format!("omarchy-owui-kill-{suffix}.owner"));
+        let database = directory.join(format!("owuichy-kill-{suffix}.sqlite3"));
+        let owner_file = directory.join(format!("owuichy-kill-{suffix}.owner"));
         let _cleanup = TemporaryFiles(vec![database.clone(), owner_file.clone()]);
 
         let mut owner_process = ChildProcess(
@@ -5239,7 +5239,7 @@ mod tests {
 
     #[test]
     fn generation_owner_child_for_kill_test() {
-        let Some(owner_file) = std::env::var_os("OMARCHY_OWUI_GENERATION_OWNER_FILE") else {
+        let Some(owner_file) = std::env::var_os("OWUICHY_GENERATION_OWNER_FILE") else {
             return;
         };
         std::fs::write(owner_file, current_generation_owner().unwrap()).unwrap();

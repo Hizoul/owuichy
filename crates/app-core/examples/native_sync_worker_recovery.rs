@@ -1,8 +1,8 @@
 use conversation_model::{ContentBlock, GenerationRoute, GenerationState, MessageRole, SyncPolicy};
-use omarchy_owui_app_core::AppCore;
-use omarchy_owui_openwebui_protocol::OpenWebUiAuth;
-use omarchy_owui_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
-use omarchy_owui_storage::{SqliteRepository, SyncQueueState};
+use owuichy_app_core::AppCore;
+use owuichy_openwebui_protocol::OpenWebUiAuth;
+use owuichy_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
+use owuichy_storage::{SqliteRepository, SyncQueueState};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -39,7 +39,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let profile = Profile::new()?;
     let mut server = MockServer::start()?;
-    let database = profile.data.join("omarchy-owui/client.sqlite3");
+    let database = profile.data.join("owuichy/client.sqlite3");
     let mut core = AppCore::open(&database)?;
     let mut instance = core.save_openwebui_instance(
         "Native worker recovery probe",
@@ -1087,7 +1087,7 @@ impl Profile {
         for path in [
             &profile.config,
             &profile.data,
-            &profile.data.join("omarchy-owui"),
+            &profile.data.join("owuichy"),
             &profile.runtime,
         ] {
             std::fs::create_dir_all(path)?;
@@ -1163,9 +1163,9 @@ impl NativeApp {
             .env("QT_QPA_PLATFORM", "offscreen")
             .env("QT_QUICK_BACKEND", "software")
             .env("QT_STYLE_OVERRIDE", "Fusion")
-            .env("OMARCHY_OWUI_PRESENTATION", "native")
-            .env("OMARCHY_OWUI_TEST_DISABLE_IPC", "1")
-            .env("OMARCHY_OWUI_TEST_SYNC_LEASE_MS", lease_ms.to_string())
+            .env("OWUICHY_PRESENTATION", "native")
+            .env("OWUICHY_TEST_DISABLE_IPC", "1")
+            .env("OWUICHY_TEST_SYNC_LEASE_MS", lease_ms.to_string())
             .env_remove("QT_QPA_PLATFORMTHEME")
             .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
             .stdout(Stdio::null())

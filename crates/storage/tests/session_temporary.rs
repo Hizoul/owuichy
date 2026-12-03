@@ -1,5 +1,5 @@
 use conversation_model::{Conversation, SyncPolicy};
-use omarchy_owui_storage::{SqliteRepository, SyncObjectType};
+use owuichy_storage::{SqliteRepository, SyncObjectType};
 
 #[test]
 fn deleting_conversation_removes_local_history_and_queued_upload_atomically() {

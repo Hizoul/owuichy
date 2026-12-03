@@ -179,9 +179,9 @@ pub fn dispatch_resize(address: &str, width: i32, height: i32) -> String {
 
 pub fn initial_window_rule_script(enabled: bool) -> &'static str {
     if enabled {
-        "if omarchy_owui_initial_float_rule == nil then omarchy_owui_initial_float_rule = hl.window_rule({ name = \"omarchy-owui-initial-float\", match = { initial_title = \"^Omarchy Chat$\" }, float = true, size = { 940, 680 } }) end; omarchy_owui_initial_float_rule:set_enabled(true)"
+        "if owuichy_initial_float_rule == nil then owuichy_initial_float_rule = hl.window_rule({ name = \"owuichy-initial-float\", match = { initial_title = \"^Omarchy Chat$\" }, float = true, size = { 940, 680 } }) end; owuichy_initial_float_rule:set_enabled(true)"
     } else {
-        "if omarchy_owui_initial_float_rule ~= nil then omarchy_owui_initial_float_rule:set_enabled(false) end"
+        "if owuichy_initial_float_rule ~= nil then owuichy_initial_float_rule:set_enabled(false) end"
     }
 }
 

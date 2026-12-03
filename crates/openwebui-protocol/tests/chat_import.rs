@@ -1,7 +1,7 @@
 use conversation_model::{
     ContentBlock, GenerationRoute, GenerationState, MessageRole, SyncPolicy, TextAttachment,
 };
-use omarchy_owui_openwebui_protocol::{from_openwebui_chat, to_openwebui_chat, OpenWebUiError};
+use owuichy_openwebui_protocol::{from_openwebui_chat, to_openwebui_chat, OpenWebUiError};
 use serde_json::json;
 use std::collections::HashMap;
 

@@ -1,4 +1,4 @@
-use omarchy_owui_openwebui_protocol::{from_openwebui_chat, OpenWebUiError};
+use owuichy_openwebui_protocol::{from_openwebui_chat, OpenWebUiError};
 use serde_json::json;
 
 fn chat() -> serde_json::Value {

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-binary="${1:-$repo_root/target/release/omarchy-owui}"
+binary="${1:-$repo_root/target/release/owuichy}"
 [[ -x "$binary" ]] || { printf 'Build the native release binary before this test\n' >&2; exit 1; }
 profile="$(mktemp -d)"
 trap 'rm -rf "$profile"' EXIT
@@ -13,9 +13,9 @@ chmod 700 "$XDG_RUNTIME_DIR"
 export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
 export QT_STYLE_OVERRIDE=Fusion
 unset QT_QPA_PLATFORMTHEME
-export OMARCHY_OWUI_PRESENTATION=native
+export OWUICHY_PRESENTATION=native
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$profile/runtime/no-bus"
-unset HYPRLAND_INSTANCE_SIGNATURE OMARCHY_OWUI_SMOKE_TEST
+unset HYPRLAND_INSTANCE_SIGNATURE OWUICHY_SMOKE_TEST
 set +e
 timeout 8s "$binary" --smoke-invalid-qml > "$profile/invalid.out" 2> "$profile/invalid.err"
 invalid_status=$?
@@ -25,8 +25,8 @@ set -e
         "$invalid_status" "$(< "$profile/invalid.err")" >&2; exit 1;
 }
 [[ "$(< "$profile/invalid.err")" == *'native QML root failed to load'* ]]
-[[ ! -e "$XDG_DATA_HOME/omarchy-owui/client.sqlite3" ]]
-OMARCHY_OWUI_SMOKE_TEST=1 timeout 8s "$binary" --smoke-presentation \
+[[ ! -e "$XDG_DATA_HOME/owuichy/client.sqlite3" ]]
+OWUICHY_SMOKE_TEST=1 timeout 8s "$binary" --smoke-presentation \
     > "$profile/valid.out" 2> "$profile/valid.err"
 [[ "$(< "$profile/valid.out")" == *PRESENT_AGAIN_READY* ]]
 printf 'Native QML startup failure/valid-root subprocess tests passed\n'

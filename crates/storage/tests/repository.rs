@@ -1,5 +1,5 @@
 use conversation_model::{ContentBlock, Conversation, MessageRole, SyncPolicy};
-use omarchy_owui_storage::SqliteRepository;
+use owuichy_storage::SqliteRepository;
 use std::path::PathBuf;
 use uuid::Uuid;
 
@@ -103,7 +103,7 @@ fn refuses_duplicate_remote_chat_mapping_within_an_instance() {
 
     assert!(matches!(
         error,
-        omarchy_owui_storage::StorageError::DuplicateRemoteMapping { .. }
+        owuichy_storage::StorageError::DuplicateRemoteMapping { .. }
     ));
 }
 
@@ -241,7 +241,7 @@ impl Drop for TemporaryDatabase {
 
 #[test]
 fn legacy_database_migrates_message_remote_mappings_column() {
-    let path = std::env::temp_dir().join(format!("omarchy-owui-legacy-{}.sqlite3", Uuid::new_v4()));
+    let path = std::env::temp_dir().join(format!("owuichy-legacy-{}.sqlite3", Uuid::new_v4()));
     let _cleanup = TemporaryDatabase(path.clone());
     {
         let connection = rusqlite::Connection::open(&path).unwrap();
@@ -294,7 +294,7 @@ fn legacy_database_migrates_message_remote_mappings_column() {
 #[test]
 fn legacy_sync_queue_migrates_remote_create_started_marker() {
     let path = std::env::temp_dir().join(format!(
-        "omarchy-owui-queue-legacy-{}.sqlite3",
+        "owuichy-queue-legacy-{}.sqlite3",
         Uuid::new_v4()
     ));
     let _cleanup = TemporaryDatabase(path.clone());
@@ -338,7 +338,7 @@ fn legacy_sync_queue_migrates_remote_create_started_marker() {
 
 #[test]
 fn conversation_survives_database_reopen() {
-    let path = std::env::temp_dir().join(format!("omarchy-owui-{}.sqlite3", Uuid::new_v4()));
+    let path = std::env::temp_dir().join(format!("owuichy-{}.sqlite3", Uuid::new_v4()));
     let _cleanup = TemporaryDatabase(path.clone());
     let mut conversation = Conversation::new("Durable history");
     conversation
@@ -407,7 +407,7 @@ fn composer_draft_is_per_conversation_survives_reopen_and_is_deleted_with_conver
 
 #[test]
 fn common_sync_base_survives_database_reopen_and_is_instance_scoped() {
-    let path = std::env::temp_dir().join(format!("omarchy-owui-base-{}.sqlite3", Uuid::new_v4()));
+    let path = std::env::temp_dir().join(format!("owuichy-base-{}.sqlite3", Uuid::new_v4()));
     let _cleanup = TemporaryDatabase(path.clone());
     let conversation_id = Conversation::new("Base").id;
     {

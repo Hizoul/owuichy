@@ -1,12 +1,12 @@
 use conversation_model::{Conversation, SyncPolicy};
-use omarchy_owui_storage::{SqliteRepository, SyncObjectType, SyncOperation, SyncQueueState};
+use owuichy_storage::{SqliteRepository, SyncObjectType, SyncOperation, SyncQueueState};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-const RESTART_DB_ENV: &str = "OMARCHY_OWUI_SYNC_RESTART_DB";
-const RESTART_READY_ENV: &str = "OMARCHY_OWUI_SYNC_RESTART_READY";
+const RESTART_DB_ENV: &str = "OWUICHY_SYNC_RESTART_DB";
+const RESTART_READY_ENV: &str = "OWUICHY_SYNC_RESTART_READY";
 
 struct ChildProcess(std::process::Child);
 

@@ -1371,101 +1371,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "omarchy-owui"
-version = "0.1.0"
-dependencies = [
- "conversation-model",
- "cxx",
- "cxx-gen",
- "cxx-qt",
- "cxx-qt-build",
- "cxx-qt-lib",
- "futures-util",
- "omarchy-owui-app-core",
- "omarchy-owui-openwebui-protocol",
- "omarchy-owui-secret-storage",
- "omarchy-owui-storage",
- "pulldown-cmark",
- "serde_json",
- "tokio",
- "uuid",
- "zbus",
-]
-
-[[package]]
-name = "omarchy-owui-app-core"
-version = "0.1.0"
-dependencies = [
- "conversation-model",
- "futures-util",
- "omarchy-owui-openwebui-protocol",
- "omarchy-owui-provider-openai",
- "omarchy-owui-secret-storage",
- "omarchy-owui-storage",
- "reqwest",
- "rusqlite",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "omarchy-owui-openwebui-protocol"
-version = "0.1.0"
-dependencies = [
- "async-stream",
- "conversation-model",
- "futures-util",
- "omarchy-owui-secret-storage",
- "reqwest",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "url",
- "uuid",
-]
-
-[[package]]
-name = "omarchy-owui-provider-openai"
-version = "0.1.0"
-dependencies = [
- "async-stream",
- "conversation-model",
- "futures-util",
- "omarchy-owui-secret-storage",
- "reqwest",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "url",
-]
-
-[[package]]
-name = "omarchy-owui-secret-storage"
-version = "0.1.0"
-dependencies = [
- "keyring",
- "thiserror 2.0.21",
- "uuid",
- "zeroize",
-]
-
-[[package]]
-name = "omarchy-owui-storage"
-version = "0.1.0"
-dependencies = [
- "conversation-model",
- "omarchy-owui-secret-storage",
- "rusqlite",
- "serde_json",
- "thiserror 2.0.21",
- "uuid",
-]
-
-[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1479,6 +1384,101 @@ checksum = "9aa2b01e1d916879f73a53d01d1d6cee68adbb31d6d9177a8cfce093cced1d50"
 dependencies = [
  "futures-core",
  "pin-project-lite",
+]
+
+[[package]]
+name = "owuichy"
+version = "0.1.0"
+dependencies = [
+ "conversation-model",
+ "cxx",
+ "cxx-gen",
+ "cxx-qt",
+ "cxx-qt-build",
+ "cxx-qt-lib",
+ "futures-util",
+ "owuichy-app-core",
+ "owuichy-openwebui-protocol",
+ "owuichy-secret-storage",
+ "owuichy-storage",
+ "pulldown-cmark",
+ "serde_json",
+ "tokio",
+ "uuid",
+ "zbus",
+]
+
+[[package]]
+name = "owuichy-app-core"
+version = "0.1.0"
+dependencies = [
+ "conversation-model",
+ "futures-util",
+ "owuichy-openwebui-protocol",
+ "owuichy-provider-openai",
+ "owuichy-secret-storage",
+ "owuichy-storage",
+ "reqwest",
+ "rusqlite",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "owuichy-openwebui-protocol"
+version = "0.1.0"
+dependencies = [
+ "async-stream",
+ "conversation-model",
+ "futures-util",
+ "owuichy-secret-storage",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "owuichy-provider-openai"
+version = "0.1.0"
+dependencies = [
+ "async-stream",
+ "conversation-model",
+ "futures-util",
+ "owuichy-secret-storage",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "owuichy-secret-storage"
+version = "0.1.0"
+dependencies = [
+ "keyring",
+ "thiserror 2.0.21",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "owuichy-storage"
+version = "0.1.0"
+dependencies = [
+ "conversation-model",
+ "owuichy-secret-storage",
+ "rusqlite",
+ "serde_json",
+ "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]

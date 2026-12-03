@@ -10,5 +10,5 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build --workspace --release
 bash scripts/test-native-startup.sh
-bash scripts/test-native-schema-upgrade.sh "$repo_root/target/release/omarchy-owui" "$repo_root/crates/storage/tests/fixtures/m1-e425223.sql"
+bash scripts/test-native-schema-upgrade.sh "$repo_root/target/release/owuichy" "$repo_root/crates/storage/tests/fixtures/m1-e425223.sql"
 bash scripts/smoke-native-app.sh

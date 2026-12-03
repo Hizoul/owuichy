@@ -2,18 +2,18 @@ use conversation_model::{
     BranchNavigationState, ContentBlock, Conversation, ConversationId, GenerationRoute,
     GenerationState, MessageId, MessageRole, ModelError, SyncPolicy, TextAttachment,
 };
-use omarchy_owui_openwebui_protocol::{
+use owuichy_openwebui_protocol::{
     from_openwebui_chat, openwebui_chat_title, preserve_openwebui_chat_metadata, to_openwebui_chat,
     validate_openwebui_chat_readback, OpenWebUiAuth, OpenWebUiCapabilities, OpenWebUiClient,
     OpenWebUiCompletionRequest, OpenWebUiCompletionStream, OpenWebUiError,
 };
-use omarchy_owui_provider_openai::{
+use owuichy_provider_openai::{
     ChatStream, ModelInfo, OpenAICompatibleProvider, ProviderError,
 };
-use omarchy_owui_secret_storage::{
+use owuichy_secret_storage::{
     CredentialId, KeyringSecretStore, SecretStorageError, SecretValue,
 };
-use omarchy_owui_storage::{
+use owuichy_storage::{
     ConversationSearchResult, ConversationSummary, IncomingRemoteDeletion, OpenWebUiAuthMode,
     OpenWebUiInstance, ProviderProfile, SqliteRepository, StorageError, SyncObjectType,
     SyncOperation, SyncQueueItem, SyncQueueState, INCOMING_REMOTE_DELETION_CONFLICT,
@@ -1051,7 +1051,7 @@ impl AppCore {
                     chat.get("id")
                         .and_then(Value::as_str)
                         .map(str::to_owned)
-                        .ok_or(omarchy_owui_openwebui_protocol::OpenWebUiError::MissingRemoteChatId)
+                        .ok_or(owuichy_openwebui_protocol::OpenWebUiError::MissingRemoteChatId)
                 })
                 .collect::<Result<Vec<_>, _>>()?
         };

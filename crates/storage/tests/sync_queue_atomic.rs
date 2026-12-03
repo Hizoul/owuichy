@@ -1,5 +1,5 @@
 use conversation_model::{Conversation, SyncPolicy};
-use omarchy_owui_storage::{SqliteRepository, SyncObjectType};
+use owuichy_storage::{SqliteRepository, SyncObjectType};
 
 #[test]
 fn conversation_save_and_sync_enqueue_are_one_transaction() {

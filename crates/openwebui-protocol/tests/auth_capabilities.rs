@@ -1,5 +1,5 @@
-use omarchy_owui_openwebui_protocol::{OpenWebUiAuth, OpenWebUiClient};
-use omarchy_owui_secret_storage::SecretValue;
+use owuichy_openwebui_protocol::{OpenWebUiAuth, OpenWebUiClient};
+use owuichy_secret_storage::SecretValue;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::thread::{self, JoinHandle};

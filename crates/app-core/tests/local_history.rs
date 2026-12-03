@@ -1,6 +1,6 @@
 use conversation_model::{ContentBlock, ConversationId, MessageRole, SyncPolicy, TextAttachment};
-use omarchy_owui_app_core::AppCore;
-use omarchy_owui_storage::{
+use owuichy_app_core::AppCore;
+use owuichy_storage::{
     OpenWebUiAuthMode, OpenWebUiInstance, SqliteRepository, StorageError, SyncQueueState,
 };
 use rusqlite::Connection;
@@ -588,7 +588,7 @@ fn synced_streaming_update_targets_one_message_and_preserves_outbox_state() {
             base_url: "http://127.0.0.1:9".into(),
             email: None,
             auth_mode: OpenWebUiAuthMode::ApiKey,
-            credential_id: omarchy_owui_secret_storage::CredentialId::new(),
+            credential_id: owuichy_secret_storage::CredentialId::new(),
             server_version: None,
             web_search: None,
             websocket: None,

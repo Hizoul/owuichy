@@ -720,37 +720,37 @@
     "source": "registry+https://github.com/rust-lang/crates.io-index"
   },
   {
-    "name": "omarchy-owui",
+    "name": "owuichy",
     "version": "0.1.0",
     "declared_license": "MIT",
     "source": null
   },
   {
-    "name": "omarchy-owui-app-core",
+    "name": "owuichy-app-core",
     "version": "0.1.0",
     "declared_license": "MIT",
     "source": null
   },
   {
-    "name": "omarchy-owui-openwebui-protocol",
+    "name": "owuichy-openwebui-protocol",
     "version": "0.1.0",
     "declared_license": "MIT",
     "source": null
   },
   {
-    "name": "omarchy-owui-provider-openai",
+    "name": "owuichy-provider-openai",
     "version": "0.1.0",
     "declared_license": "MIT",
     "source": null
   },
   {
-    "name": "omarchy-owui-secret-storage",
+    "name": "owuichy-secret-storage",
     "version": "0.1.0",
     "declared_license": "MIT",
     "source": null
   },
   {
-    "name": "omarchy-owui-storage",
+    "name": "owuichy-storage",
     "version": "0.1.0",
     "declared_license": "MIT",
     "source": null

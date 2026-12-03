@@ -1,5 +1,5 @@
-use omarchy_owui_openwebui_protocol::{OpenWebUiAuth, OpenWebUiClient};
-use omarchy_owui_secret_storage::SecretValue;
+use owuichy_openwebui_protocol::{OpenWebUiAuth, OpenWebUiClient};
+use owuichy_secret_storage::SecretValue;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};

@@ -1,7 +1,7 @@
 use futures_util::StreamExt;
-use omarchy_owui_app_core::AppCore;
-use omarchy_owui_openwebui_protocol::OpenWebUiAuth;
-use omarchy_owui_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
+use owuichy_app_core::AppCore;
+use owuichy_openwebui_protocol::OpenWebUiAuth;
+use owuichy_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -274,7 +274,7 @@ async fn synced_turn_uploads_before_streaming_search_through_openwebui() {
             .unwrap()
             .unwrap()
             .state,
-        omarchy_owui_storage::SyncQueueState::Completed
+        owuichy_storage::SyncQueueState::Completed
     );
 
     let mut ordinary_conversation = imported;

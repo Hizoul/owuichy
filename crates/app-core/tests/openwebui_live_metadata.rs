@@ -1,8 +1,8 @@
 use conversation_model::{ContentBlock, Conversation, MessageRole, TextAttachment};
-use omarchy_owui_app_core::AppCore;
-use omarchy_owui_openwebui_protocol::{to_openwebui_chat, OpenWebUiAuth, OpenWebUiClient};
-use omarchy_owui_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
-use omarchy_owui_storage::{SqliteRepository, SyncQueueState};
+use owuichy_app_core::AppCore;
+use owuichy_openwebui_protocol::{to_openwebui_chat, OpenWebUiAuth, OpenWebUiClient};
+use owuichy_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
+use owuichy_storage::{SqliteRepository, SyncQueueState};
 use reqwest::{Client, Method};
 use serde_json::{json, Value};
 use std::collections::HashMap;

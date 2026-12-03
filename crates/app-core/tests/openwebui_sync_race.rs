@@ -1,8 +1,8 @@
 use conversation_model::{ContentBlock, MessageRole, SyncPolicy};
-use omarchy_owui_app_core::AppCore;
-use omarchy_owui_openwebui_protocol::OpenWebUiAuth;
-use omarchy_owui_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
-use omarchy_owui_storage::SyncQueueState;
+use owuichy_app_core::AppCore;
+use owuichy_openwebui_protocol::OpenWebUiAuth;
+use owuichy_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
+use owuichy_storage::SyncQueueState;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};

@@ -1,9 +1,9 @@
 use conversation_model::{
     ContentBlock, Conversation, ConversationId, MessageId, MessageRole, SyncPolicy,
 };
-use omarchy_owui_app_core::AppCore;
-use omarchy_owui_secret_storage::CredentialId;
-use omarchy_owui_storage::{
+use owuichy_app_core::AppCore;
+use owuichy_secret_storage::CredentialId;
+use owuichy_storage::{
     OpenWebUiAuthMode, OpenWebUiInstance, SqliteRepository, SyncQueueState,
 };
 use std::path::PathBuf;

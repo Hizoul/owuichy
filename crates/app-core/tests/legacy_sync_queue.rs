@@ -1,6 +1,6 @@
 use conversation_model::ConversationId;
-use omarchy_owui_app_core::{AppCore, AppCoreError};
-use omarchy_owui_storage::SyncQueueState;
+use owuichy_app_core::{AppCore, AppCoreError};
+use owuichy_storage::SyncQueueState;
 use rusqlite::{params, Connection};
 use std::net::TcpListener;
 use std::path::PathBuf;

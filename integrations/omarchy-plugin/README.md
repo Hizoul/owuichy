@@ -8,7 +8,7 @@ owns all durable and sensitive state.
 
 For the native Arch package, use `docs/install-arch.md`: it already installs the
 absolute-path D-Bus descriptor and ships this plugin as an optional template in
-`/usr/share/omarchy-owui/omarchy-plugin/`. Do not copy a competing user activation
+`/usr/share/owuichy/omarchy-plugin/`. Do not copy a competing user activation
 descriptor or overwrite a customized plugin. The development/source procedure
 below is separate from packaged installation.
 
@@ -16,15 +16,15 @@ Review the plugin files, then copy the directory into Omarchy's user plugin
 location and enable it:
 
 ```sh
-cp -r integrations/omarchy-plugin "$HOME/.config/omarchy/plugins/omarchy-owui.chat"
+cp -r integrations/omarchy-plugin "$HOME/.config/omarchy/plugins/owuichy.chat"
 omarchy-shell shell rescanPlugins
-omarchy plugin enable omarchy-owui.chat
+omarchy plugin enable owuichy.chat
 install -Dm644 integrations/omarchy-plugin/org.omarchy.OmarchyChat.service \
   "${XDG_DATA_HOME:-$HOME/.local/share}/dbus-1/services/org.omarchy.OmarchyChat.service"
 ```
 
 The activation file assumes the installed native executable is named
-`omarchy-owui` and is available on `PATH`. For a development build, edit its
+`owuichy` and is available on `PATH`. For a development build, edit its
 `Exec=` line to the absolute path of the built executable.
 
 The bar button directly toggles the full native chat window; there is no
@@ -38,8 +38,8 @@ presentation mode enabled and the initial window hidden until the bar request
 is applied.
 
 Outside an Omarchy/Hyprland session, the app remains a regular Qt window. For
-development, set `OMARCHY_OWUI_PRESENTATION=omarchy` to force the Omarchy
-presentation path and `OMARCHY_OWUI_PRESENTATION=native` disables it.
+development, set `OWUICHY_PRESENTATION=omarchy` to force the Omarchy
+presentation path and `OWUICHY_PRESENTATION=native` disables it.
 
 ## Optional global shortcut
 

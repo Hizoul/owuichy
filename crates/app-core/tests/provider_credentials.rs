@@ -1,5 +1,5 @@
-use omarchy_owui_app_core::AppCore;
-use omarchy_owui_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
+use owuichy_app_core::AppCore;
+use owuichy_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
 use rusqlite::Connection;
 use std::path::PathBuf;
 use std::process::Command;

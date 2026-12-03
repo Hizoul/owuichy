@@ -1,10 +1,10 @@
 use conversation_model::{ContentBlock, MessageRole, SyncPolicy};
-use omarchy_owui_app_core::AppCore;
-use omarchy_owui_openwebui_protocol::{
+use owuichy_app_core::AppCore;
+use owuichy_openwebui_protocol::{
     openwebui_chat_title, OpenWebUiAuth, OpenWebUiClient, OpenWebUiError,
 };
-use omarchy_owui_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
-use omarchy_owui_storage::{SqliteRepository, SyncQueueState};
+use owuichy_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
+use owuichy_storage::{SqliteRepository, SyncQueueState};
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};

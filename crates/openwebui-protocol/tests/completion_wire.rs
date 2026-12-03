@@ -1,4 +1,4 @@
-use omarchy_owui_openwebui_protocol::{parse_chat_completion, OpenWebUiCompletionRequest};
+use owuichy_openwebui_protocol::{parse_chat_completion, OpenWebUiCompletionRequest};
 use serde_json::json;
 
 #[test]

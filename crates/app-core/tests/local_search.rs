@@ -1,6 +1,6 @@
 use conversation_model::{ContentBlock, Conversation, MessageRole, SyncPolicy};
-use omarchy_owui_app_core::AppCore;
-use omarchy_owui_storage::SqliteRepository;
+use owuichy_app_core::AppCore;
+use owuichy_storage::SqliteRepository;
 use std::path::PathBuf;
 use uuid::Uuid;
 

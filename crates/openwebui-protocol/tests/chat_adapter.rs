@@ -2,7 +2,7 @@ use conversation_model::{
     ContentBlock, Conversation, GenerationRoute, GenerationState, MessageId, MessageRole,
     TextAttachment,
 };
-use omarchy_owui_openwebui_protocol::to_openwebui_chat;
+use owuichy_openwebui_protocol::to_openwebui_chat;
 use std::collections::HashMap;
 
 #[test]

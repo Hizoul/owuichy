@@ -6,11 +6,11 @@ mkdir -p "$output"
 output="$(cd "$output" && pwd)"
 case "$output/" in "$repo_root/"*) printf 'Package output must be outside the repository\n' >&2; exit 1 ;; esac
 cd "$repo_root"
-archive="$output/omarchy-owui-0.1.0.tar.gz"
+archive="$output/owuichy-0.1.0.tar.gz"
 # Explicit source allowlist: no .env, personal state, Git metadata or build trees.
 tar --exclude='.env' --exclude='.env.*' --exclude='target' --exclude='.git' \
     --exclude='*.sqlite*' --exclude='*.db' \
-    --transform='s,^,omarchy-owui-0.1.0/,' -czf "$archive" \
+    --transform='s,^,owuichy-0.1.0/,' -czf "$archive" \
     Cargo.toml Cargo.lock LICENSE .gitattributes about.toml deny.toml licenses app crates spike \
     scripts packaging integrations docs/install-arch.md docs/dependency-policy.md
 source_sha="$(sha256sum "$archive")"
@@ -18,10 +18,10 @@ source_sha="${source_sha%% *}"
 recipe="$(< packaging/arch/PKGBUILD.in)"
 printf '%s\n' "${recipe//@SOURCE_SHA256@/$source_sha}" > "$output/PKGBUILD"
 bash -n "$output/PKGBUILD"
-desktop-file-validate packaging/omarchy-owui.desktop
-podman build --tag localhost/omarchy-owui-arch-build --file packaging/arch/Containerfile .
+desktop-file-validate packaging/owuichy.desktop
+podman build --tag localhost/owuichy-arch-build --file packaging/arch/Containerfile .
 podman run --rm --userns=keep-id --user "$(id -u):$(id -g)" \
     --volume "$output:/home/builder/build:rw" \
-    localhost/omarchy-owui-arch-build \
+    localhost/owuichy-arch-build \
     bash -c 'makepkg --noconfirm --cleanbuild && makepkg --printsrcinfo > .SRCINFO'
 printf 'Arch package output: %s\n' "$output"

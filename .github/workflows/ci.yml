@@ -26,6 +26,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y podman
       - name: Build verification image
-        run: podman build --tag localhost/omarchy-owui-ci --file ci/Containerfile .
+        run: podman build --tag localhost/owuichy-ci --file ci/Containerfile .
       - name: Verify native workspace in an isolated D-Bus session
-        run: podman run --rm localhost/omarchy-owui-ci
+        run: podman run --rm localhost/owuichy-ci

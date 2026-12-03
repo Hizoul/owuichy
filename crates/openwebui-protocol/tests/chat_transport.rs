@@ -1,5 +1,5 @@
-use omarchy_owui_openwebui_protocol::{OpenWebUiAuth, OpenWebUiClient, OpenWebUiError};
-use omarchy_owui_secret_storage::SecretValue;
+use owuichy_openwebui_protocol::{OpenWebUiAuth, OpenWebUiClient, OpenWebUiError};
+use owuichy_secret_storage::SecretValue;
 use serde_json::json;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};

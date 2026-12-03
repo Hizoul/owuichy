@@ -1,6 +1,6 @@
 use conversation_model::{ContentBlock, ConversationId, MessageRole, SyncPolicy};
-use omarchy_owui_app_core::{AppCore, AppCoreError};
-use omarchy_owui_storage::SqliteRepository;
+use owuichy_app_core::{AppCore, AppCoreError};
+use owuichy_storage::SqliteRepository;
 use uuid::Uuid;
 
 struct TemporaryDatabase(std::path::PathBuf);

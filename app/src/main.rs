@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 fn main() -> ExitCode {
     #[cfg(debug_assertions)]
-    if std::env::var_os("OMARCHY_OWUI_SMOKE_TEST").is_some() {
-        std::env::set_var("OMARCHY_OWUI_SMOKE_BASE_URL", smoke_server::start());
+    if std::env::var_os("OWUICHY_SMOKE_TEST").is_some() {
+        std::env::set_var("OWUICHY_SMOKE_BASE_URL", smoke_server::start());
     }
 
     let mut app = QGuiApplication::new();

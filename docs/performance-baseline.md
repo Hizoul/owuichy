@@ -5,7 +5,7 @@
 ## Reproduce
 
 ```sh
-cargo run -p omarchy-owui-app-core --example performance_baseline --release
+cargo run -p owuichy-app-core --example performance_baseline --release
 ```
 
 The example creates a fresh SQLite database under the system temporary directory, seeds 1,000 conversations × 8 messages, one 512-message Local Only branch, one 512-message Synced branch, and search markers in 100 conversations, then removes the database. It performs 20 samples per read/search/page/branch metric and 100 sequential streaming updates under each persistence policy. Percentiles use the nearest-rank definition. Startup/history-open samples reopen `AppCore` in the same process; filesystem/database caches are warm. The benchmark does not contact a provider or Open WebUI, read user data, exercise the Qt/QML renderer, or measure a cold packaged-process launch. Seed time is setup cost, not an interaction latency.

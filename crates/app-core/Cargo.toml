@@ -1,5 +1,5 @@
 [package]
-name = "omarchy-owui-app-core"
+name = "owuichy-app-core"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
@@ -8,10 +8,10 @@ publish = false
 
 [dependencies]
 conversation-model = { path = "../conversation-model" }
-omarchy-owui-openwebui-protocol = { path = "../openwebui-protocol" }
-omarchy-owui-provider-openai = { path = "../provider-openai" }
-omarchy-owui-secret-storage = { path = "../secret-storage" }
-omarchy-owui-storage = { path = "../storage" }
+owuichy-openwebui-protocol = { path = "../openwebui-protocol" }
+owuichy-provider-openai = { path = "../provider-openai" }
+owuichy-secret-storage = { path = "../secret-storage" }
+owuichy-storage = { path = "../storage" }
 serde_json = "1.0"
 thiserror = "2.0"
 tokio = { version = "1.0", features = ["time"] }

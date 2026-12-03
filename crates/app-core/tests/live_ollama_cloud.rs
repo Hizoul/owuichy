@@ -1,7 +1,7 @@
 use conversation_model::{ContentBlock, Conversation, MessageRole};
 use futures_util::StreamExt;
-use omarchy_owui_app_core::AppCore;
-use omarchy_owui_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
+use owuichy_app_core::AppCore;
+use owuichy_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
 use std::path::PathBuf;
 use std::time::Duration;
 use uuid::Uuid;

@@ -1,5 +1,5 @@
 use conversation_model::{Conversation, ConversationId, SyncPolicy};
-use omarchy_owui_storage::{SqliteRepository, SyncObjectType, SyncOperation, SyncQueueState};
+use owuichy_storage::{SqliteRepository, SyncObjectType, SyncOperation, SyncQueueState};
 use rusqlite::{params, types::Value, Connection};
 use uuid::Uuid;
 

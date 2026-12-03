@@ -16,7 +16,7 @@ pub fn database_path(
         (None, Some(home)) => home.join(".local/share"),
         (None, None) => return Err(DataDirectoryError::Unavailable),
     };
-    Ok(data_directory.join("omarchy-owui").join("client.sqlite3"))
+    Ok(data_directory.join("owuichy").join("client.sqlite3"))
 }
 
 #[cfg(test)]
@@ -29,7 +29,7 @@ mod tests {
         let result =
             database_path(Some(Path::new("/tmp/xdg")), Some(Path::new("/home/test"))).unwrap();
 
-        assert_eq!(result, Path::new("/tmp/xdg/omarchy-owui/client.sqlite3"));
+        assert_eq!(result, Path::new("/tmp/xdg/owuichy/client.sqlite3"));
     }
 
     #[test]
@@ -38,7 +38,7 @@ mod tests {
 
         assert_eq!(
             result,
-            Path::new("/home/test/.local/share/omarchy-owui/client.sqlite3")
+            Path::new("/home/test/.local/share/owuichy/client.sqlite3")
         );
     }
 

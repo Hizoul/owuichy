@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-binary="${1:-$repo_root/target/debug/omarchy-owui}"
+binary="${1:-$repo_root/target/debug/owuichy}"
 [[ -x "$binary" ]] || { printf 'Build the debug native smoke artifact first\n' >&2; exit 1; }
 profile="$(mktemp -d)"
 app_pid=''
@@ -20,12 +20,12 @@ mkdir -p "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
 export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_STYLE_OVERRIDE=Fusion
 unset QT_QPA_PLATFORMTHEME HYPRLAND_INSTANCE_SIGNATURE
-export OMARCHY_OWUI_PRESENTATION=native OMARCHY_OWUI_SMOKE_TEST=1
+export OWUICHY_PRESENTATION=native OWUICHY_SMOKE_TEST=1
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$profile/runtime/no-bus"
-export OMARCHY_OWUI_SMOKE_COMPLETION_LOG="$profile/completions.log"
-export OMARCHY_OWUI_SMOKE_HOLD_STREAM=1
-: > "$OMARCHY_OWUI_SMOKE_COMPLETION_LOG"
-database="$XDG_DATA_HOME/omarchy-owui/client.sqlite3"
+export OWUICHY_SMOKE_COMPLETION_LOG="$profile/completions.log"
+export OWUICHY_SMOKE_HOLD_STREAM=1
+: > "$OWUICHY_SMOKE_COMPLETION_LOG"
+database="$XDG_DATA_HOME/owuichy/client.sqlite3"
 wait_query() {
     local query="$1" expected="$2" observed=''
     for ((attempt=0; attempt<160; attempt++)); do
@@ -50,7 +50,7 @@ owner="$(sqlite3 "$database" "SELECT json_extract(metadata_json, '$.\"generation
 [[ "$owner" == *"|$app_pid|"* ]]
 route="$(sqlite3 "$database" "SELECT json_extract(metadata_json, '$.\"generation.route\"') FROM messages WHERE message_id='$assistant_id';")"
 [[ "$route" == direct ]]
-completion_count="$(wc -l < "$OMARCHY_OWUI_SMOKE_COMPLETION_LOG")"
+completion_count="$(wc -l < "$OWUICHY_SMOKE_COMPLETION_LOG")"
 [[ "$completion_count" -eq 1 ]]
 local_count="$(sqlite3 "$database" "SELECT COUNT(*) FROM conversations WHERE sync_policy='local_only' AND sync_instance_id IS NULL;")"
 message_count="$(sqlite3 "$database" 'SELECT COUNT(*) FROM messages;')"
@@ -63,7 +63,7 @@ wait "$app_pid" 2>/dev/null || true
 app_pid=''
 # Ordinary native startup, not the send-once --smoke-test route. All provider
 # access still resolves to the newly started local debug smoke provider.
-unset OMARCHY_OWUI_SMOKE_HOLD_STREAM
+unset OWUICHY_SMOKE_HOLD_STREAM
 "$binary" > "$profile/restart.log" 2>&1 &
 app_pid=$!
 wait_query "SELECT COUNT(*) FROM messages WHERE message_id='$assistant_id' AND json_extract(metadata_json, '$.\"generation.state\"')='interrupted' AND json_extract(metadata_json, '$.\"generation.owner\"') IS NULL;" 1
@@ -71,6 +71,6 @@ wait_query "SELECT COUNT(*) FROM messages WHERE message_id='$assistant_id' AND j
 sleep 0.5
 kill -0 "$app_pid"
 reopened_snapshot="$(sqlite3 "$database" "$snapshot_query")"
-completion_count="$(wc -l < "$OMARCHY_OWUI_SMOKE_COMPLETION_LOG")"
+completion_count="$(wc -l < "$OWUICHY_SMOKE_COMPLETION_LOG")"
 [[ "$reopened_snapshot" == "$snapshot" && "$completion_count" -eq 1 ]]
 printf 'Full Qt Direct generation kill/relaunch passed: partial content/tree/tip preserved, dead owner interrupted/cleared, no completion replay\n'

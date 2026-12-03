@@ -6,7 +6,7 @@ import "PresentationAnchor.js" as PresentationAnchor
 
 BarWidget {
   id: root
-  moduleName: "omarchy-owui.chat"
+  moduleName: "owuichy.chat"
 
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight

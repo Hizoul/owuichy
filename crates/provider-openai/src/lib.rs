@@ -1,6 +1,6 @@
 use conversation_model::{ContentBlock, Conversation, MessageId, MessageRole};
 use futures_util::{Stream, StreamExt};
-use omarchy_owui_secret_storage::SecretValue;
+use owuichy_secret_storage::SecretValue;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;

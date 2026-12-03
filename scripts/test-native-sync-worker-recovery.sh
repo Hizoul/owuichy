@@ -7,6 +7,6 @@ cd "$repo_root"
 # It also drives and kills a real Qt-owned OpenWebUI stream against the loopback mock.
 # It verifies remote-create quarantine after the mock accepts a create but loses its response.
 qmake_path="${QMAKE:-/usr/bin/qmake6}"
-QMAKE="$qmake_path" cargo build -p omarchy-owui
-cargo run -p omarchy-owui-app-core --example native_sync_worker_recovery -- \
-    "$repo_root/target/debug/omarchy-owui"
+QMAKE="$qmake_path" cargo build -p owuichy
+cargo run -p owuichy-app-core --example native_sync_worker_recovery -- \
+    "$repo_root/target/debug/owuichy"

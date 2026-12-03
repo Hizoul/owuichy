@@ -2,9 +2,9 @@
 Type=Application
 Name=Omarchy Chat
 Comment=Local-first AI chat with optional Open WebUI synchronization
-Exec=omarchy-owui
-TryExec=omarchy-owui
-Icon=omarchy-owui
+Exec=owuichy
+TryExec=owuichy
+Icon=owuichy
 Terminal=false
 Categories=Utility;Qt;
 Keywords=AI;Chat;LLM;Open WebUI;

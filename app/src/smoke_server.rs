@@ -18,7 +18,7 @@ pub fn start() -> String {
         let is_completion = request_line.starts_with("POST /v1/chat/completions ");
         if is_completion {
             // Debug-only synthetic receipt: never log request bodies or headers.
-            if let Some(path) = std::env::var_os("OMARCHY_OWUI_SMOKE_COMPLETION_LOG") {
+            if let Some(path) = std::env::var_os("OWUICHY_SMOKE_COMPLETION_LOG") {
                 OpenOptions::new()
                     .create(true)
                     .append(true)
@@ -26,7 +26,7 @@ pub fn start() -> String {
                     .and_then(|mut file| file.write_all(b"completion\n"))
                     .expect("write smoke completion receipt");
             }
-            if std::env::var("OMARCHY_OWUI_SMOKE_HOLD_STREAM").as_deref() == Ok("1") {
+            if std::env::var("OWUICHY_SMOKE_HOLD_STREAM").as_deref() == Ok("1") {
                 // EOF-delimited SSE, deliberately missing DONE. Keep the socket
                 // alive after the first real delta until the controller stops
                 // the client; idle-stream persistence uses production timers.

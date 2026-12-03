@@ -1,6 +1,6 @@
-use omarchy_owui_app_core::AppCore;
-use omarchy_owui_openwebui_protocol::OpenWebUiAuth;
-use omarchy_owui_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
+use owuichy_app_core::AppCore;
+use owuichy_openwebui_protocol::OpenWebUiAuth;
+use owuichy_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
 use std::path::PathBuf;
 use uuid::Uuid;
 

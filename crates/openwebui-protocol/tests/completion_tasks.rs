@@ -1,6 +1,6 @@
 use futures_util::StreamExt;
-use omarchy_owui_openwebui_protocol::{OpenWebUiAuth, OpenWebUiClient, OpenWebUiCompletionRequest};
-use omarchy_owui_secret_storage::SecretValue;
+use owuichy_openwebui_protocol::{OpenWebUiAuth, OpenWebUiClient, OpenWebUiCompletionRequest};
+use owuichy_secret_storage::SecretValue;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};

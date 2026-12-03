@@ -1,5 +1,5 @@
 use conversation_model::{ContentBlock, ConversationId, MessageId, MessageRole, SyncPolicy};
-use omarchy_owui_storage::SqliteRepository;
+use owuichy_storage::SqliteRepository;
 use rusqlite::Connection;
 use std::path::PathBuf;
 use uuid::Uuid;

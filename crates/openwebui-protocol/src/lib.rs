@@ -3,7 +3,7 @@ use conversation_model::{
     TextAttachment,
 };
 use futures_util::{Stream, StreamExt};
-use omarchy_owui_secret_storage::SecretValue;
+use owuichy_secret_storage::SecretValue;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};

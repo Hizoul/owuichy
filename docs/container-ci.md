@@ -9,8 +9,8 @@ Qt, Rust and the application build run inside Debian trixie.
 From the repository root:
 
 ```sh
-podman build --tag localhost/omarchy-owui-ci --file ci/Containerfile .
-podman run --rm localhost/omarchy-owui-ci
+podman build --tag localhost/owuichy-ci --file ci/Containerfile .
+podman run --rm localhost/owuichy-ci
 ```
 
 The image pins the Rust 1.98.1 base by digest and declares Qt 6 development,

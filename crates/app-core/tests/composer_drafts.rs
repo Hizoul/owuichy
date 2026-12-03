@@ -1,7 +1,7 @@
 use conversation_model::{ContentBlock, ConversationId, MessageRole, SyncPolicy};
-use omarchy_owui_app_core::AppCore;
-use omarchy_owui_openwebui_protocol::to_openwebui_chat;
-use omarchy_owui_storage::SqliteRepository;
+use owuichy_app_core::AppCore;
+use owuichy_openwebui_protocol::to_openwebui_chat;
+use owuichy_storage::SqliteRepository;
 use uuid::Uuid;
 
 struct TemporaryDatabase(std::path::PathBuf);

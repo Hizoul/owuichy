@@ -1,4 +1,4 @@
-use omarchy_owui_storage::{SqliteRepository, SyncObjectType, SyncOperation, SyncQueueState};
+use owuichy_storage::{SqliteRepository, SyncObjectType, SyncOperation, SyncQueueState};
 use uuid::Uuid;
 
 struct DbFile(std::path::PathBuf);

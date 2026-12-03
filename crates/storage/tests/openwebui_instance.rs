@@ -1,5 +1,5 @@
-use omarchy_owui_secret_storage::CredentialId;
-use omarchy_owui_storage::{OpenWebUiAuthMode, OpenWebUiInstance, SqliteRepository};
+use owuichy_secret_storage::CredentialId;
+use owuichy_storage::{OpenWebUiAuthMode, OpenWebUiInstance, SqliteRepository};
 use uuid::Uuid;
 
 #[test]

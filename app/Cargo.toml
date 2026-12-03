@@ -1,5 +1,5 @@
 [package]
-name = "omarchy-owui"
+name = "owuichy"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
@@ -13,10 +13,10 @@ cxx-qt = "=0.10.0"
 cxx-qt-lib = { version = "=0.10.0", features = ["qt_gui", "qt_qml", "qt_quickcontrols"] }
 conversation-model = { path = "../crates/conversation-model" }
 futures-util = "0.3"
-omarchy-owui-app-core = { path = "../crates/app-core" }
-omarchy-owui-openwebui-protocol = { path = "../crates/openwebui-protocol" }
-omarchy-owui-secret-storage = { path = "../crates/secret-storage" }
-omarchy-owui-storage = { path = "../crates/storage" }
+owuichy-app-core = { path = "../crates/app-core" }
+owuichy-openwebui-protocol = { path = "../crates/openwebui-protocol" }
+owuichy-secret-storage = { path = "../crates/secret-storage" }
+owuichy-storage = { path = "../crates/storage" }
 pulldown-cmark = { version = "0.13.4", default-features = false, features = ["html"] }
 serde_json = "1.0"
 tokio = { version = "1.0", features = ["macros", "net", "rt", "sync", "time"] }

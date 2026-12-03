@@ -1,7 +1,7 @@
 # Local pre-release snapshot recipe. scripts/build-arch-package.sh renders the
 # archive checksum; public source fetching is deliberately deferred.
 # Maintainer: Omarchy Chat contributors
-pkgname=omarchy-owui
+pkgname=owuichy
 pkgver=0.1.0
 pkgrel=1
 pkgdesc='Native local-first AI chat with optional Open WebUI synchronization'
@@ -19,12 +19,12 @@ options=('!lto' '!debug')
 
 build() {
     cd "$srcdir/$pkgname-$pkgver"
-    QMAKE=/usr/bin/qmake6 cargo build --locked --release -p omarchy-owui
+    QMAKE=/usr/bin/qmake6 cargo build --locked --release -p owuichy
 }
 
 check() {
     cd "$srcdir/$pkgname-$pkgver"
-    desktop-file-validate packaging/omarchy-owui.desktop
+    desktop-file-validate packaging/owuichy.desktop
     bash scripts/verify-bundled-notices.sh
     bash scripts/test-bundled-notices.sh
     bash scripts/test-native-startup.sh
@@ -35,11 +35,11 @@ check() {
 
 package() {
     cd "$srcdir/$pkgname-$pkgver"
-    install -Dm755 target/release/omarchy-owui "$pkgdir/usr/bin/omarchy-owui"
-    install -Dm644 packaging/omarchy-owui.desktop \
-        "$pkgdir/usr/share/applications/omarchy-owui.desktop"
-    install -Dm644 packaging/omarchy-owui.svg \
-        "$pkgdir/usr/share/icons/hicolor/scalable/apps/omarchy-owui.svg"
+    install -Dm755 target/release/owuichy "$pkgdir/usr/bin/owuichy"
+    install -Dm644 packaging/owuichy.desktop \
+        "$pkgdir/usr/share/applications/owuichy.desktop"
+    install -Dm644 packaging/owuichy.svg \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/owuichy.svg"
     install -Dm644 packaging/org.omarchy.OmarchyChat.service \
         "$pkgdir/usr/share/dbus-1/services/org.omarchy.OmarchyChat.service"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"

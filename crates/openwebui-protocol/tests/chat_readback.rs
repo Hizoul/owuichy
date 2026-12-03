@@ -1,5 +1,5 @@
 use conversation_model::{ContentBlock, Conversation, MessageRole, Source, TextAttachment};
-use omarchy_owui_openwebui_protocol::{
+use owuichy_openwebui_protocol::{
     preserve_openwebui_chat_metadata, to_openwebui_chat, validate_openwebui_chat_readback,
     OpenWebUiError,
 };

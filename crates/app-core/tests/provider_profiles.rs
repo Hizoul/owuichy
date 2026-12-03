@@ -1,4 +1,4 @@
-use omarchy_owui_app_core::AppCore;
+use owuichy_app_core::AppCore;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;

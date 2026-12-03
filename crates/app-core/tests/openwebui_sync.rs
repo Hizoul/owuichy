@@ -1,10 +1,10 @@
 use conversation_model::{
     ContentBlock, Conversation, GenerationRoute, GenerationState, MessageRole, SyncPolicy,
 };
-use omarchy_owui_app_core::{AppCore, AppCoreError};
-use omarchy_owui_openwebui_protocol::{OpenWebUiAuth, OpenWebUiError};
-use omarchy_owui_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
-use omarchy_owui_storage::{SqliteRepository, SyncQueueState};
+use owuichy_app_core::{AppCore, AppCoreError};
+use owuichy_openwebui_protocol::{OpenWebUiAuth, OpenWebUiError};
+use owuichy_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
+use owuichy_storage::{SqliteRepository, SyncQueueState};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -15,8 +15,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-const REMOTE_CREATE_DB_ENV: &str = "OMARCHY_OWUI_REMOTE_CREATE_DB";
-const REMOTE_CREATE_INSTANCE_ENV: &str = "OMARCHY_OWUI_REMOTE_CREATE_INSTANCE";
+const REMOTE_CREATE_DB_ENV: &str = "OWUICHY_REMOTE_CREATE_DB";
+const REMOTE_CREATE_INSTANCE_ENV: &str = "OWUICHY_REMOTE_CREATE_INSTANCE";
 
 #[tokio::test]
 async fn remote_create_worker_child_waits_for_create_response() {

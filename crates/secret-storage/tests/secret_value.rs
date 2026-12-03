@@ -1,4 +1,4 @@
-use omarchy_owui_secret_storage::SecretValue;
+use owuichy_secret_storage::SecretValue;
 
 #[test]
 fn credential_debug_output_is_redacted() {

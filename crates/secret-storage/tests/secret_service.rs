@@ -1,4 +1,4 @@
-use omarchy_owui_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
+use owuichy_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
 use std::process::Command;
 
 struct Cleanup<'a> {

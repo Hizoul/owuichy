@@ -3,15 +3,15 @@
 The native app works standalone. This template is not enabled by package
 installation and contains no credentials, networking or conversation storage.
 
-Review `/usr/share/omarchy-owui/omarchy-plugin/` before explicitly opting in:
+Review `/usr/share/owuichy/omarchy-plugin/` before explicitly opting in:
 
 ```sh
-plugin="$HOME/.config/omarchy/plugins/omarchy-owui.chat"
+plugin="$HOME/.config/omarchy/plugins/owuichy.chat"
 test ! -e "$plugin" || { printf 'Existing customized plugin: review instead of overwriting\n' >&2; exit 1; }
 mkdir -p "$(dirname "$plugin")"
-cp -r /usr/share/omarchy-owui/omarchy-plugin "$plugin"
+cp -r /usr/share/owuichy/omarchy-plugin "$plugin"
 omarchy-shell shell rescanPlugins
-omarchy plugin enable omarchy-owui.chat
+omarchy plugin enable owuichy.chat
 ```
 
 The package already installs the D-Bus activation descriptor. Do not copy a
@@ -22,6 +22,6 @@ conversation and background work. Actual bar placement, scaled monitors and
 Pop out still require live user acceptance.
 
 For install, upgrade, backups, recovery and uninstall, read the packaged
-`/usr/share/doc/omarchy-owui/install-arch.md`. Disable a copied plugin explicitly
+`/usr/share/doc/owuichy/install-arch.md`. Disable a copied plugin explicitly
 if uninstalling the native executable; uninstall does not delete user copies,
 conversation data or keyring credentials.

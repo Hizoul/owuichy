@@ -1,7 +1,7 @@
 use conversation_model::{
     ContentBlock, Conversation, ConversationId, Message, MessageId, MessageRole, SyncPolicy,
 };
-use omarchy_owui_secret_storage::CredentialId;
+use owuichy_secret_storage::CredentialId;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use std::collections::BTreeMap;
 use std::path::Path;

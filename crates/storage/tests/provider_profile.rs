@@ -1,5 +1,5 @@
-use omarchy_owui_secret_storage::CredentialId;
-use omarchy_owui_storage::{ProviderProfile, SqliteRepository};
+use owuichy_secret_storage::CredentialId;
+use owuichy_storage::{ProviderProfile, SqliteRepository};
 use uuid::Uuid;
 
 #[test]

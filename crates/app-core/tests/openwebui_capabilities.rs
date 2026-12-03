@@ -1,6 +1,6 @@
-use omarchy_owui_app_core::{AppCore, AppCoreError};
-use omarchy_owui_openwebui_protocol::{OpenWebUiAuth, OpenWebUiCapabilities};
-use omarchy_owui_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
+use owuichy_app_core::{AppCore, AppCoreError};
+use owuichy_openwebui_protocol::{OpenWebUiAuth, OpenWebUiCapabilities};
+use owuichy_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;

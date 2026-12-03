@@ -1,7 +1,7 @@
 use conversation_model::{ContentBlock, Conversation, MessageRole};
 use futures_util::StreamExt;
-use omarchy_owui_provider_openai::{ChatDelta, OpenAICompatibleProvider};
-use omarchy_owui_secret_storage::SecretValue;
+use owuichy_provider_openai::{ChatDelta, OpenAICompatibleProvider};
+use owuichy_secret_storage::SecretValue;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::thread::{self, JoinHandle};

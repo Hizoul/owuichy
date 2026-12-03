@@ -1,5 +1,5 @@
 use conversation_model::{Conversation, SyncPolicy};
-use omarchy_owui_storage::{SqliteRepository, StorageError};
+use owuichy_storage::{SqliteRepository, StorageError};
 
 #[test]
 fn synced_conversation_requires_a_selected_instance() {

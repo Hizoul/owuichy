@@ -27,12 +27,12 @@ trap cleanup EXIT
 trap 'printf "Historical native upgrade failed at line %s\n" "$LINENO" >&2' ERR
 export HOME="$profile" XDG_CONFIG_HOME="$profile/config" XDG_DATA_HOME="$profile/data"
 export XDG_CACHE_HOME="$profile/cache" XDG_STATE_HOME="$profile/state" XDG_RUNTIME_DIR="$profile/runtime"
-mkdir -p "$XDG_DATA_HOME/omarchy-owui" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"
+mkdir -p "$XDG_DATA_HOME/owuichy" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
 export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_STYLE_OVERRIDE=Fusion
-export OMARCHY_OWUI_PRESENTATION=native DBUS_SESSION_BUS_ADDRESS="unix:path=$profile/no-bus"
-unset QT_QPA_PLATFORMTHEME HYPRLAND_INSTANCE_SIGNATURE OMARCHY_OWUI_SMOKE_TEST OMARCHY_OWUI_BAR_START
-database="$XDG_DATA_HOME/omarchy-owui/client.sqlite3"
+export OWUICHY_PRESENTATION=native DBUS_SESSION_BUS_ADDRESS="unix:path=$profile/no-bus"
+unset QT_QPA_PLATFORMTHEME HYPRLAND_INSTANCE_SIGNATURE OWUICHY_SMOKE_TEST OWUICHY_BAR_START
+database="$XDG_DATA_HOME/owuichy/client.sqlite3"
 if [[ -n "${3:-}" ]]; then
     # Clone the disposable lifecycle probe's pre-upgrade database; never write
     # to or remove a caller-supplied source database.

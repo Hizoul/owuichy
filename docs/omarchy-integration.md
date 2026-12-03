@@ -7,7 +7,7 @@ The main product is a normal native Linux application and remains the only chat 
 
 The locally tested native Arch package installs an absolute-path activation
 descriptor under `/usr/share/dbus-1/services/` and an optional plugin template
-under `/usr/share/omarchy-owui/`; it never copies/enables user plugins or edits
+under `/usr/share/owuichy/`; it never copies/enables user plugins or edits
 desktop configuration. Installed release standalone launch and private-bus cold
 activation pass in a disposable Arch runtime container. The user separately
 verified live bar-click/placement/Pop out behavior. See `install-arch.md`.
@@ -20,13 +20,13 @@ One long-running Quickshell process loads third-party QML plugins from `~/.confi
 - A bar click sends the icon's global position with `ToggleAt`; before that request can map a new surface, the app arms a named, session-only Hyprland rule for its initial title. The rule floats/sizes the first map, is disabled as soon as the app window is identified, and is not written to Hyprland configuration. The app keeps the anchored window transparent until its current float/resize/move request completes, then reveals it clamped to the monitor work area. Float, move and fitted resize use Hyprland's window-addressed Lua dispatchers so they target the chat window rather than whichever window happens to be active. No intermediate control panel or second chat frontend is opened.
 - **Pop out** changes that same window to a regular compositor-managed window. By default, later bar clicks hide/show it; an app settings checkbox can instead return it to anchored floating mode.
 - `Ctrl+Shift+Space` remains an in-app shortcut. No global shortcut or user Hyprland configuration is installed by the app.
-- The D-Bus activation service launches the app hidden in Omarchy presentation mode. The native app remains independently launchable outside Omarchy/Hyprland; `OMARCHY_OWUI_PRESENTATION=omarchy|native` is available as a development override.
+- The D-Bus activation service launches the app hidden in Omarchy presentation mode. The native app remains independently launchable outside Omarchy/Hyprland; `OWUICHY_PRESENTATION=omarchy|native` is available as a development override.
 - Theme colors are read from the active Omarchy palette at startup and every 2 seconds in all presentation modes (serial-fenced, off the UI thread). The plugin receives no credentials or durable app state.
 
 ## M7 acceptance — user verified
 - The installed app/plugin passed user visual acceptance for actual bar clicks, anchor placement, cold start without tiling/reflow, hide/show, Pop out/return, standalone launch and plugin-free operation.
 - Anchored presentation computes fitted dimensions from the selected monitor's logical work area, issues a Hyprland resize before clamping/moving, and permits Qt to honor compact sizes down to 480×360 logical pixels. The bar coordinate helper uses the installed Omarchy coordinate conversion and a 2-logical-pixel gap. Small-display layout/interaction is out of scope.
-- `cargo test -p omarchy-owui`, `cargo clippy -p omarchy-owui --all-targets -- -D warnings`, rustfmt, native QML/history smoke, palette smoke, `qmllint`, `omarchy plugin validate`, and `git diff --check` have passed for the source tree.
+- `cargo test -p owuichy`, `cargo clippy -p owuichy --all-targets -- -D warnings`, rustfmt, native QML/history smoke, palette smoke, `qmllint`, `omarchy plugin validate`, and `git diff --check` have passed for the source tree.
 - A local cold-start `busctl` call exposed `ToggleAt` and `PopOut`, returned `b true`, and reported the app PID. The isolated headless activation attempt is not part of the smoke script because the session manager inherited desktop portal/display state rather than the test's offscreen environment.
 - No active user shell plugin or Hyprland configuration was modified during this source change. The optional global shortcut and manual install steps remain in the plugin README.
 
