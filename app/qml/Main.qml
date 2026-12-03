@@ -14,7 +14,6 @@ ApplicationWindow {
     visible: root.backend.presentation_visible
     opacity: presentationReadiness.opacity
     title: qsTr("Owuichy")
-    icon.source: "qrc:/qt/qml/org/omarchy/owui/assets/logo.svg"
     color: root.themeBackground
     property int presentationActivationCount: 0
     property bool settingsVisible: false
@@ -792,6 +791,14 @@ ApplicationWindow {
                 anchors.fill: parent
                 anchors.leftMargin: uiMetrics.spacing(20)
                 anchors.rightMargin: uiMetrics.spacing(20)
+                Image {
+                    source: "qrc:/qt/qml/org/omarchy/owui/assets/logo.svg"
+                    sourceSize.width: 24
+                    sourceSize.height: 24
+                    Layout.preferredWidth: 24
+                    Layout.preferredHeight: 24
+                    smooth: true
+                }
                 Label {
                     text: qsTr("Owuichy")
                     color: root.themeForeground
