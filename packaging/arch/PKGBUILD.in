@@ -35,7 +35,7 @@ check() {
 
 package() {
     cd "$srcdir/$pkgname-$pkgver"
-    install -Dm755 target/release/owuichy "$pkgdir/usr/bin/owuichy"
+    install -Dm755 "${CARGO_TARGET_DIR:-target}/release/owuichy" "$pkgdir/usr/bin/owuichy"
     install -Dm644 packaging/owuichy.desktop \
         "$pkgdir/usr/share/applications/owuichy.desktop"
     install -Dm644 app/assets/logo.svg \
