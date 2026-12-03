@@ -30,6 +30,7 @@ FocusScope {
     property var branchAvailability: function(messageIndex, direction) { return false }
     property var editShortcuts: ["e"]
     property var regenerateShortcuts: ["r"]
+    property var toggleSourcesShortcuts: ["s"]
     property var scrollLineUpShortcuts: ["h"]
     property var scrollLineDownShortcuts: ["l"]
     property var scrollHalfPageUpShortcuts: ["Ctrl+U"]
@@ -113,6 +114,46 @@ FocusScope {
         }
     }
 
+    // Lifts the marker-delimited sources block out of the rendered message so it can be
+    // shown behind a button. Items are { link, detail }: a one-line link and an
+    // expandable detail (URL and excerpt).
+    function splitSources(html) {
+        const value = String(html || "")
+        const startToken = "<!--owuichy-sources:"
+        const itemToken = "<!--owuichy-source-->"
+        const detailToken = "<!--owuichy-source-detail-->"
+        const endToken = "<!--owuichy-sources-end-->"
+        const empty = { answer: value, count: 0, items: [] }
+        const start = value.indexOf(startToken)
+        if (start < 0)
+            return empty
+        const headerEnd = value.indexOf("-->", start)
+        const end = value.indexOf(endToken, headerEnd)
+        if (headerEnd < 0 || end < 0)
+            return empty
+        const items = value.slice(headerEnd + 3, end).split(itemToken).slice(1).map(function(item) {
+            const at = item.indexOf(detailToken)
+            return at < 0 ? { link: item, detail: "" }
+                : { link: item.slice(0, at), detail: item.slice(at + detailToken.length) }
+        })
+        return {
+            answer: value.slice(0, start) + value.slice(end + endToken.length),
+            count: items.length,
+            items: items
+        }
+    }
+
+    function hasSources(messageIndex) {
+        return messageIndex >= 0 && messageIndex < messageLines.length
+            && splitSources(splitReasoning(messageLines[messageIndex]).answer).count > 0
+    }
+
+    function toggleSources(messageIndex) {
+        const row = messageList.itemAtIndex(messageIndex)
+        if (row && row.sourceParts.count > 0)
+            row.sourcesExpanded = !row.sourcesExpanded
+    }
+
     onConversationIdChanged: {
         resettingConversation = true
         followingTail = true
@@ -193,6 +234,10 @@ FocusScope {
                        && root.messageRoles[currentIndex] === "user" && !root.busy) {
                 root.editRequested(currentIndex)
                 event.accepted = true
+            } else if (root.matches(root.toggleSourcesShortcuts, chord)
+                       && root.hasSources(currentIndex)) {
+                root.toggleSources(currentIndex)
+                event.accepted = true
             } else if (root.matches(root.regenerateShortcuts, chord)
                        && root.messageRoles[currentIndex] === "assistant" && !root.busy) {
                 root.regenerateRequested(currentIndex)
@@ -209,7 +254,13 @@ FocusScope {
             id: messageRow
             required property int index
             required property string modelData
-            readonly property var renderedParts: root.splitReasoning(modelData)
+            readonly property var reasoningParts: root.splitReasoning(modelData)
+            readonly property var sourceParts: root.splitSources(reasoningParts.answer)
+            readonly property var renderedParts: ({
+                answer: sourceParts.answer,
+                reasoning: reasoningParts.reasoning
+            })
+            property bool sourcesExpanded: false
             property bool reasoningExpansionOverridden: false
             property bool reasoningExpandedOverride: false
             readonly property bool reasoningExpanded: reasoningExpansionOverridden
@@ -224,7 +275,10 @@ FocusScope {
             highlighted: index === messageList.currentIndex && messageList.activeFocus
             Accessible.name: (root.messageRoles[index] || "message") + ": " + modelData
             Accessible.role: Accessible.ListItem
-            onModelDataChanged: reasoningExpansionOverridden = false
+            onModelDataChanged: {
+                reasoningExpansionOverridden = false
+                sourcesExpanded = false
+            }
             onClicked: messageList.currentIndex = index
             background: Rectangle {
                 radius: 0
@@ -285,6 +339,73 @@ FocusScope {
                         persistentSelection: true
                         activeFocusOnTab: false
                         padding: root.metrics ? root.metrics.spacing(12) : 12
+                    }
+                }
+                ColumnLayout {
+                    objectName: "sourcesDisclosure"
+                    Layout.fillWidth: true
+                    visible: !messageRow.isStreamingMessage && messageRow.sourceParts.count > 0
+                    spacing: root.metrics ? root.metrics.spacing(4) : 4
+                    Button {
+                        objectName: "sourcesToggleButton"
+                        Layout.alignment: Qt.AlignLeft
+                        text: messageRow.sourcesExpanded
+                            ? qsTr("Hide sources") : qsTr("Sources (%1)").arg(messageRow.sourceParts.count)
+                        Accessible.name: text
+                        onClicked: messageRow.sourcesExpanded = !messageRow.sourcesExpanded
+                    }
+                    Repeater {
+                        model: messageRow.sourcesExpanded ? messageRow.sourceParts.items : []
+                        delegate: ColumnLayout {
+                            id: sourceEntry
+                            required property var modelData
+                            property bool detailExpanded: false
+                            Layout.fillWidth: true
+                            spacing: 0
+                            RowLayout {
+                                Layout.fillWidth: true
+                                TextEdit {
+                                    objectName: "sourceLink"
+                                    Layout.fillWidth: true
+                                    text: sourceEntry.modelData.link
+                                    textFormat: TextEdit.RichText
+                                    color: root.foreground
+                                    wrapMode: TextEdit.Wrap
+                                    readOnly: true
+                                    selectByMouse: true
+                                    activeFocusOnTab: false
+                                    onLinkActivated: function(link) {
+                                        if (link.startsWith("https://") || link.startsWith("http://"))
+                                            Qt.openUrlExternally(link)
+                                    }
+                                    leftPadding: root.metrics ? root.metrics.spacing(12) : 12
+                                }
+                                Button {
+                                    objectName: "sourceDetailButton"
+                                    flat: true
+                                    visible: sourceEntry.modelData.detail.length > 0
+                                    activeFocusOnTab: false
+                                    text: sourceEntry.detailExpanded ? qsTr("Less") : qsTr("More")
+                                    Accessible.name: sourceEntry.detailExpanded
+                                        ? qsTr("Hide source details") : qsTr("Show source details")
+                                    onClicked: sourceEntry.detailExpanded = !sourceEntry.detailExpanded
+                                }
+                            }
+                            TextEdit {
+                                objectName: "sourceDetail"
+                                Layout.fillWidth: true
+                                visible: sourceEntry.detailExpanded
+                                text: sourceEntry.modelData.detail
+                                textFormat: TextEdit.RichText
+                                color: root.foreground
+                                wrapMode: TextEdit.Wrap
+                                readOnly: true
+                                selectByMouse: true
+                                activeFocusOnTab: false
+                                leftPadding: root.metrics ? root.metrics.spacing(24) : 24
+                                rightPadding: root.metrics ? root.metrics.spacing(12) : 12
+                            }
+                        }
                     }
                 }
                 TextEdit {

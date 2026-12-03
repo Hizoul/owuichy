@@ -213,6 +213,50 @@ Rectangle {
             verify(body.visible, "the saved preference should expand new reasoning")
         }
 
+        function test_sourcesAreLinksBehindAButtonWithPerSourceDetail() {
+            const block = "<!--owuichy-sources:2-->"
+                + "<!--owuichy-source--><a href=\"https://a.test\">A</a> <small>a.test</small>"
+                + "<!--owuichy-source-detail--><p>A excerpt</p>"
+                + "<!--owuichy-source--><a href=\"https://b.test\">B</a>"
+                + "<!--owuichy-source-detail--><p>B excerpt</p>"
+                + "<!--owuichy-sources-end-->"
+            const parts = transcript.splitSources("<p>Answer</p>" + block)
+            compare(parts.answer, "<p>Answer</p>")
+            compare(parts.count, 2)
+            verify(parts.items[0].link.includes("a.test"))
+            compare(parts.items[1].detail, "<p>B excerpt</p>")
+
+            transcript.messageRoles = ["assistant"]
+            transcript.messageLines = ["<p>Answer</p>" + block]
+            wait(0)
+            const row = transcript.listView.itemAtIndex(0)
+            const toggle = findChild(row, "sourcesToggleButton")
+            compare(toggle.text, "Sources (2)")
+            verify(findChild(row, "sourceLink") === null, "sources should start collapsed")
+            verify(!findChild(row, "messageBody").text.includes("owuichy"))
+            mouseClick(toggle)
+            wait(0)
+            verify(findChild(row, "sourceLink") !== null, "expanding shows the links")
+            verify(findChild(row, "sourceDetail") !== null)
+            verify(!findChild(row, "sourceDetail").visible, "details stay collapsed")
+            mouseClick(findChild(row, "sourceDetailButton"))
+            verify(findChild(row, "sourceDetail").visible)
+            verify(findChild(row, "sourceDetail").text.includes("A excerpt"))
+        }
+
+        function test_sourcesShortcutTogglesTheFocusedMessage() {
+            transcript.messageRoles = ["assistant"]
+            transcript.messageLines = ["<p>Answer</p><!--owuichy-sources:1-->"
+                + "<!--owuichy-source-->L<!--owuichy-source-detail-->D<!--owuichy-sources-end-->"]
+            wait(0)
+            transcript.listView.forceActiveFocus()
+            const row = transcript.listView.itemAtIndex(0)
+            keyClick(Qt.Key_S)
+            verify(row.sourcesExpanded)
+            keyClick(Qt.Key_S)
+            verify(!row.sourcesExpanded)
+        }
+
         function test_messageTextCanBeSelectedAndCopied() {
             const row = transcript.listView.itemAtIndex(0)
             const body = findChild(row, "messageBody")

@@ -175,6 +175,9 @@ ApplicationWindow {
             } else if (definition.id === "regenerate-message") {
                 enabled = !backend.busy && role === "assistant"
                 reason = enabled ? "" : qsTr("Focus an assistant message in the transcript")
+            } else if (definition.id === "toggle-sources") {
+                enabled = messageTranscript.hasSources(messageIndex)
+                reason = enabled ? "" : qsTr("Focus a message that has sources")
             } else if (definition.id === "previous-branch") {
                 enabled = !backend.busy && hasConversation
                     && backend.canNavigateBranchAtMessage(messageIndex, -1)
@@ -243,6 +246,9 @@ ApplicationWindow {
             if (paletteActions.find(function(item) { return item.id === actionId }).enabled)
                 backend.prepareAssistantRegeneration(messageTranscript.listView.currentIndex,
                     searchToggle.checked, inferenceRouteSelector.currentText === "Open WebUI")
+            break
+        case "toggle-sources":
+            messageTranscript.toggleSources(messageTranscript.listView.currentIndex)
             break
         case "previous-branch":
             backend.navigateBranchAtMessage(messageTranscript.listView.currentIndex, -1)
@@ -1091,6 +1097,7 @@ ApplicationWindow {
                         rightShortcuts: actionRegistry.sequencesFor("next-branch")
                         editShortcuts: actionRegistry.sequencesFor("edit-message")
                         regenerateShortcuts: actionRegistry.sequencesFor("regenerate-message")
+                        toggleSourcesShortcuts: actionRegistry.sequencesFor("toggle-sources")
                         scrollLineUpShortcuts: actionRegistry.sequencesFor("scroll-line-up")
                         scrollLineDownShortcuts: actionRegistry.sequencesFor("scroll-line-down")
                         scrollHalfPageUpShortcuts: actionRegistry.sequencesFor("scroll-half-page-up")
