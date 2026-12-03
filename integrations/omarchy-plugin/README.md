@@ -1,4 +1,4 @@
-# Omarchy Chat shell adapter
+# Owuichy shell adapter
 
 This is an optional, disposable Quickshell adapter. It contains no conversation,
 provider, credential, network, or synchronization logic. The native Rust/Qt app

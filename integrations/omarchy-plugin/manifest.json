@@ -1,17 +1,17 @@
 {
   "schemaVersion": 1,
   "id": "owuichy.chat",
-  "name": "Omarchy Chat",
+  "name": "Owuichy",
   "version": "0.1.0",
   "author": "Omarchy Chat contributors",
-  "description": "Thin Omarchy bar control for the native Omarchy Chat app.",
+  "description": "Thin Omarchy bar control for the native Owuichy app.",
   "kinds": ["bar-widget"],
   "entryPoints": {
     "barWidget": "BarWidget.qml"
   },
   "barWidget": {
-    "displayName": "Omarchy Chat",
-    "description": "Toggle the full Omarchy Chat window.",
+    "displayName": "Owuichy",
+    "description": "Toggle the full Owuichy window.",
     "category": "Apps",
     "allowMultiple": false,
     "defaultSection": "left"

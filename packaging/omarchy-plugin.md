@@ -1,4 +1,4 @@
-# Optional Omarchy Chat bar plugin (packaged installation)
+# Optional Owuichy bar plugin (packaged installation)
 
 The native app works standalone. This template is not enabled by package
 installation and contains no credentials, networking or conversation storage.

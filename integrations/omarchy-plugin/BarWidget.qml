@@ -18,8 +18,8 @@ BarWidget {
     text: "\uf086"
     slotSize: Style.bar.statusSlot
     fontSize: Style.font.caption
-    tooltipText: "Omarchy Chat"
-    Accessible.name: "Toggle Omarchy Chat"
+    tooltipText: "Owuichy"
+    Accessible.name: "Toggle Owuichy"
     onPressed: function(mouseButton) {
       const screenPoint = button.mapToGlobal(Qt.point(button.width / 2, button.height))
       const origin = PresentationAnchor.windowOrigin(screenPoint, 940, 2)
