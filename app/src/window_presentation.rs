@@ -179,7 +179,7 @@ pub fn dispatch_resize(address: &str, width: i32, height: i32) -> String {
 
 pub fn initial_window_rule_script(enabled: bool) -> &'static str {
     if enabled {
-        "if owuichy_initial_float_rule == nil then owuichy_initial_float_rule = hl.window_rule({ name = \"owuichy-initial-float\", match = { initial_title = \"^Omarchy Chat$\" }, float = true, size = { 940, 680 } }) end; owuichy_initial_float_rule:set_enabled(true)"
+        "if owuichy_initial_float_rule == nil then owuichy_initial_float_rule = hl.window_rule({ name = \"owuichy-initial-float\", match = { initial_title = \"^Owuichy$\" }, float = true, size = { 940, 680 } }) end; owuichy_initial_float_rule:set_enabled(true)"
     } else {
         "if owuichy_initial_float_rule ~= nil then owuichy_initial_float_rule:set_enabled(false) end"
     }
@@ -223,7 +223,7 @@ pub fn apply_hyprland_mode(
         return Err("Hyprland could not list application windows".to_owned());
     }
     let address = window_address_for_pid(&String::from_utf8_lossy(&clients.stdout), pid)
-        .ok_or_else(|| "Could not locate the Omarchy Chat window in Hyprland".to_owned())?;
+        .ok_or_else(|| "Could not locate the Owuichy window in Hyprland".to_owned())?;
     let initial_rule_disable = set_initial_window_float_rule(false);
 
     let float_result = Command::new("hyprctl")
@@ -309,7 +309,7 @@ mod tests {
 
     #[test]
     fn initial_float_rule_is_named_scoped_and_can_be_armed_or_disarmed() {
-        assert!(initial_window_rule_script(true).contains("initial_title = \"^Omarchy Chat$\""));
+        assert!(initial_window_rule_script(true).contains("initial_title = \"^Owuichy$\""));
         assert!(initial_window_rule_script(true).contains("float = true, size = { 940, 680 }"));
         assert!(initial_window_rule_script(true).ends_with("set_enabled(true)"));
         assert!(initial_window_rule_script(false).contains("set_enabled(false)"));

@@ -24,9 +24,9 @@ fn main() -> ExitCode {
         app.as_mut()
             .set_organization_name(&QString::from("Omarchy"));
         app.as_mut()
-            .set_application_name(&QString::from("Omarchy Chat"));
+            .set_application_name(&QString::from("Owuichy"));
     } else {
-        eprintln!("Cannot launch Omarchy Chat: native application initialization failed");
+        eprintln!("Cannot launch Owuichy: native application initialization failed");
         return ExitCode::FAILURE;
     }
 
@@ -46,11 +46,11 @@ fn main() -> ExitCode {
         engine.as_mut().load(&QUrl::from(root_url));
         connection
     } else {
-        eprintln!("Cannot launch Omarchy Chat: native QML engine initialization failed");
+        eprintln!("Cannot launch Owuichy: native QML engine initialization failed");
         return ExitCode::FAILURE;
     };
     if !root_created.load(Ordering::Acquire) {
-        eprintln!("Cannot launch Omarchy Chat: native QML root failed to load");
+        eprintln!("Cannot launch Owuichy: native QML root failed to load");
         return ExitCode::FAILURE;
     }
 

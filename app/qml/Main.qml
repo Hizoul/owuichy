@@ -13,7 +13,7 @@ ApplicationWindow {
     minimumHeight: 360
     visible: root.backend.presentation_visible
     opacity: presentationReadiness.opacity
-    title: qsTr("Omarchy Chat")
+    title: qsTr("Owuichy")
     icon.source: "qrc:/qt/qml/org/omarchy/owui/assets/logo.svg"
     color: root.themeBackground
     property int presentationActivationCount: 0
@@ -793,7 +793,7 @@ ApplicationWindow {
                 anchors.leftMargin: uiMetrics.spacing(20)
                 anchors.rightMargin: uiMetrics.spacing(20)
                 Label {
-                    text: qsTr("Omarchy Chat")
+                    text: qsTr("Owuichy")
                     color: root.themeForeground
                     font.pixelSize: 18
                     font.weight: Font.DemiBold

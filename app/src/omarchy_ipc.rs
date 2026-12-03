@@ -62,7 +62,7 @@ impl IpcService {
         #[cfg(not(test))]
         {
             if let Err(error) = crate::window_presentation::set_initial_window_float_rule(true) {
-                eprintln!("Could not arm Omarchy Chat's initial floating rule: {error}");
+                eprintln!("Could not arm Owuichy's initial floating rule: {error}");
             }
         }
         self.dispatch(PresentationRequest::ToggleAt { x, y })
