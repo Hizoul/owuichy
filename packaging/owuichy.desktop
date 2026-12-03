@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Omarchy Chat
-Comment=Local-first AI chat with optional Open WebUI synchronization
+Name=Owuichy
+Comment=Open WebUI client for Omarchy
 Exec=owuichy
 TryExec=owuichy
 Icon=owuichy
