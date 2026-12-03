@@ -3,7 +3,7 @@
   "id": "owuichy.chat",
   "name": "Owuichy",
   "version": "0.1.0",
-  "author": "Omarchy Chat contributors",
+  "author": "Owuichy contributors",
   "description": "Thin Omarchy bar control for the native Owuichy app.",
   "kinds": ["bar-widget"],
   "entryPoints": {

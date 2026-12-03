@@ -1,6 +1,6 @@
 # Local pre-release snapshot recipe. scripts/build-arch-package.sh renders the
 # archive checksum; public source fetching is deliberately deferred.
-# Maintainer: Omarchy Chat contributors
+# Maintainer: Owuichy contributors
 pkgname=owuichy
 pkgver=0.1.0
 pkgrel=1

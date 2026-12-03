@@ -720,6 +720,18 @@
     "source": "registry+https://github.com/rust-lang/crates.io-index"
   },
   {
+    "name": "once_cell",
+    "version": "1.21.4",
+    "declared_license": "MIT OR Apache-2.0",
+    "source": "registry+https://github.com/rust-lang/crates.io-index"
+  },
+  {
+    "name": "ordered-stream",
+    "version": "0.2.0",
+    "declared_license": "MIT OR Apache-2.0",
+    "source": "registry+https://github.com/rust-lang/crates.io-index"
+  },
+  {
     "name": "owuichy",
     "version": "0.1.0",
     "declared_license": "MIT",
@@ -754,18 +766,6 @@
     "version": "0.1.0",
     "declared_license": "MIT",
     "source": null
-  },
-  {
-    "name": "once_cell",
-    "version": "1.21.4",
-    "declared_license": "MIT OR Apache-2.0",
-    "source": "registry+https://github.com/rust-lang/crates.io-index"
-  },
-  {
-    "name": "ordered-stream",
-    "version": "0.2.0",
-    "declared_license": "MIT OR Apache-2.0",
-    "source": "registry+https://github.com/rust-lang/crates.io-index"
   },
   {
     "name": "parking",

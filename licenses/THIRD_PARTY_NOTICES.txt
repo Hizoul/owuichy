@@ -1,4 +1,4 @@
-Omarchy Chat: pre-release third-party license inventory
+Owuichy: pre-release third-party license inventory
 Target: x86_64-unknown-linux-gnu; locked app graph; cargo-about 0.9.2
 
 This inventory is accompanied by the original-license/attribution supplements
@@ -4780,7 +4780,7 @@ Project-owned code: original MIT license
 
 MIT License
 
-Copyright (c) 2026 Omarchy Chat contributors
+Copyright (c) 2026 Owuichy contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

@@ -121,16 +121,16 @@
     "codespan-reporting has two locked versions; its 0.11.1 original license is a supplement, not a name-wide cargo-about override."
   ],
   "bundle": {
-    "notice_sha256": "60392eecc46984a942857547423e60a36ca9e6bb686fbddbead7c9154b8b71bd",
-    "inventory_sha256": "4c2238867890ec232e8640ded864559faec54a7c82500f5e7bb3f1ec12fd910c",
+    "notice_sha256": "17e1aadd4e8feaecbfde7e713c5e78d288b1b095374330d375daffd132b9be5b",
+    "inventory_sha256": "9331b12592d4871205d97fba1fa5d3d4787a0272be0a1793073fb153f577c2ab",
     "source_files": [
       {
         "file": "LICENSE",
-        "sha256": "7f41bb9799aec07247f32da32abd403869c7196f253c4ec853a51f0b1dd817bb"
+        "sha256": "e6e8667f13f2eef5e3f5fdae9448312291055a016569e241afd0a5c2711b9037"
       },
       {
         "file": "Cargo.lock",
-        "sha256": "e0f550c5da2d3f00e9f9afa451d37b514830d4ed55c056f924c9b8618999de7c"
+        "sha256": "456761025ccdada4e99322631e4006811483d13e2023ca5b3924fc5ec466311f"
       },
       {
         "file": "Cargo.toml",
@@ -138,11 +138,11 @@
       },
       {
         "file": "app/Cargo.toml",
-        "sha256": "3fb57093858bfb67666abf5aafcb38ba76ef2cc2d07b36db0580e7a3e1feb250"
+        "sha256": "7ad7094e25660c57a4c0d5c658d543048d97672a21c22dba02d410056b69e462"
       },
       {
         "file": "crates/app-core/Cargo.toml",
-        "sha256": "a43a4ff8a3af242a3ad0d0176e355fb8f33f076523aa604bdf2ca987b7d14b97"
+        "sha256": "85f2bbf2e165a44879a98cae0dac034db05b6e78796ba5ffc89b49aeee2c62b7"
       },
       {
         "file": "crates/conversation-model/Cargo.toml",
@@ -150,19 +150,19 @@
       },
       {
         "file": "crates/openwebui-protocol/Cargo.toml",
-        "sha256": "d1cddce6ffcc668f985e4f2a5b071580d628accf01b19885b7d17756cce36ec3"
+        "sha256": "b05d2e9f4d713477adde9da77befd8e82d0b3c8cfbfb78d4e527898d1b391778"
       },
       {
         "file": "crates/provider-openai/Cargo.toml",
-        "sha256": "0d8726dd9395f3d218b2ce05441919323b9599664f9c66811f138563e9cf01e8"
+        "sha256": "59cfdf856820351fbbabf956a0c2a2d73efa2f0cb450be6be49f06bb273e153c"
       },
       {
         "file": "crates/secret-storage/Cargo.toml",
-        "sha256": "e2b47ea3274c7b072061e2249104fae50cbc7b8725dd275022fe7a468554ddcf"
+        "sha256": "aa1bb2171ab765736959b7ccbf3e01548c344d56a94f4968168fbfac8cb6a74d"
       },
       {
         "file": "crates/storage/Cargo.toml",
-        "sha256": "f14181e80a27be366fe1f43f912fa2e80d8745f5abfe64032238fc4f7ec5ba32"
+        "sha256": "38df5fd797f3fc342c5ff96ccbb2399495da5645b10cde7c76180098d0193c25"
       },
       {
         "file": "spike/Cargo.toml",
@@ -174,7 +174,7 @@
       },
       {
         "file": "packaging/notices.hbs",
-        "sha256": "d27f16da3f8a9f40300edd432631162de2ff59a1bdf4212ed0f73036549ac76c"
+        "sha256": "945d3618488c007229616ce5d1379afe3ae6a27cfebae54311d00f922141465b"
       }
     ]
   }
