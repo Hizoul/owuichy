@@ -1311,7 +1311,9 @@ impl qobject::AppBackend {
                         let worker_qt_thread = qt_thread.clone();
                         start_sync_worker(instance_id, move |conversation_id, state, snapshot| {
                             let _ = worker_qt_thread.queue(move |mut backend| {
-                                if conversation_id == "__generation_recovery__" {
+                                if conversation_id == "__generation_recovery__"
+                                    || conversation_id == "__sync_progress__"
+                                {
                                     backend.as_mut().set_status(QString::from(state.as_str()));
                                     return;
                                 }
@@ -3661,6 +3663,91 @@ fn take_startup_recovered_generations() -> usize {
     std::mem::take(&mut state.recovered_generations)
 }
 
+const RECONCILE_BATCH_CHATS: usize = 10;
+const UPLOADS_PER_RECONCILE_BATCH: usize = 20;
+
+/// Upload already-queued local changes (bounded) so reads never starve writes.
+fn drain_sync_uploads<F>(
+    app: &mut AppCore,
+    runtime: &tokio::runtime::Runtime,
+    instance_id: Uuid,
+    lease_duration_ms: i64,
+    notify: &mut F,
+) where
+    F: FnMut(String, String, Option<ConversationListSnapshot>),
+{
+    for _ in 0..UPLOADS_PER_RECONCILE_BATCH {
+        match runtime.block_on(app.process_next_openwebui_sync(instance_id, lease_duration_ms)) {
+            Ok(Some(item)) => notify(
+                item.object_id,
+                queue_state_label(item.state).into(),
+                conversation_list_snapshot(app).ok(),
+            ),
+            _ => break,
+        }
+    }
+}
+
+/// Remote reconciliation in small batches: reports progress and uploads local changes
+/// between batches. Timing goes to stderr (`[sync] ...`) for diagnosing slow starts.
+fn reconcile_interleaved<F>(
+    app: &mut AppCore,
+    runtime: &tokio::runtime::Runtime,
+    instance_id: Uuid,
+    lease_duration_ms: i64,
+    notify: &mut F,
+) -> Result<Vec<Conversation>, owuichy_app_core::AppCoreError>
+where
+    F: FnMut(String, String, Option<ConversationListSnapshot>),
+{
+    let started = Instant::now();
+    let mut run = runtime.block_on(app.begin_openwebui_reconcile(instance_id, None))?;
+    eprintln!(
+        "[sync] listed {} remote chats in {:?}",
+        run.total(),
+        run.list_duration()
+    );
+    let mut announced_changes = 0;
+    let mut fetch_time = Duration::ZERO;
+    while !run.is_fetch_complete() {
+        let batch_started = Instant::now();
+        runtime.block_on(app.reconcile_openwebui_chat_batch(&mut run, RECONCILE_BATCH_CHATS))?;
+        let batch_time = batch_started.elapsed();
+        fetch_time += batch_time;
+        eprintln!(
+            "[sync] reconciled {}/{} (skipped unchanged {}) batch {:?}",
+            run.processed(),
+            run.total(),
+            run.skipped_unchanged(),
+            batch_time
+        );
+        let snapshot = (run.changed().len() > announced_changes)
+            .then(|| conversation_list_snapshot(app).ok())
+            .flatten();
+        announced_changes = run.changed().len();
+        notify(
+            "__sync_progress__".into(),
+            format!("Syncing Open WebUI {}/{}…", run.processed(), run.total()),
+            snapshot,
+        );
+        drain_sync_uploads(app, runtime, instance_id, lease_duration_ms, notify);
+    }
+    let (total, skipped) = (run.total(), run.skipped_unchanged());
+    let reconciled = runtime.block_on(app.finish_openwebui_reconcile(run))?;
+    eprintln!(
+        "[sync] reconcile done: {total} chats, {skipped} unchanged-skipped, {} changed, fetch {:?}, total {:?}",
+        reconciled.len(),
+        fetch_time,
+        started.elapsed()
+    );
+    notify(
+        "__sync_progress__".into(),
+        "Open WebUI sync complete".into(),
+        None,
+    );
+    Ok(reconciled)
+}
+
 fn start_sync_worker<F>(instance_id: Uuid, mut notify: F)
 where
     F: FnMut(String, String, Option<ConversationListSnapshot>) + Send + 'static,
@@ -3705,7 +3792,14 @@ where
             let now = Instant::now();
             if should_discover_remote_chats(last_discovery, now) {
                 last_discovery = Some(now);
-                match runtime.block_on(app.reconcile_openwebui_chats(instance_id)) {
+                drain_sync_uploads(&mut app, &runtime, instance_id, lease_duration_ms, &mut notify);
+                match reconcile_interleaved(
+                    &mut app,
+                    &runtime,
+                    instance_id,
+                    lease_duration_ms,
+                    &mut notify,
+                ) {
                     Ok(reconciled) if !reconciled.is_empty() => {
                         for conversation in &reconciled {
                             notify(conversation.id.to_string(), "Reconciled".into(), None);
@@ -4204,6 +4298,51 @@ fn active_branch_openwebui_messages(conversation: &Conversation) -> Vec<Value> {
         .collect()
 }
 
+/// Markers the transcript uses to lift sources out of the answer into a collapsed disclosure.
+/// Layout: START{count}--> ( ITEM link DETAIL detail )* END
+const SOURCES_START_MARKER: &str = "<!--owuichy-sources:";
+const SOURCE_ITEM_MARKER: &str = "<!--owuichy-source-->";
+const SOURCE_DETAIL_MARKER: &str = "<!--owuichy-source-detail-->";
+const SOURCES_END_MARKER: &str = "<!--owuichy-sources-end-->";
+
+fn source_host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    host.strip_prefix("www.").unwrap_or(host)
+}
+
+/// One line per source (linked title + host) with an expandable detail (URL and excerpt).
+fn render_sources_block(sources: &[Source]) -> String {
+    let mut block = format!("{SOURCES_START_MARKER}{}-->", sources.len());
+    for source in sources {
+        let title = escape_html_text(&source.title);
+        block.push_str(SOURCE_ITEM_MARKER);
+        if is_safe_external_link(&source.url) {
+            block.push_str("<a href=\"");
+            block.push_str(&escape_html_text(&source.url));
+            block.push_str("\">");
+            block.push_str(&title);
+            block.push_str("</a>");
+        } else {
+            block.push_str(&title);
+        }
+        block.push_str(" <small>");
+        block.push_str(&escape_html_text(source_host(&source.url)));
+        block.push_str("</small>");
+        block.push_str(SOURCE_DETAIL_MARKER);
+        block.push_str("<p><small>");
+        block.push_str(&escape_html_text(&source.url));
+        block.push_str("</small></p>");
+        if let Some(snippet) = source.snippet.as_deref().filter(|s| !s.trim().is_empty()) {
+            block.push_str("<p>");
+            block.push_str(&escape_html_text(snippet.trim()));
+            block.push_str("</p>");
+        }
+    }
+    block.push_str(SOURCES_END_MARKER);
+    block
+}
+
 fn render_message(message: &Message) -> String {
     let role = match message.role {
         MessageRole::System => "System",
@@ -4233,36 +4372,7 @@ fn render_message(message: &Message) -> String {
         rendered.push_str("</blockquote>");
     }
     if !sources.is_empty() {
-        rendered.push_str("<hr /><p><strong>Sources</strong></p><ol>");
-        for source in &sources {
-            let title = escape_html_text(&source.title);
-            let url = escape_html_text(&source.url);
-            rendered.push_str("<li>");
-            rendered.push_str("<p>");
-            if is_safe_external_link(&source.url) {
-                rendered.push_str("<a href=\"");
-                rendered.push_str(&url);
-                rendered.push_str("\">");
-                rendered.push_str(&title);
-                rendered.push_str("</a>");
-            } else {
-                rendered.push_str(&title);
-            }
-            rendered.push_str("</p><p><small>");
-            rendered.push_str(&url);
-            rendered.push_str("</small></p>");
-            if let Some(snippet) = source
-                .snippet
-                .as_deref()
-                .filter(|snippet| !snippet.is_empty())
-            {
-                rendered.push_str("<p><small>");
-                rendered.push_str(&escape_html_text(snippet));
-                rendered.push_str("</small></p>");
-            }
-            rendered.push_str("</li>");
-        }
-        rendered.push_str("</ol>");
+        rendered.push_str(&render_sources_block(&sources));
     }
     if !attachments.is_empty() {
         rendered.push_str("<hr /><p><strong>Attachments:</strong></p><ul>");
@@ -4332,7 +4442,7 @@ mod tests {
         integration_enabled, is_bar_activation, merge_conversation_rows, new_conversation_defaults,
         next_or_cancel_or_deadline, parse_omarchy_palette, parse_test_sync_worker_lease_ms,
         pending_text_attachments, read_text_attachment, recover_startup_generations,
-        render_message, retry_sync_worker_startup, should_discover_remote_chats,
+        render_message, render_sources_block, retry_sync_worker_startup, should_discover_remote_chats, SOURCE_DETAIL_MARKER, SOURCE_ITEM_MARKER,
         stage_text_attachment, web_search_capability_state, AppCore, StreamUpdateCadence,
         StreamWait, SyncQueueState, MAX_PENDING_TEXT_ATTACHMENTS, MAX_TEXT_ATTACHMENT_BYTES,
     };
@@ -5431,11 +5541,39 @@ red = "#ff4455"
 
         let rendered = render_message(&message);
 
-        assert!(rendered.contains("<ol>"));
+        assert!(rendered.contains("<!--owuichy-sources:2-->"));
         assert!(rendered.contains("<a href=\"https://example.test/first\">First source</a>"));
+        assert!(rendered.contains("<small>example.test</small>"));
         assert!(rendered.contains("<a href=\"https://example.test/second\">Second source</a>"));
         assert!(rendered.contains("First detail"));
         assert!(rendered.contains("Second detail"));
+    }
+
+    #[test]
+    fn sources_render_one_link_line_each_with_expandable_detail() {
+        let long = "word ".repeat(200);
+        let sources = vec![
+            Source {
+                title: "Long".into(),
+                url: "https://www.example.test/a/b?q=1".into(),
+                snippet: Some(long.clone()),
+            },
+            Source {
+                title: "Bare".into(),
+                url: "https://other.test".into(),
+                snippet: None,
+            },
+        ];
+        let block = render_sources_block(&sources);
+        assert_eq!(block.matches(SOURCE_ITEM_MARKER).count(), 2);
+        let (first_line, first_detail) = block
+            .split(SOURCE_ITEM_MARKER)
+            .nth(1)
+            .and_then(|item| item.split_once(SOURCE_DETAIL_MARKER))
+            .expect("item has a detail section");
+        assert!(first_line.contains("<small>example.test</small>"));
+        assert!(!first_line.contains("word"), "the link line stays short");
+        assert!(first_detail.contains(long.trim()));
     }
 
     #[test]

@@ -147,6 +147,42 @@ pub enum AppCoreError {
     OpenWebUiCredentialCleanup(SecretStorageError),
 }
 
+/// State of an in-progress incremental Open WebUI reconciliation.
+pub struct OpenWebUiReconcileRun {
+    instance_id: Uuid,
+    instance_key: String,
+    client: OpenWebUiClient,
+    target_conversation: Option<ConversationId>,
+    remote_chat_ids: Vec<String>,
+    remote_chat_id_set: HashSet<String>,
+    listed_updated_at: HashMap<String, i64>,
+    next: usize,
+    skipped_unchanged: usize,
+    reconciled: Vec<Conversation>,
+    list_duration: Duration,
+}
+
+impl OpenWebUiReconcileRun {
+    pub fn total(&self) -> usize {
+        self.remote_chat_ids.len()
+    }
+    pub fn processed(&self) -> usize {
+        self.next
+    }
+    pub fn skipped_unchanged(&self) -> usize {
+        self.skipped_unchanged
+    }
+    pub fn list_duration(&self) -> Duration {
+        self.list_duration
+    }
+    pub fn is_fetch_complete(&self) -> bool {
+        self.next >= self.remote_chat_ids.len()
+    }
+    pub fn changed(&self) -> &[Conversation] {
+        &self.reconciled
+    }
+}
+
 pub struct AppCore {
     repository: SqliteRepository,
     secret_store: KeyringSecretStore,
@@ -1021,12 +1057,30 @@ impl AppCore {
         instance_id: Uuid,
         target_conversation: Option<ConversationId>,
     ) -> Result<Vec<Conversation>, AppCoreError> {
+        let mut run = self
+            .begin_openwebui_reconcile(instance_id, target_conversation)
+            .await?;
+        while !run.is_fetch_complete() {
+            self.reconcile_openwebui_chat_batch(&mut run, usize::MAX)
+                .await?;
+        }
+        self.finish_openwebui_reconcile(run).await
+    }
+
+    /// Start an incremental reconciliation: lists remote chats (cheap metadata only).
+    pub async fn begin_openwebui_reconcile(
+        &self,
+        instance_id: Uuid,
+        target_conversation: Option<ConversationId>,
+    ) -> Result<OpenWebUiReconcileRun, AppCoreError> {
+        let list_started = Instant::now();
         let instance = self
             .repository
             .load_openwebui_instance(instance_id)?
             .ok_or(AppCoreError::OpenWebUiInstanceNotFound(instance_id))?;
         let client = self.openwebui_client_for_instance(&instance)?;
         let instance_key = instance_id.to_string();
+        let mut listed_updated_at = HashMap::new();
         let remote_chat_ids = if let Some(conversation_id) = target_conversation.as_ref() {
             let conversation = self
                 .repository
@@ -1043,9 +1097,16 @@ impl AppCore {
                 .ok_or(AppCoreError::OpenWebUiChatNotSynchronized)?;
             vec![remote_chat_id.clone()]
         } else {
-            client
-                .list_chats()
-                .await?
+            let chats = client.list_chats().await?;
+            for chat in &chats {
+                if let (Some(id), Some(updated_at)) = (
+                    chat.get("id").and_then(Value::as_str),
+                    chat.get("updated_at").and_then(Value::as_i64),
+                ) {
+                    listed_updated_at.insert(id.to_owned(), updated_at);
+                }
+            }
+            chats
                 .iter()
                 .map(|chat| {
                     chat.get("id")
@@ -1056,7 +1117,37 @@ impl AppCore {
                 .collect::<Result<Vec<_>, _>>()?
         };
         let remote_chat_id_set = remote_chat_ids.iter().cloned().collect::<HashSet<_>>();
-        let mut reconciled = Vec::new();
+        Ok(OpenWebUiReconcileRun {
+            instance_id,
+            instance_key,
+            client,
+            target_conversation,
+            remote_chat_ids,
+            remote_chat_id_set,
+            listed_updated_at,
+            next: 0,
+            skipped_unchanged: 0,
+            reconciled: Vec::new(),
+            list_duration: list_started.elapsed(),
+        })
+    }
+
+    /// Reconcile up to `max_chats` further remote chats, then return so callers can
+    /// interleave other work (for example uploading local changes).
+    pub async fn reconcile_openwebui_chat_batch(
+        &mut self,
+        run: &mut OpenWebUiReconcileRun,
+        max_chats: usize,
+    ) -> Result<(), AppCoreError> {
+        let end = run.remote_chat_ids.len().min(run.next.saturating_add(max_chats));
+        let remote_chat_ids = run.remote_chat_ids[run.next..end].to_vec();
+        let instance_id = run.instance_id;
+        let instance_key = run.instance_key.clone();
+        let target_conversation = run.target_conversation;
+        let client = &run.client;
+        let listed_updated_at = &run.listed_updated_at;
+        let mut reconciled = std::mem::take(&mut run.reconciled);
+        let mut skipped = 0usize;
         for remote_chat_id in remote_chat_ids {
             let existing = self
                 .repository
@@ -1140,6 +1231,33 @@ impl AppCore {
                     }) {
                         reconciled.push(conversation);
                         continue;
+                    }
+                }
+                if !has_interrupted_openwebui_generation && target_conversation.is_none() {
+                    // The chat list already carries `updated_at`; if it matches the stored
+                    // sync base (and the base was observed safely after that second), the
+                    // remote is unchanged and the full chat fetch can be skipped.
+                    if let Some(listed) = listed_updated_at.get(&remote_chat_id) {
+                        if let Some((base_json, observed_at_ms)) = self
+                            .repository
+                            .load_sync_base(&instance_key, conversation.id)?
+                        {
+                            let base_updated_at = serde_json::from_str::<Value>(&base_json)
+                                .ok()
+                                .and_then(|base| base.get("updated_at").and_then(Value::as_i64));
+                            if base_updated_at == Some(*listed)
+                                && observed_at_ms / 1000 > listed.saturating_add(1)
+                            {
+                                if self
+                                    .repository
+                                    .clear_incoming_remote_deletion(&instance_key, conversation.id)?
+                                {
+                                    reconciled.push(conversation);
+                                }
+                                skipped += 1;
+                                continue;
+                            }
+                        }
                     }
                 }
                 let original_updated_at_ms = conversation.updated_at_ms;
@@ -1283,6 +1401,25 @@ impl AppCore {
                 );
             }
         }
+        run.next = end;
+        run.skipped_unchanged += skipped;
+        run.reconciled = reconciled;
+        Ok(())
+    }
+
+    /// Detect remote deletions once every listed chat has been reconciled.
+    pub async fn finish_openwebui_reconcile(
+        &mut self,
+        run: OpenWebUiReconcileRun,
+    ) -> Result<Vec<Conversation>, AppCoreError> {
+        let OpenWebUiReconcileRun {
+            instance_key,
+            client,
+            target_conversation,
+            remote_chat_id_set,
+            mut reconciled,
+            ..
+        } = run;
         let conversation_ids = match target_conversation {
             Some(conversation_id) => vec![conversation_id],
             None => self
