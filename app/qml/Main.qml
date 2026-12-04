@@ -92,7 +92,6 @@ ApplicationWindow {
     SearchTogglePolicy {
         id: searchTogglePolicy
         busy: root.backend.busy
-        syncPolicy: root.backend.sync_policy
         hasSelectedInstance: root.backend.active_openwebui_instance_id.length > 0
         capabilityKnown: root.backend.web_search_capability_known
         webSearchAvailable: root.backend.web_search_available
@@ -286,7 +285,7 @@ ApplicationWindow {
         case "regenerate-message":
             if (paletteActions.find(function(item) { return item.id === actionId }).enabled)
                 backend.prepareAssistantRegeneration(messageTranscript.listView.currentIndex,
-                    searchToggle.checked, inferenceRouteSelector.currentText === "Open WebUI")
+                    searchToggle.checked)
             break
         case "toggle-sources":
             messageTranscript.toggleSources(messageTranscript.listView.currentIndex)
@@ -356,16 +355,22 @@ ApplicationWindow {
         pendingDeleteConversationId = conversationId
         pendingDeleteTitle = index >= 0 ? root.backend.conversation_titles[index] : ""
         // Every state except these means a chat exists on the server too.
-        pendingDeleteRemote = ["", "Local Only", "Temporary", "Remote deleted"].indexOf(state) < 0
+        pendingDeleteRemote = ["", "Not synced", "Remote deleted"].indexOf(state) < 0
         deleteConversationConfirmation.open()
     }
+
+    // Open WebUI is the only backend: a send needs a configured server and a
+    // model. The empty startup draft has no conversation yet; the backend
+    // creates it, attached to the server, on the first send.
+    readonly property bool sendRouteReady:
+        root.backend.active_openwebui_instance_id.length > 0
+        && root.backend.selected_openwebui_model.length > 0
 
     function submitComposer() {
         if (root.backend.busy || composer.text.trim().length === 0)
             return
         root.persistActiveComposerDraft()
-        root.backend.sendMessage(composer.text, searchToggle.checked,
-            inferenceRouteSelector.currentText === "Open WebUI", false)
+        root.backend.sendMessage(composer.text, searchToggle.checked, false)
     }
 
     function dismissTopmostOverlay() {
@@ -379,8 +384,6 @@ ApplicationWindow {
             remoteDeletionRemovalConfirmation.reject()
         else if (conflictRecoveryConfirmation.visible)
             conflictRecoveryConfirmation.reject()
-        else if (temporaryPolicyConfirmation.visible)
-            temporaryPolicyConfirmation.reject()
         else if (renameConversationDialog.visible)
             renameConversationDialog.reject()
         else if (chatMode.historyFullScreen)
@@ -512,7 +515,7 @@ ApplicationWindow {
         width: 0
         height: 0
         overlayOpen: keyboardShortcutHelp.popup.visible || textAttachmentDialog.visible
-            || renameConversationDialog.visible || temporaryPolicyConfirmation.visible
+            || renameConversationDialog.visible
             || conflictRecoveryConfirmation.visible
             || remoteDeletionRemovalConfirmation.visible
             || deleteConversationConfirmation.visible || chatMode.historyFullScreen
@@ -553,25 +556,54 @@ ApplicationWindow {
         function onOpened() { root.refreshPaletteActions() }
     }
 
-    property bool smokeProviderRequested: false
-    property bool smokeDraftProviderRequested: false
-    property bool smokeDraftMessageRequested: false
-    property bool smokeDraftReported: false
-    property bool smokeMessageRequested: false
-    property bool smokeRenameRequested: false
-    property bool smokeSearchRequested: false
     property bool smokeTitleSeeded: false
     property bool smokeOpenWebUiConversationSelectionRequested: false
     property bool smokeOpenWebUiMessageRequested: false
 
-    property string pendingTemporaryConversationId: ""
     property string pendingConflictConversationId: ""
 
+    property bool smokeFlowSent: false
+    property bool smokeFlowRenamed: false
+    property bool smokeFlowSearched: false
+
+    // --smoke-openwebui-flow: drive the real send path against a mock server
+    // (scripts/test-native-openwebui-smoke.sh): send from the empty startup
+    // draft, rename the conversation it created, then find it via local search.
     Timer {
         interval: 100
         repeat: true
-        running: Qt.application.arguments.includes("--smoke-test")
-        onTriggered: root.completeSmokeWhenReady()
+        running: Qt.application.arguments.includes("--smoke-openwebui-flow")
+        onTriggered: {
+            if (root.backend.busy || !root.backend.openwebui_settings_loaded
+                    || root.backend.openwebui_model_names.length === 0)
+                return
+            if (!root.smokeFlowSent) {
+                root.smokeFlowSent = true
+                root.backend.sendMessage("Reply with the smoke phrase.", false, false)
+            } else if (root.backend.message_lines.join(" ").indexOf("Smoke response") < 0) {
+                return
+            } else if (!root.smokeFlowRenamed) {
+                root.smokeFlowRenamed = true
+                root.backend.renameConversation(
+                    root.backend.active_conversation_id, "Smoke renamed")
+            } else if (root.backend.conversation_titles.indexOf("Smoke renamed") < 0) {
+                return
+            } else if (!root.smokeFlowSearched) {
+                root.smokeFlowSearched = true
+                root.backend.searchConversations("Smoke response")
+            } else if (root.backend.local_search_ids.indexOf(
+                           root.backend.active_conversation_id) >= 0) {
+                // Stay up briefly so the background sync worker can push the
+                // rename to the server before the app exits.
+                smokeFlowQuit.start()
+            }
+        }
+    }
+
+    Timer {
+        id: smokeFlowQuit
+        interval: 5000
+        onTriggered: Qt.quit()
     }
 
     Timer {
@@ -625,46 +657,9 @@ ApplicationWindow {
             root.backend.web_search_available = true
             const searchDefault = root.backend.prepareNewConversation()
             searchToggle.checked = searchDefault
-            const expectedRoute = configured ? "Open WebUI" : "Direct"
-            if (root.backend.inference_route === expectedRoute
-                    && searchDefault === configured
+            if (searchDefault === configured
                     && searchToggle.checked === configured) {
                 Qt.quit()
-            }
-        }
-    }
-
-    // --smoke-draft-send: prove that a message sent from the empty startup
-    // draft creates the conversation (no "New conversation" row on launch).
-    Timer {
-        interval: 100
-        repeat: true
-        running: Qt.application.arguments.includes("--smoke-draft-send")
-        onTriggered: {
-            if (root.backend.busy || !root.backend.openwebui_settings_loaded)
-                return
-            if (root.backend.active_conversation_id.length > 0) {
-                // A conversation exists: it must have come from the send.
-                if (root.backend.message_roles.length >= 2 && !root.smokeDraftReported) {
-                    root.smokeDraftReported = true
-                    root.backend.reportDraftSmoke()
-                    Qt.quit()
-                }
-                return
-            }
-            if (root.backend.active_profile_id.length === 0) {
-                if (!root.smokeDraftProviderRequested) {
-                    root.smokeDraftProviderRequested = true
-                    root.backend.saveProviderProfile(
-                        "Smoke provider", "http://127.0.0.1:9/v1", "smoke-model", "")
-                }
-                return
-            }
-            if (root.backend.model_names.indexOf("smoke-model") < 0)
-                return
-            if (!root.smokeDraftMessageRequested) {
-                root.smokeDraftMessageRequested = true
-                root.backend.sendMessage("Reply with exactly Draft response.", false, false, false)
             }
         }
     }
@@ -802,30 +797,6 @@ ApplicationWindow {
     }
 
     Dialog {
-        id: temporaryPolicyConfirmation
-        anchors.centerIn: Overlay.overlay
-        implicitWidth: 420
-        title: qsTr("Make conversation temporary?")
-        background: ThemedDialogBackground {}
-        modal: true
-        footer: ThemedDialogFooter {}
-        onAccepted: {
-            root.backend.setConversationSyncPolicy(
-                root.pendingTemporaryConversationId, "Temporary")
-            root.pendingTemporaryConversationId = ""
-        }
-        onRejected: {
-            syncPolicySelector.currentIndex = root.backend.sync_policy === "Synced" ? 1
-                : root.backend.sync_policy === "Temporary" ? 2 : 0
-            root.pendingTemporaryConversationId = ""
-        }
-        contentItem: Label {
-            text: qsTr("This removes the saved local copy. It will remain only until the app exits and will not sync. If it was previously synced, its existing remote copy will remain.")
-            wrapMode: Text.Wrap
-        }
-    }
-
-    Dialog {
         id: conflictRecoveryConfirmation
         anchors.centerIn: Overlay.overlay
         implicitWidth: 420
@@ -864,48 +835,6 @@ ApplicationWindow {
         }
     }
 
-    function completeSmokeWhenReady() {
-        if (!Qt.application.arguments.includes("--smoke-test")
-                || (root.backend.conversation_titles.indexOf("Smoke conversation") < 0
-                    && root.backend.conversation_titles.indexOf("Smoke renamed") < 0)
-                || root.backend.active_conversation_id.length === 0) {
-            return
-        }
-        if (root.backend.active_profile_id.length === 0) {
-            if (!root.smokeProviderRequested) {
-                root.smokeProviderRequested = true
-                root.backend.saveProviderProfile(
-                    "Smoke provider", "http://127.0.0.1:9/v1", "smoke-model", "")
-            }
-            return
-        }
-        if (root.backend.model_names.indexOf("smoke-model") < 0) {
-            return
-        }
-        if (!root.smokeMessageRequested) {
-            root.smokeMessageRequested = true
-            root.backend.sendMessage("Reply with exactly Smoke response.", false, false, false)
-            return
-        }
-        if (!root.backend.busy
-                && root.backend.message_lines.join(" ").includes("Smoke response")) {
-            if (root.backend.conversation_titles.indexOf("Smoke renamed") >= 0) {
-                if (!root.smokeSearchRequested) {
-                    root.smokeSearchRequested = true
-                    root.backend.searchConversations("Smoke response")
-                } else if (root.backend.local_search_query === "Smoke response"
-                           && root.backend.local_search_ids.indexOf(
-                               root.backend.active_conversation_id) >= 0) {
-                    Qt.quit()
-                }
-            } else if (!root.smokeRenameRequested) {
-                root.smokeRenameRequested = true
-                root.backend.renameConversation(
-                    root.backend.active_conversation_id, "Smoke renamed")
-            }
-        }
-    }
-
     function smokeOpenWebUiRecoveryConversationId() {
         const prefix = "--smoke-openwebui-recovery="
         for (let index = 0; index < Qt.application.arguments.length; index++) {
@@ -933,15 +862,13 @@ ApplicationWindow {
             }
             return
         }
-        if (root.backend.sync_policy !== "Synced"
-                || root.smokeOpenWebUiMessageRequested) {
+        if (root.smokeOpenWebUiMessageRequested) {
             return
         }
         root.smokeOpenWebUiMessageRequested = true
-        root.backend.inference_route = "Open WebUI"
         root.backend.selected_openwebui_model = root.backend.openwebui_model_names[0]
         root.backend.sendMessage(
-            "Reply with exactly Partial OpenWebUI response.", false, true, false)
+            "Reply with exactly Partial OpenWebUI response.", false, false)
     }
 
     function toggleSettingsView() {
@@ -1356,9 +1283,9 @@ ApplicationWindow {
                                 Layout.maximumWidth: 560
                                 horizontalAlignment: Text.AlignHCenter
                                 wrapMode: Text.Wrap
-                                text: root.backend.active_profile_id.length > 0
+                                text: root.backend.active_openwebui_instance_id.length > 0
                                        ? qsTr("Type below. The keys at the bottom of the window do the rest.")
-                                       : qsTr("Add a provider under Settings before the first message.")
+                                       : qsTr("Connect an Open WebUI server under Settings before the first message.")
                                 color: root.themeMuted
                                 font.pixelSize: root.fontBody
                             }
@@ -1410,8 +1337,7 @@ ApplicationWindow {
                         onRegenerateRequested: function(messageIndex) {
                             root.backend.prepareAssistantRegeneration(
                                 messageIndex,
-                                searchToggle.checked,
-                                inferenceRouteSelector.currentText === "Open WebUI")
+                                searchToggle.checked)
                         }
                         onBranchRequested: function(direction, messageIndex) {
                             root.backend.navigateBranchAtMessage(messageIndex, direction)
@@ -1482,37 +1408,10 @@ ApplicationWindow {
                                 spacing: theme.spaceSm
 
                                 OComboBox {
-                                    id: inferenceRouteSelector
-                                    Layout.preferredWidth: 118
-                                    theme: root.appTheme
-                                    Accessible.name: qsTr("Inference route")
-                                    model: ["Direct", "Open WebUI"]
-                                    currentIndex: root.backend.inference_route === "Open WebUI" ? 1 : 0
-                                    enabled: !root.backend.busy
-                                    onActivated: {
-                                        root.backend.inference_route = currentText
-                                        searchToggle.checked = false
-                                    }
-                                }
-                                DirectModelSelector {
-                                    id: directModelSelector
-                                    Layout.preferredWidth: 260
-                                    Layout.maximumWidth: 360
-                                    theme: root.appTheme
-                                    visible: root.backend.inference_route !== "Open WebUI"
-                                    enabled: !root.backend.busy && root.backend.model_names.length > 0
-                                    modelNames: root.backend.model_names
-                                    selectedModel: root.backend.selected_model
-                                    onModelSelected: function(modelId) {
-                                        root.backend.selected_model = modelId
-                                    }
-                                }
-                                OComboBox {
                                     id: openWebUiModelSelector
                                     Layout.preferredWidth: 220
                                     theme: root.appTheme
                                     Accessible.name: qsTr("Open WebUI model")
-                                    visible: root.backend.inference_route === "Open WebUI"
                                     enabled: !root.backend.busy && root.backend.openwebui_model_names.length > 0
                                     model: root.backend.openwebui_model_names
                                     currentIndex: root.backend.openwebui_model_names.indexOf(
@@ -1520,21 +1419,19 @@ ApplicationWindow {
                                     onActivated: root.backend.selected_openwebui_model = currentText
                                 }
                                 // Fills the free width and shrinks (elides) before it can
-                                // widen the composer. Only the Open WebUI route needs a
-                                // hint here: it explains a disabled Send. The Search
-                                // checkbox explains itself in its tooltip.
+                                // widen the composer. It explains a disabled Send; the
+                                // Search checkbox explains itself in its tooltip.
                                 Label {
                                     Layout.fillWidth: true
                                     Layout.minimumWidth: 0
                                     horizontalAlignment: Text.AlignRight
-                                    text: qsTr("Needs a Synced conversation and a model")
+                                    text: root.backend.active_openwebui_instance_id.length === 0
+                                        ? qsTr("Connect an Open WebUI server under Settings")
+                                        : qsTr("Select a model to send")
                                     color: root.themeUrgent
                                     font.pixelSize: root.fontSmall
                                     elide: Text.ElideRight
-                                    visible: root.backend.active_conversation_id.length > 0
-                                        && inferenceRouteSelector.currentText === "Open WebUI"
-                                        && (root.backend.sync_policy !== "Synced"
-                                            || root.backend.selected_openwebui_model.length === 0)
+                                    visible: !root.sendRouteReady
                                 }
                                 Item {
                                     Layout.fillWidth: true
@@ -1624,7 +1521,6 @@ ApplicationWindow {
                                                 root.backend.sendMessage(
                                                     composer.text,
                                                     searchToggle.checked,
-                                                    inferenceRouteSelector.currentText === "Open WebUI",
                                                     false)
                                                 event.accepted = true
                                             }
@@ -1672,13 +1568,8 @@ ApplicationWindow {
                                     // the backend creates the conversation on send.
                                     enabled: !root.backend.busy
                                         && composer.text.trim().length > 0
-                                        && (searchToggle.checked
-                                            ? searchTogglePolicy.toggleEnabled
-                                            : inferenceRouteSelector.currentText === "Open WebUI"
-                                                ? root.backend.sync_policy === "Synced"
-                                                    && root.backend.active_openwebui_instance_id.length > 0
-                                                    && root.backend.selected_openwebui_model.length > 0
-                                                : root.backend.active_profile_id.length > 0)
+                                        && root.sendRouteReady
+                                        && (!searchToggle.checked || searchTogglePolicy.toggleEnabled)
                                     onClicked: root.submitComposer()
                                 }
                             }
@@ -1903,31 +1794,9 @@ ApplicationWindow {
 
                         GroupBox {
                             Layout.fillWidth: true
-                            title: qsTr("Conversation privacy")
+                            title: qsTr("Sync status")
                             ColumnLayout {
                                 anchors.fill: parent
-                                OComboBox {
-                                    id: syncPolicySelector
-                                    theme: root.appTheme
-                                    Layout.fillWidth: true
-                                    model: [qsTr("Local Only"), qsTr("Synced"), qsTr("Temporary")]
-                                    currentIndex: root.backend.sync_policy === "Synced" ? 1
-                                        : root.backend.sync_policy === "Temporary" ? 2 : 0
-                                    enabled: root.backend.active_conversation_id.length > 0
-                                        && root.backend.sync_status !== "Remote deleted"
-                                        && !root.backend.busy
-                                    onActivated: {
-                                        if (currentText === "Temporary"
-                                                && root.backend.sync_policy !== "Temporary") {
-                                            root.pendingTemporaryConversationId =
-                                                root.backend.active_conversation_id
-                                            temporaryPolicyConfirmation.open()
-                                        } else {
-                                            root.backend.setConversationSyncPolicy(
-                                                root.backend.active_conversation_id, currentText)
-                                        }
-                                    }
-                                }
                                 Label {
                                     Layout.fillWidth: true
                                     text: root.backend.sync_status
@@ -1974,71 +1843,7 @@ ApplicationWindow {
 
                         GroupBox {
                             Layout.fillWidth: true
-                            title: qsTr("Inference provider")
-                            ColumnLayout {
-                                anchors.fill: parent
-                                OTextField {
-                                    id: providerNameInput
-                                    theme: root.appTheme
-                                    Layout.fillWidth: true
-                                    placeholderText: qsTr("Provider name")
-                                    text: root.backend.provider_name
-                                    onTextEdited: root.backend.provider_name = text
-                                }
-                                OTextField {
-                                    id: providerBaseUrlInput
-                                    theme: root.appTheme
-                                    Layout.fillWidth: true
-                                    placeholderText: qsTr("OpenAI-compatible base URL")
-                                    text: root.backend.provider_base_url
-                                    onTextEdited: root.backend.provider_base_url = text
-                                }
-                                OTextField {
-                                    id: modelInput
-                                    theme: root.appTheme
-                                    Layout.fillWidth: true
-                                    placeholderText: qsTr("Default model ID")
-                                    text: root.backend.selected_model
-                                    onTextEdited: root.backend.selected_model = text
-                                }
-                                OComboBox {
-                                    theme: root.appTheme
-                                    Layout.fillWidth: true
-                                    visible: root.backend.model_names.length > 0
-                                    model: root.backend.model_names
-                                    onActivated: {
-                                        modelInput.text = currentText
-                                        root.backend.selected_model = currentText
-                                    }
-                                }
-                                OTextField {
-                                    id: apiKeyInput
-                                    theme: root.appTheme
-                                    Layout.fillWidth: true
-                                    placeholderText: qsTr("API key (stored in Secret Service)")
-                                    echoMode: TextInput.Password
-                                }
-                                OButton {
-                                    theme: root.appTheme
-                                    bordered: true
-                                    Layout.fillWidth: true
-                                    text: qsTr("Save and discover models")
-                                    enabled: !root.backend.busy
-                                    onClicked: {
-                                        root.backend.saveProviderProfile(
-                                            providerNameInput.text,
-                                            providerBaseUrlInput.text,
-                                            modelInput.text,
-                                            apiKeyInput.text)
-                                        apiKeyInput.clear()
-                                    }
-                                }
-                            }
-                        }
-
-                        GroupBox {
-                            Layout.fillWidth: true
-                            title: qsTr("Open WebUI sync")
+                            title: qsTr("Open WebUI server")
                             ColumnLayout {
                                 anchors.fill: parent
                                 OComboBox {
@@ -2142,7 +1947,6 @@ ApplicationWindow {
             if (!root.backend.busy)
                 Qt.callLater(root.focusComposerWhenReady)
         }
-        function onSync_policyChanged() { if (root.backend.sync_policy !== "Synced") searchToggle.checked = false }
         function onWeb_search_availableChanged() {
             if (root.backend.web_search_capability_known
                     && !root.backend.web_search_available)
@@ -2210,12 +2014,7 @@ ApplicationWindow {
         if (Qt.application.arguments.includes("--smoke-presentation"))
             return
         root.backend.loadOpenWebUiSettings()
-        if (Qt.application.arguments.includes("--smoke-test")
-                && !Qt.application.arguments.includes("--smoke-draft-send")) {
-            root.backend.createConversation("Smoke conversation")
-        } else {
-            root.backend.loadConversations()
-        }
+        root.backend.loadConversations()
     }
 
     Timer {

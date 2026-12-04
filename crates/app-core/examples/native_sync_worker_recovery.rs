@@ -1,4 +1,4 @@
-use conversation_model::{ContentBlock, GenerationRoute, GenerationState, MessageRole, SyncPolicy};
+use conversation_model::{ContentBlock, GenerationRoute, GenerationState, MessageRole};
 use owuichy_app_core::AppCore;
 use owuichy_openwebui_protocol::OpenWebUiAuth;
 use owuichy_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
@@ -53,8 +53,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .enable_all()
         .build()?;
     let conversation = runtime.block_on(core.import_openwebui_chat(instance.id, REMOTE_ID))?;
-    let conversation =
-        core.set_conversation_sync_policy(conversation.id, SyncPolicy::Synced, Some(instance.id))?;
+    let conversation = core.attach_conversation_to_instance(conversation.id, instance.id)?;
     core.rename_conversation(conversation.id, LOCAL_TITLE)?;
     let conversation_id = conversation.id;
     drop(runtime);
@@ -653,11 +652,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         None,
         None,
     )?;
-    let ambiguous_conversation = create_core.set_conversation_sync_policy(
-        ambiguous_conversation.id,
-        SyncPolicy::Synced,
-        Some(instance.id),
-    )?;
+    let ambiguous_conversation =
+        create_core.attach_conversation_to_instance(ambiguous_conversation.id, instance.id)?;
     let ambiguous_conversation_id = ambiguous_conversation.id;
     drop(create_core);
 
@@ -982,9 +978,8 @@ fn wait_for_generation_state(
                 .get("generation.remote_task_status")
                 .map(String::as_str);
             return Err(format!(
-                "Open WebUI task recovery did not reach {expected_state:?} / {expected_task_status:?}; got {actual_state:?} / {actual_status:?} / {:?}; conversation policy={:?}, instance={:?}, chat mappings={:?}, assistant route={:?}, assistant mappings={:?}",
+                "Open WebUI task recovery did not reach {expected_state:?} / {expected_task_status:?}; got {actual_state:?} / {actual_status:?} / {:?}; conversation instance={:?}, chat mappings={:?}, assistant route={:?}, assistant mappings={:?}",
                 message.content_blocks,
-                conversation.sync_policy,
                 conversation.sync_instance_id,
                 conversation.remote_mappings,
                 message.generation_route(),
@@ -1058,7 +1053,6 @@ fn conversation_tree_signature(
         .collect::<Vec<_>>();
     json!({
         "active_tip": conversation.active_message_id.as_ref().map(ToString::to_string),
-        "sync_policy": format!("{:?}", conversation.sync_policy),
         "sync_instance_id": conversation.sync_instance_id,
         "remote_chat_id": conversation.remote_mappings.get(instance_key),
         "messages": messages,

@@ -1,5 +1,5 @@
 use conversation_model::{
-    ContentBlock, GenerationRoute, GenerationState, MessageRole, SyncPolicy, TextAttachment,
+    ContentBlock, GenerationRoute, GenerationState, MessageRole, TextAttachment,
 };
 use owuichy_openwebui_protocol::{from_openwebui_chat, to_openwebui_chat, OpenWebUiError};
 use serde_json::json;
@@ -258,7 +258,6 @@ fn preserves_openwebui_separator_between_adjacent_message_items() {
 #[test]
 fn imports_complete_tree_with_stable_local_ids_and_active_tip() {
     let imported = from_openwebui_chat(&remote_chat(), "instance-1", None).unwrap();
-    assert_eq!(imported.sync_policy, SyncPolicy::Synced);
     assert_eq!(imported.sync_instance_id.as_deref(), Some("instance-1"));
     let local_user = imported
         .messages

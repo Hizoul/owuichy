@@ -1415,7 +1415,6 @@ dependencies = [
  "conversation-model",
  "futures-util",
  "owuichy-openwebui-protocol",
- "owuichy-provider-openai",
  "owuichy-secret-storage",
  "owuichy-storage",
  "reqwest",
@@ -1441,22 +1440,6 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
-]
-
-[[package]]
-name = "owuichy-provider-openai"
-version = "0.1.0"
-dependencies = [
- "async-stream",
- "conversation-model",
- "futures-util",
- "owuichy-secret-storage",
- "reqwest",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "url",
 ]
 
 [[package]]

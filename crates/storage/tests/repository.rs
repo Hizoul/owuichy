@@ -1,4 +1,4 @@
-use conversation_model::{ContentBlock, Conversation, MessageRole, SyncPolicy};
+use conversation_model::{ContentBlock, Conversation, MessageRole};
 use owuichy_storage::SqliteRepository;
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -38,7 +38,6 @@ fn saves_and_reloads_branched_conversation_without_duplicate_rows() {
         "openwebui-instance-1".into(),
         "remote-conversation-1".into(),
     );
-    conversation.sync_policy = SyncPolicy::Synced;
     conversation.sync_instance_id = Some("openwebui-instance-1".into());
     conversation.messages[0]
         .remote_mappings
@@ -237,101 +236,6 @@ impl Drop for TemporaryDatabase {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
-}
-
-#[test]
-fn legacy_database_migrates_message_remote_mappings_column() {
-    let path = std::env::temp_dir().join(format!("owuichy-legacy-{}.sqlite3", Uuid::new_v4()));
-    let _cleanup = TemporaryDatabase(path.clone());
-    {
-        let connection = rusqlite::Connection::open(&path).unwrap();
-        connection
-            .execute_batch(
-                "CREATE TABLE conversations (
-                    id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL,
-                    created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL,
-                    active_message_id TEXT, remote_mappings_json TEXT NOT NULL
-                );
-                CREATE TABLE messages (
-                    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-                    conversation_id TEXT NOT NULL, message_id TEXT NOT NULL,
-                    parent_message_id TEXT, role_json TEXT NOT NULL,
-                    timestamp_ms INTEGER NOT NULL, provider TEXT, model TEXT,
-                    content_blocks_json TEXT NOT NULL, metadata_json TEXT NOT NULL,
-                    UNIQUE (conversation_id, message_id)
-                );",
-            )
-            .unwrap();
-    }
-
-    let mut repository = SqliteRepository::open(&path).unwrap();
-    let mut conversation = Conversation::new("Legacy database");
-    let message_id = conversation
-        .append_message(
-            None,
-            MessageRole::User,
-            vec![ContentBlock::Text("Mapped".into())],
-            None,
-            None,
-        )
-        .unwrap();
-    conversation.messages[0]
-        .remote_mappings
-        .insert("instance-a".into(), "remote-message-a".into());
-    repository.save_conversation(&conversation).unwrap();
-    let loaded = repository
-        .load_conversation(conversation.id)
-        .unwrap()
-        .unwrap();
-
-    assert_eq!(loaded.messages[0].id, message_id);
-    assert_eq!(
-        loaded.messages[0].remote_mappings["instance-a"],
-        "remote-message-a"
-    );
-}
-
-#[test]
-fn legacy_sync_queue_migrates_remote_create_started_marker() {
-    let path =
-        std::env::temp_dir().join(format!("owuichy-queue-legacy-{}.sqlite3", Uuid::new_v4()));
-    let _cleanup = TemporaryDatabase(path.clone());
-    {
-        let connection = rusqlite::Connection::open(&path).unwrap();
-        connection
-            .execute_batch(
-                "CREATE TABLE sync_queue (
-                    id TEXT PRIMARY KEY NOT NULL,
-                    backend TEXT NOT NULL,
-                    object_type TEXT NOT NULL,
-                    object_id TEXT NOT NULL,
-                    operation TEXT NOT NULL,
-                    created_at_ms INTEGER NOT NULL,
-                    attempt_count INTEGER NOT NULL DEFAULT 0,
-                    next_attempt_at_ms INTEGER NOT NULL,
-                    last_error TEXT,
-                    state TEXT NOT NULL,
-                    generation INTEGER NOT NULL DEFAULT 1,
-                    lease_until_ms INTEGER,
-                    UNIQUE (backend, object_type, object_id, operation)
-                );",
-            )
-            .unwrap();
-    }
-
-    drop(SqliteRepository::open(&path).unwrap());
-    let connection = rusqlite::Connection::open(&path).unwrap();
-    let migrated = connection
-        .query_row(
-            "SELECT EXISTS(
-                SELECT 1 FROM pragma_table_info('sync_queue')
-                WHERE name = 'remote_create_started'
-             )",
-            [],
-            |row| row.get::<_, bool>(0),
-        )
-        .unwrap();
-    assert!(migrated);
 }
 
 #[test]

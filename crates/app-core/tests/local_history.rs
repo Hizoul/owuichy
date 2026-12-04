@@ -1,4 +1,4 @@
-use conversation_model::{ContentBlock, ConversationId, MessageRole, SyncPolicy, TextAttachment};
+use conversation_model::{ContentBlock, ConversationId, MessageRole, TextAttachment};
 use owuichy_app_core::AppCore;
 use owuichy_storage::{
     OpenWebUiAuthMode, OpenWebUiInstance, SqliteRepository, StorageError, SyncQueueState,
@@ -515,7 +515,6 @@ fn openwebui_streaming_content_update_does_not_rewrite_conversation_metadata() {
         let mut conversation = app
             .create_conversation("Targeted Open WebUI update")
             .unwrap();
-        conversation.sync_policy = SyncPolicy::Synced;
         conversation.sync_instance_id = Some(instance_key.clone());
         let assistant = conversation
             .append_message(
@@ -600,9 +599,9 @@ fn synced_streaming_update_targets_one_message_and_preserves_outbox_state() {
     drop(repository);
 
     let mut app = AppCore::open(&path).unwrap();
-    let mut conversation = app.create_conversation("Synced Direct stream").unwrap();
+    let mut conversation = app.create_conversation("Synced stream").unwrap();
     conversation = app
-        .set_conversation_sync_policy(conversation.id, SyncPolicy::Synced, Some(instance_id))
+        .attach_conversation_to_instance(conversation.id, instance_id)
         .unwrap();
     let assistant_id = app
         .append_message(
@@ -633,10 +632,10 @@ fn synced_streaming_update_targets_one_message_and_preserves_outbox_state() {
     ));
     drop(repository);
 
-    let mut local_only = app.create_conversation("Local Only guard").unwrap();
+    let mut unattached = app.create_conversation("Unattached guard").unwrap();
     let local_message_id = app
         .append_message(
-            &mut local_only,
+            &mut unattached,
             None,
             MessageRole::Assistant,
             vec![ContentBlock::Text("local".into())],
@@ -647,13 +646,13 @@ fn synced_streaming_update_targets_one_message_and_preserves_outbox_state() {
     let mut repository = SqliteRepository::open(&path).unwrap();
     assert!(matches!(
         repository.update_message_content_and_enqueue_sync(
-            local_only.id,
+            unattached.id,
             local_message_id,
             vec![ContentBlock::Text("must not upload".into())],
             &instance_id.to_string(),
             3,
         ),
-        Err(StorageError::SyncPolicyDoesNotAllowUpload)
+        Err(StorageError::SyncInstanceMismatch)
     ));
     drop(repository);
 
@@ -734,7 +733,7 @@ fn synced_streaming_update_targets_one_message_and_preserves_outbox_state() {
 
     let app = AppCore::open(&path).unwrap();
     let persisted = app.load_conversation(conversation.id).unwrap().unwrap();
-    assert_eq!(persisted.title, "Synced Direct stream");
+    assert_eq!(persisted.title, "Synced stream");
     assert_eq!(
         persisted.messages[0].content_blocks,
         vec![ContentBlock::Text("partial after conflict".into())]

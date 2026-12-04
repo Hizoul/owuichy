@@ -1,4 +1,4 @@
-use conversation_model::{ContentBlock, GenerationRoute, GenerationState, MessageRole, SyncPolicy};
+use conversation_model::{ContentBlock, GenerationRoute, GenerationState, MessageRole};
 use owuichy_app_core::AppCore;
 use owuichy_storage::{SqliteRepository, SyncQueueState};
 use std::path::PathBuf;
@@ -22,7 +22,7 @@ fn stale_direct_generation_is_interrupted_without_losing_partial_output() {
 
     let (conversation_id, assistant_id) = {
         let mut app = AppCore::open(&path).unwrap();
-        let mut conversation = app.create_conversation("Interrupted Direct turn").unwrap();
+        let mut conversation = app.create_conversation("Interrupted turn").unwrap();
         let user_id = app
             .append_message(
                 &mut conversation,
@@ -46,7 +46,7 @@ fn stale_direct_generation_is_interrupted_without_losing_partial_output() {
         app.start_generation(
             &mut conversation,
             assistant_id,
-            GenerationRoute::Direct,
+            GenerationRoute::OpenWebUi,
             "dead-owner",
         )
         .unwrap();
@@ -69,7 +69,10 @@ fn stale_direct_generation_is_interrupted_without_losing_partial_output() {
         assistant.generation_state(),
         Some(GenerationState::Interrupted)
     );
-    assert_eq!(assistant.generation_route(), Some(GenerationRoute::Direct));
+    assert_eq!(
+        assistant.generation_route(),
+        Some(GenerationRoute::OpenWebUi)
+    );
     assert_eq!(
         assistant.content_blocks,
         vec![ContentBlock::Text("partial answer".into())]
@@ -88,7 +91,7 @@ fn completed_generation_persists_its_terminal_state_and_releases_its_owner() {
 
     let (conversation_id, assistant_id) = {
         let mut app = AppCore::open(&path).unwrap();
-        let mut conversation = app.create_conversation("Completed Direct turn").unwrap();
+        let mut conversation = app.create_conversation("Completed turn").unwrap();
         let user_id = app
             .append_message(
                 &mut conversation,
@@ -112,7 +115,7 @@ fn completed_generation_persists_its_terminal_state_and_releases_its_owner() {
         app.start_generation(
             &mut conversation,
             assistant_id,
-            GenerationRoute::Direct,
+            GenerationRoute::OpenWebUi,
             "live-owner",
         )
         .unwrap();
@@ -221,7 +224,6 @@ fn recovering_interrupted_openwebui_generation_does_not_enqueue_a_chat_upload() 
     let (conversation_id, assistant_id, queue_id) = {
         let mut app = AppCore::open(&path).unwrap();
         let mut conversation = app.create_conversation("Interrupted synced turn").unwrap();
-        conversation.sync_policy = SyncPolicy::Synced;
         conversation.sync_instance_id = Some("test-instance".into());
         let user_id = app
             .append_message(
@@ -317,7 +319,7 @@ fn failed_generation_persistence_keeps_a_failed_in_memory_state() {
         app.start_generation(
             &mut conversation,
             assistant_id,
-            GenerationRoute::Direct,
+            GenerationRoute::OpenWebUi,
             "still-live-owner",
         )
         .unwrap();
@@ -395,7 +397,7 @@ fn running_generation_without_an_owner_is_recovered_as_interrupted() {
         app.start_generation(
             &mut conversation,
             assistant_id,
-            GenerationRoute::Direct,
+            GenerationRoute::OpenWebUi,
             "owner-to-remove",
         )
         .unwrap();
@@ -412,7 +414,7 @@ fn running_generation_without_an_owner_is_recovered_as_interrupted() {
         .iter_mut()
         .find(|message| message.id == assistant_id)
         .unwrap()
-        .set_generation_operation(GenerationRoute::Direct, GenerationState::Running, None);
+        .set_generation_operation(GenerationRoute::OpenWebUi, GenerationState::Running, None);
     repository.save_conversation(&stored).unwrap();
     drop(repository);
 
@@ -481,7 +483,7 @@ fn ownerless_running_generation_without_a_route_is_recovered() {
         app.start_generation(
             &mut conversation,
             assistant_id,
-            GenerationRoute::Direct,
+            GenerationRoute::OpenWebUi,
             "owner-to-remove",
         )
         .unwrap();

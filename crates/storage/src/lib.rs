@@ -1,5 +1,5 @@
 use conversation_model::{
-    ContentBlock, Conversation, ConversationId, Message, MessageId, MessageRole, SyncPolicy,
+    ContentBlock, Conversation, ConversationId, Message, MessageId, MessageRole,
 };
 use owuichy_secret_storage::CredentialId;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
@@ -33,33 +33,10 @@ pub enum StorageError {
     },
     #[error("conversation {0} not found")]
     ConversationNotFound(ConversationId),
-    #[error("a Synced conversation must select an Open WebUI instance")]
-    SyncedPolicyRequiresInstance,
-    #[error("only Synced conversations can be added to the synchronization queue")]
-    SyncPolicyDoesNotAllowUpload,
     #[error("sync queue backend does not match the conversation's selected instance")]
     SyncInstanceMismatch,
-    #[error("invalid conversation sync policy stored in database: {0}")]
-    InvalidSyncPolicy(String),
     #[error("invalid Open WebUI auth mode stored in database: {0}")]
     InvalidOpenWebUiAuthMode(String),
-}
-
-fn sync_policy_db_str(policy: SyncPolicy) -> &'static str {
-    match policy {
-        SyncPolicy::Synced => "synced",
-        SyncPolicy::LocalOnly => "local_only",
-        SyncPolicy::Temporary => "temporary",
-    }
-}
-
-fn parse_sync_policy(value: &str) -> Result<SyncPolicy, StorageError> {
-    match value {
-        "synced" => Ok(SyncPolicy::Synced),
-        "local_only" => Ok(SyncPolicy::LocalOnly),
-        "temporary" => Ok(SyncPolicy::Temporary),
-        other => Err(StorageError::InvalidSyncPolicy(other.into())),
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -67,7 +44,6 @@ pub struct ConversationSummary {
     pub id: ConversationId,
     pub title: String,
     pub updated_at_ms: i64,
-    pub sync_policy: SyncPolicy,
     pub sync_instance_id: Option<String>,
 }
 
@@ -89,17 +65,6 @@ pub struct ConversationSearchResult {
     pub updated_at_ms: i64,
     pub message_id: Option<MessageId>,
     pub excerpt: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ProviderProfile {
-    pub id: Uuid,
-    pub name: String,
-    pub base_url: String,
-    pub default_model: Option<String>,
-    pub credential_id: Option<CredentialId>,
-    pub created_at_ms: i64,
-    pub updated_at_ms: i64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -154,7 +119,7 @@ impl SqliteRepository {
         Self::from_connection(Connection::open_in_memory()?)
     }
 
-    fn from_connection(mut connection: Connection) -> Result<Self, StorageError> {
+    fn from_connection(connection: Connection) -> Result<Self, StorageError> {
         connection.pragma_update(None, "foreign_keys", "ON")?;
         connection.execute_batch(
             "CREATE TABLE IF NOT EXISTS conversations (
@@ -164,7 +129,6 @@ impl SqliteRepository {
                 updated_at_ms INTEGER NOT NULL,
                 active_message_id TEXT,
                 remote_mappings_json TEXT NOT NULL,
-                sync_policy TEXT NOT NULL DEFAULT 'local_only',
                 sync_instance_id TEXT,
                 FOREIGN KEY (id, active_message_id)
                     REFERENCES messages(conversation_id, message_id)
@@ -202,10 +166,6 @@ impl SqliteRepository {
                 text TEXT NOT NULL,
                 FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
             );
-            CREATE TABLE IF NOT EXISTS local_schema_metadata (
-                key TEXT PRIMARY KEY NOT NULL,
-                value TEXT NOT NULL
-            );
             CREATE TRIGGER IF NOT EXISTS conversations_search_ai AFTER INSERT ON conversations BEGIN
                 INSERT INTO conversation_title_search(conversation_id, title)
                 VALUES (new.id, new.title);
@@ -218,9 +178,6 @@ impl SqliteRepository {
             CREATE TRIGGER IF NOT EXISTS conversations_search_ad AFTER DELETE ON conversations BEGIN
                 DELETE FROM conversation_title_search WHERE conversation_id = old.id;
             END;
-            DROP TRIGGER IF EXISTS messages_search_ai;
-            DROP TRIGGER IF EXISTS messages_search_au;
-            DROP TRIGGER IF EXISTS messages_search_ad;
             CREATE TRIGGER IF NOT EXISTS messages_search_v2_ai AFTER INSERT ON messages BEGIN
                 INSERT INTO message_search(conversation_id, message_id, body)
                 VALUES (
@@ -269,17 +226,6 @@ impl SqliteRepository {
                 DELETE FROM message_search
                 WHERE conversation_id = old.conversation_id AND message_id = old.message_id;
             END;
-            CREATE TABLE IF NOT EXISTS provider_profiles (
-                id TEXT PRIMARY KEY NOT NULL,
-                name TEXT NOT NULL,
-                base_url TEXT NOT NULL,
-                default_model TEXT,
-                credential_id TEXT,
-                created_at_ms INTEGER NOT NULL,
-                updated_at_ms INTEGER NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS provider_profiles_by_updated
-                ON provider_profiles(updated_at_ms DESC);
             CREATE TABLE IF NOT EXISTS openwebui_instances (
                 id TEXT PRIMARY KEY NOT NULL,
                 name TEXT NOT NULL,
@@ -332,81 +278,6 @@ impl SqliteRepository {
             CREATE INDEX IF NOT EXISTS sync_queue_by_object
                 ON sync_queue(backend, object_type, object_id);",
         )?;
-        sync_queue::migrate_legacy_remote_creates(&mut connection)?;
-        let has_remote_mappings = {
-            let mut statement = connection.prepare("PRAGMA table_info(messages)")?;
-            let columns = statement
-                .query_map([], |row| row.get::<_, String>(1))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            columns
-                .iter()
-                .any(|column| column == "remote_mappings_json")
-        };
-        if !has_remote_mappings {
-            connection.execute(
-                "ALTER TABLE messages ADD COLUMN remote_mappings_json TEXT NOT NULL DEFAULT '{}'",
-                [],
-            )?;
-        }
-        let conversation_columns = {
-            let mut statement = connection.prepare("PRAGMA table_info(conversations)")?;
-            let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        if !conversation_columns
-            .iter()
-            .any(|column| column == "sync_policy")
-        {
-            connection.execute(
-                "ALTER TABLE conversations ADD COLUMN sync_policy TEXT NOT NULL DEFAULT 'local_only'",
-                [],
-            )?;
-        }
-        if !conversation_columns
-            .iter()
-            .any(|column| column == "sync_instance_id")
-        {
-            connection.execute(
-                "ALTER TABLE conversations ADD COLUMN sync_instance_id TEXT",
-                [],
-            )?;
-        }
-        let search_index_version: Option<String> = connection
-            .query_row(
-                "SELECT value FROM local_schema_metadata WHERE key = 'search_index_version'",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if search_index_version.as_deref() != Some("2") {
-            connection.execute_batch(
-                "BEGIN IMMEDIATE;
-                DELETE FROM conversation_title_search;
-                DELETE FROM message_search;
-                INSERT INTO conversation_title_search(conversation_id, title)
-                    SELECT id, title FROM conversations;
-                INSERT INTO message_search(conversation_id, message_id, body)
-                    SELECT m.conversation_id, m.message_id,
-                        COALESCE((
-                            SELECT group_concat(CASE json_extract(block.value, '$.type')
-                                WHEN 'text' THEN json_extract(block.value, '$.value')
-                                WHEN 'reasoning' THEN json_extract(block.value, '$.value')
-                                WHEN 'source' THEN printf('%s %s %s',
-                                    json_extract(block.value, '$.value.title'),
-                                    json_extract(block.value, '$.value.url'),
-                                    json_extract(block.value, '$.value.snippet'))
-                                WHEN 'attachment' THEN printf('%s %s',
-                                    json_extract(block.value, '$.value.name'),
-                                    json_extract(block.value, '$.value.contents'))
-                                ELSE '' END, ' ')
-                            FROM json_each(m.content_blocks_json) AS block
-                        ), '')
-                    FROM messages m;
-                INSERT OR REPLACE INTO local_schema_metadata(key, value)
-                    VALUES ('search_index_version', '2');
-                COMMIT;",
-            )?;
-        }
         Ok(Self { connection })
     }
 
@@ -648,6 +519,7 @@ impl SqliteRepository {
         &mut self,
         conversation: &Conversation,
         backend: &str,
+        now_ms: i64,
     ) -> Result<(), StorageError> {
         let transaction = self.connection.transaction()?;
         save_conversation_in_transaction(&transaction, conversation)?;
@@ -664,6 +536,17 @@ impl SqliteRepository {
         transaction.execute(
             "DELETE FROM incoming_remote_deletions WHERE backend = ?1 AND conversation_id = ?2",
             params![backend, conversation_id],
+        )?;
+        // The restored chat is uploaded again as a new remote chat (its old
+        // mapping was cleared by the caller); the deletion block is gone above.
+        sync_queue::enqueue_sync_in_transaction(
+            &transaction,
+            backend,
+            SyncObjectType::Conversation,
+            &conversation_id,
+            SyncOperation::Upsert,
+            now_ms,
+            true,
         )?;
         transaction.commit()?;
         Ok(())
@@ -755,7 +638,7 @@ impl SqliteRepository {
             .connection
             .query_row(
                 "SELECT title, created_at_ms, updated_at_ms,
-                        active_message_id, remote_mappings_json, sync_policy, sync_instance_id
+                        active_message_id, remote_mappings_json, sync_instance_id
                  FROM conversations WHERE id = ?1",
                 [&id_text],
                 |row| {
@@ -765,21 +648,13 @@ impl SqliteRepository {
                         row.get::<_, i64>(2)?,
                         row.get::<_, Option<String>>(3)?,
                         row.get::<_, String>(4)?,
-                        row.get::<_, String>(5)?,
-                        row.get::<_, Option<String>>(6)?,
+                        row.get::<_, Option<String>>(5)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((
-            title,
-            created_at_ms,
-            updated_at_ms,
-            active_id,
-            mappings_json,
-            sync_policy,
-            sync_instance_id,
-        )) = header
+        let Some((title, created_at_ms, updated_at_ms, active_id, mappings_json, sync_instance_id)) =
+            header
         else {
             return Ok(None);
         };
@@ -845,7 +720,6 @@ impl SqliteRepository {
                 .transpose()?,
             messages,
             remote_mappings,
-            sync_policy: parse_sync_policy(&sync_policy)?,
             sync_instance_id,
         }))
     }
@@ -962,7 +836,7 @@ impl SqliteRepository {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let records = {
             let mut statement = self.connection.prepare(
-                "SELECT id, title, updated_at_ms, sync_policy, sync_instance_id
+                "SELECT id, title, updated_at_ms, sync_instance_id
                  FROM conversations
                  ORDER BY updated_at_ms DESC, id DESC
                  LIMIT ?1",
@@ -972,8 +846,7 @@ impl SqliteRepository {
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, i64>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(3)?,
                 ))
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
@@ -981,17 +854,14 @@ impl SqliteRepository {
 
         records
             .into_iter()
-            .map(
-                |(id, title, updated_at_ms, sync_policy, sync_instance_id)| {
-                    Ok(ConversationSummary {
-                        id: ConversationId(Uuid::parse_str(&id)?),
-                        title,
-                        updated_at_ms,
-                        sync_policy: parse_sync_policy(&sync_policy)?,
-                        sync_instance_id,
-                    })
-                },
-            )
+            .map(|(id, title, updated_at_ms, sync_instance_id)| {
+                Ok(ConversationSummary {
+                    id: ConversationId(Uuid::parse_str(&id)?),
+                    title,
+                    updated_at_ms,
+                    sync_instance_id,
+                })
+            })
             .collect()
     }
 
@@ -1017,7 +887,7 @@ impl SqliteRepository {
 
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let mut statement = self.connection.prepare(
-            "SELECT id, title, updated_at_ms, sync_policy, sync_instance_id
+            "SELECT id, title, updated_at_ms, sync_instance_id
              FROM conversations
              WHERE NOT EXISTS (
                  SELECT 1 FROM history_page_excluded AS excluded
@@ -1031,17 +901,15 @@ impl SqliteRepository {
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, i64>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(3)?,
             ))
         })?;
         rows.map(|row| {
-            let (id, title, updated_at_ms, sync_policy, sync_instance_id) = row?;
+            let (id, title, updated_at_ms, sync_instance_id) = row?;
             Ok(ConversationSummary {
                 id: ConversationId(Uuid::parse_str(&id)?),
                 title,
                 updated_at_ms,
-                sync_policy: parse_sync_policy(&sync_policy)?,
                 sync_instance_id,
             })
         })
@@ -1054,7 +922,7 @@ impl SqliteRepository {
     ) -> Result<Vec<ConversationId>, StorageError> {
         let mut statement = self.connection.prepare(
             "SELECT id FROM conversations
-             WHERE sync_policy = 'synced' AND sync_instance_id = ?1
+             WHERE sync_instance_id = ?1
              ORDER BY updated_at_ms DESC, id DESC",
         )?;
         let rows = statement.query_map([backend], |row| row.get::<_, String>(0))?;
@@ -1118,120 +986,6 @@ impl SqliteRepository {
             })
         })
         .collect()
-    }
-
-    pub fn save_provider_profile(&mut self, profile: &ProviderProfile) -> Result<(), StorageError> {
-        self.connection.execute(
-            "INSERT INTO provider_profiles (
-                id, name, base_url, default_model, credential_id,
-                created_at_ms, updated_at_ms
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-            ON CONFLICT(id) DO UPDATE SET
-                name = excluded.name,
-                base_url = excluded.base_url,
-                default_model = excluded.default_model,
-                credential_id = excluded.credential_id,
-                updated_at_ms = excluded.updated_at_ms",
-            params![
-                profile.id.to_string(),
-                profile.name,
-                profile.base_url,
-                profile.default_model,
-                profile.credential_id.map(|id| id.to_string()),
-                profile.created_at_ms,
-                profile.updated_at_ms,
-            ],
-        )?;
-        Ok(())
-    }
-
-    pub fn load_provider_profile(&self, id: Uuid) -> Result<Option<ProviderProfile>, StorageError> {
-        let record = self
-            .connection
-            .query_row(
-                "SELECT name, base_url, default_model, credential_id,
-                        created_at_ms, updated_at_ms
-                 FROM provider_profiles WHERE id = ?1",
-                [id.to_string()],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                        row.get::<_, Option<String>>(3)?,
-                        row.get::<_, i64>(4)?,
-                        row.get::<_, i64>(5)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let Some((name, base_url, default_model, credential_id, created_at_ms, updated_at_ms)) =
-            record
-        else {
-            return Ok(None);
-        };
-
-        Ok(Some(ProviderProfile {
-            id,
-            name,
-            base_url,
-            default_model,
-            credential_id: credential_id
-                .map(|credential_id| Uuid::parse_str(&credential_id).map(CredentialId))
-                .transpose()?,
-            created_at_ms,
-            updated_at_ms,
-        }))
-    }
-
-    pub fn list_provider_profiles(&self) -> Result<Vec<ProviderProfile>, StorageError> {
-        let records = {
-            let mut statement = self.connection.prepare(
-                "SELECT id, name, base_url, default_model, credential_id,
-                        created_at_ms, updated_at_ms
-                 FROM provider_profiles
-                 ORDER BY updated_at_ms DESC, id DESC",
-            )?;
-            let rows = statement.query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                    row.get::<_, i64>(5)?,
-                    row.get::<_, i64>(6)?,
-                ))
-            })?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()?
-        };
-
-        records
-            .into_iter()
-            .map(
-                |(
-                    id,
-                    name,
-                    base_url,
-                    default_model,
-                    credential_id,
-                    created_at_ms,
-                    updated_at_ms,
-                )| {
-                    Ok(ProviderProfile {
-                        id: Uuid::parse_str(&id)?,
-                        name,
-                        base_url,
-                        default_model,
-                        credential_id: credential_id
-                            .map(|credential_id| Uuid::parse_str(&credential_id).map(CredentialId))
-                            .transpose()?,
-                        created_at_ms,
-                        updated_at_ms,
-                    })
-                },
-            )
-            .collect()
     }
 
     pub fn save_openwebui_instance(
@@ -1359,9 +1113,6 @@ fn save_conversation_in_transaction(
     transaction: &Transaction<'_>,
     conversation: &Conversation,
 ) -> Result<(), StorageError> {
-    if conversation.sync_policy == SyncPolicy::Synced && conversation.sync_instance_id.is_none() {
-        return Err(StorageError::SyncedPolicyRequiresInstance);
-    }
     let id = conversation.id.to_string();
     let active_message_id = conversation.active_message_id.map(|id| id.to_string());
     let remote_mappings = serde_json::to_string(&conversation.remote_mappings)?;
@@ -1388,14 +1139,13 @@ fn save_conversation_in_transaction(
     transaction.execute(
         "INSERT INTO conversations (
             id, title, created_at_ms, updated_at_ms,
-            active_message_id, remote_mappings_json, sync_policy, sync_instance_id
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            active_message_id, remote_mappings_json, sync_instance_id
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
         ON CONFLICT(id) DO UPDATE SET
             title = excluded.title,
             updated_at_ms = excluded.updated_at_ms,
             active_message_id = excluded.active_message_id,
             remote_mappings_json = excluded.remote_mappings_json,
-            sync_policy = excluded.sync_policy,
             sync_instance_id = excluded.sync_instance_id",
         params![
             id,
@@ -1404,7 +1154,6 @@ fn save_conversation_in_transaction(
             conversation.updated_at_ms,
             active_message_id,
             remote_mappings,
-            sync_policy_db_str(conversation.sync_policy),
             conversation.sync_instance_id.clone(),
         ],
     )?;

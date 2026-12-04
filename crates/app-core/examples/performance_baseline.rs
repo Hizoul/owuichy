@@ -1,6 +1,4 @@
-use conversation_model::{
-    ContentBlock, Conversation, ConversationId, MessageId, MessageRole, SyncPolicy,
-};
+use conversation_model::{ContentBlock, Conversation, ConversationId, MessageId, MessageRole};
 use owuichy_app_core::AppCore;
 use owuichy_secret_storage::CredentialId;
 use owuichy_storage::{OpenWebUiAuthMode, OpenWebUiInstance, SqliteRepository, SyncQueueState};
@@ -112,7 +110,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             LONG_BRANCH_MESSAGES,
             "syncedbranchneedle",
         );
-        synced_branch.sync_policy = SyncPolicy::Synced;
         synced_branch.sync_instance_id = Some(instance_key.clone());
         synced_branch.updated_at_ms = i64::MAX;
         let synced_branch_id = synced_branch.id;

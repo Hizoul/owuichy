@@ -32,7 +32,7 @@ fn exports_running_generation_as_incomplete() {
         .find(|message| message.id == assistant)
         .unwrap()
         .set_generation_operation(
-            GenerationRoute::Direct,
+            GenerationRoute::OpenWebUi,
             GenerationState::Running,
             Some("owner"),
         );

@@ -4,7 +4,7 @@ use crate::markdown::{
 };
 use conversation_model::{
     BranchNavigationState, ContentBlock, Conversation, ConversationId, GenerationRoute,
-    GenerationState, Message, MessageId, MessageRole, Source, SyncPolicy, TextAttachment,
+    GenerationState, Message, MessageId, MessageRole, Source, TextAttachment,
 };
 use core::pin::Pin;
 use cxx_qt::Threading;
@@ -20,7 +20,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 static ACTIVE_CANCEL: OnceLock<Mutex<Option<tokio::sync::watch::Sender<bool>>>> = OnceLock::new();
@@ -37,30 +37,10 @@ static STARTUP_GENERATION_RECOVERY: OnceLock<Mutex<StartupGenerationRecoveryStat
 const MAX_PENDING_TEXT_ATTACHMENTS: usize = 8;
 const MAX_PENDING_TEXT_ATTACHMENT_BYTES: usize = 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct NewConversationDefaults {
-    inference_route: &'static str,
-    sync_policy: SyncPolicy,
-    search_enabled: bool,
-}
-
-fn new_conversation_defaults(
-    openwebui_configured: bool,
-    web_search_available: bool,
-) -> NewConversationDefaults {
-    if openwebui_configured {
-        NewConversationDefaults {
-            inference_route: "Open WebUI",
-            sync_policy: SyncPolicy::Synced,
-            search_enabled: web_search_available,
-        }
-    } else {
-        NewConversationDefaults {
-            inference_route: "Direct",
-            sync_policy: SyncPolicy::LocalOnly,
-            search_enabled: false,
-        }
-    }
+/// Whether a new chat starts with the Search toggle on: only when a server is
+/// configured and reports web search.
+fn new_conversation_search_default(openwebui_configured: bool, web_search_available: bool) -> bool {
+    openwebui_configured && web_search_available
 }
 
 fn web_search_capability_state(capability: Option<bool>) -> (bool, bool) {
@@ -506,12 +486,7 @@ pub mod qobject {
         #[qproperty(QStringList, attachment_names)]
         #[qproperty(QString, attachment_status)]
         #[qproperty(QString, streaming_text)]
-        #[qproperty(QStringList, model_names)]
-        #[qproperty(QString, selected_model)]
         #[qproperty(QString, active_conversation_id)]
-        #[qproperty(QString, active_profile_id)]
-        #[qproperty(QString, provider_name)]
-        #[qproperty(QString, provider_base_url)]
         #[qproperty(QString, openwebui_instance_name)]
         #[qproperty(QString, openwebui_base_url)]
         #[qproperty(QStringList, openwebui_instance_names)]
@@ -520,12 +495,10 @@ pub mod qobject {
         #[qproperty(QString, active_openwebui_instance_id)]
         #[qproperty(QStringList, openwebui_model_names)]
         #[qproperty(QString, selected_openwebui_model)]
-        #[qproperty(QString, inference_route)]
         #[qproperty(QString, edit_source_message_id)]
         #[qproperty(QString, edit_draft)]
         #[qproperty(QString, failed_draft)]
         #[qproperty(QString, regeneration_source_message_id)]
-        #[qproperty(QString, sync_policy)]
         #[qproperty(QString, sync_status)]
         #[qproperty(bool, web_search_available)]
         #[qproperty(bool, web_search_capability_known)]
@@ -595,12 +568,6 @@ pub mod qobject {
         #[cxx_name = "loadOpenWebUiSettings"]
         fn load_openwebui_settings(self: Pin<&mut AppBackend>);
 
-        /// Prints `DRAFT_SEND_READY` when a send from the empty startup draft
-        /// created a conversation that is now the active one (smoke check).
-        #[qinvokable]
-        #[cxx_name = "reportDraftSmoke"]
-        fn report_draft_smoke(self: Pin<&mut AppBackend>);
-
         #[qinvokable]
         #[cxx_name = "refreshOpenWebUiCapabilities"]
         fn refresh_openwebui_capabilities(self: Pin<&mut AppBackend>, instance_id: QString);
@@ -614,14 +581,6 @@ pub mod qobject {
             auth_mode: QString,
             email: QString,
             secret: QString,
-        );
-
-        #[qinvokable]
-        #[cxx_name = "setConversationSyncPolicy"]
-        fn set_conversation_sync_policy(
-            self: Pin<&mut AppBackend>,
-            conversation_id: QString,
-            policy: QString,
         );
 
         #[qinvokable]
@@ -649,9 +608,6 @@ pub mod qobject {
         #[cxx_name = "prepareNewConversation"]
         fn prepare_new_conversation(self: Pin<&mut AppBackend>) -> bool;
 
-        #[qinvokable]
-        #[cxx_name = "createConversation"]
-        fn create_conversation(self: Pin<&mut AppBackend>, title: QString);
         fn start_draft(self: Pin<&mut AppBackend>);
 
         #[qinvokable]
@@ -688,7 +644,6 @@ pub mod qobject {
             self: Pin<&mut AppBackend>,
             message_index: i32,
             search_enabled: bool,
-            openwebui_mode: bool,
         );
 
         #[qinvokable]
@@ -720,22 +675,11 @@ pub mod qobject {
         ) -> bool;
 
         #[qinvokable]
-        #[cxx_name = "saveProviderProfile"]
-        fn save_provider_profile(
-            self: Pin<&mut AppBackend>,
-            name: QString,
-            base_url: QString,
-            default_model: QString,
-            api_key: QString,
-        );
-
-        #[qinvokable]
         #[cxx_name = "sendMessage"]
         fn send_message(
             self: Pin<&mut AppBackend>,
             text: QString,
             search_enabled: bool,
-            openwebui_mode: bool,
             regenerate_enabled: bool,
         );
 
@@ -780,12 +724,7 @@ pub struct AppBackendRust {
     attachment_names: QStringList,
     attachment_status: QString,
     streaming_text: QString,
-    model_names: QStringList,
-    selected_model: QString,
     active_conversation_id: QString,
-    active_profile_id: QString,
-    provider_name: QString,
-    provider_base_url: QString,
     openwebui_instance_name: QString,
     openwebui_base_url: QString,
     openwebui_instance_names: QStringList,
@@ -794,12 +733,10 @@ pub struct AppBackendRust {
     active_openwebui_instance_id: QString,
     openwebui_model_names: QStringList,
     selected_openwebui_model: QString,
-    inference_route: QString,
     edit_source_message_id: QString,
     edit_draft: QString,
     failed_draft: QString,
     regeneration_source_message_id: QString,
-    sync_policy: QString,
     sync_status: QString,
     web_search_available: bool,
     web_search_capability_known: bool,
@@ -857,12 +794,7 @@ impl Default for AppBackendRust {
             attachment_names: QStringList::default(),
             attachment_status: QString::default(),
             streaming_text: QString::default(),
-            model_names: QStringList::default(),
-            selected_model: QString::from("nemotron-3-nano:30b-cloud"),
             active_conversation_id: QString::default(),
-            active_profile_id: QString::default(),
-            provider_name: QString::from("Ollama Cloud"),
-            provider_base_url: QString::from("https://ollama.com/v1"),
             openwebui_instance_name: QString::from("Open WebUI"),
             openwebui_base_url: QString::default(),
             openwebui_instance_names: QStringList::default(),
@@ -871,13 +803,11 @@ impl Default for AppBackendRust {
             active_openwebui_instance_id: QString::default(),
             openwebui_model_names: QStringList::default(),
             selected_openwebui_model: QString::default(),
-            inference_route: QString::from("Direct"),
             edit_source_message_id: QString::default(),
             edit_draft: QString::default(),
             failed_draft: QString::default(),
             regeneration_source_message_id: QString::default(),
-            sync_policy: QString::from("Local Only"),
-            sync_status: QString::from("Local Only"),
+            sync_status: QString::default(),
             web_search_available: false,
             web_search_capability_known: false,
             openwebui_settings_loaded: false,
@@ -905,20 +835,6 @@ impl qobject::AppBackend {
             if *self.omarchy_theme_available() {
                 println!("OMARCHY_THEME_READY");
             }
-        }
-    }
-
-    pub fn report_draft_smoke(self: Pin<&mut Self>) {
-        let active = self.active_conversation_id().to_string();
-        let created = Uuid::parse_str(&active).is_ok() && !self.message_roles().is_empty();
-        println!(
-            "DRAFT_STATE active={} messages={} ready={}",
-            active,
-            self.message_roles().len(),
-            created
-        );
-        if created {
-            println!("DRAFT_SEND_READY");
         }
     }
 
@@ -1176,11 +1092,6 @@ impl qobject::AppBackend {
 
             let _ = qt_thread.queue(move |mut backend| match result {
                 Ok((query, ids, titles, excerpts)) => {
-                    if std::env::var_os("OWUICHY_SMOKE_TEST").is_some()
-                        && ids.contains(&backend.active_conversation_id().to_string())
-                    {
-                        println!("LOCAL_SEARCH_READY");
-                    }
                     backend.as_mut().set_local_search_ids(to_qstring_list(ids));
                     backend
                         .as_mut()
@@ -1227,9 +1138,6 @@ impl qobject::AppBackend {
                             .map(|instance_id| (instance_id, conversation.id))
                     })
                     .collect::<Vec<_>>();
-                let profiles = app
-                    .list_provider_profiles()
-                    .map_err(|error| error.to_string())?;
                 let titles = conversations
                     .iter()
                     .map(|conversation| conversation.title.clone())
@@ -1251,26 +1159,22 @@ impl qobject::AppBackend {
                     .map(|conversation| conversation.updated_at_ms.to_string())
                     .collect::<Vec<_>>();
                 Ok::<_, String>((
-                    app,
                     titles,
                     ids,
                     states,
                     snippets,
                     updated_at,
-                    profiles.into_iter().next(),
                     title_refresh_targets,
                     history_has_more,
                 ))
             })();
 
             let (
-                app,
                 titles,
                 ids,
                 states,
                 snippets,
                 updated_at,
-                profile,
                 title_refresh_targets,
                 history_has_more,
             ) = match loaded {
@@ -1284,7 +1188,6 @@ impl qobject::AppBackend {
                 }
             };
 
-            let profile_for_ui = profile.clone();
             let _ = qt_thread.queue(move |mut backend| {
                 backend.as_mut().set_busy(false);
                 backend
@@ -1310,43 +1213,9 @@ impl qobject::AppBackend {
                         recovered_generations
                     )
                 });
-                if let Some(profile) = profile_for_ui {
-                    let profile_id = profile.id.to_string();
-                    let default_model = profile.default_model.unwrap_or_default();
-                    backend
-                        .as_mut()
-                        .set_provider_name(QString::from(profile.name.as_str()));
-                    backend
-                        .as_mut()
-                        .set_provider_base_url(QString::from(profile.base_url.as_str()));
-                    backend
-                        .as_mut()
-                        .set_selected_model(QString::from(default_model.as_str()));
-                    backend
-                        .as_mut()
-                        .set_active_profile_id(QString::from(profile_id.as_str()));
-                    backend
-                        .as_mut()
-                        .set_status(QString::from(
-                            recovery_note
-                                .map(|note| format!("{note} Discovering models…"))
-                                .unwrap_or_else(|| {
-                                    "Local history ready; discovering models…".to_owned()
-                                })
-                                .as_str(),
-                        ));
-                } else {
-                    backend
-                        .as_mut()
-                        .set_status(QString::from(
-                            recovery_note
-                                .map(|note| format!("{note} Configure a provider."))
-                                .unwrap_or_else(|| {
-                                    "Local history ready; configure a provider".to_owned()
-                                })
-                                .as_str(),
-                        ));
-                }
+                backend.as_mut().set_status(QString::from(
+                    recovery_note.as_deref().unwrap_or("Local history ready"),
+                ));
             });
 
             if !title_refresh_targets.is_empty() {
@@ -1374,51 +1243,6 @@ impl qobject::AppBackend {
                     }
                 });
             }
-
-            let Some(profile) = profile else {
-                return;
-            };
-            let profile_id = profile.id;
-            let discovery = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|error| error.to_string())
-                .and_then(|runtime| {
-                    runtime
-                        .block_on(app.discover_models(profile_id))
-                        .map_err(|error| error.to_string())
-                });
-            let (model_names, selected_model, status) = match discovery {
-                Ok(models) => {
-                    let model_names = models.into_iter().map(|model| model.id).collect::<Vec<_>>();
-                    let saved_model = profile.default_model.unwrap_or_default();
-                    let selected_model = if model_names.contains(&saved_model) {
-                        saved_model
-                    } else {
-                        model_names.first().cloned().unwrap_or(saved_model)
-                    };
-                    let status = if model_names.is_empty() {
-                        "No models found at provider endpoint".to_owned()
-                    } else {
-                        format!("{} models discovered", model_names.len())
-                    };
-                    (model_names, selected_model, status)
-                }
-                Err(error) => (
-                    Vec::new(),
-                    profile.default_model.unwrap_or_default(),
-                    format!("Model discovery failed: {error}"),
-                ),
-            };
-            let _ = qt_thread.queue(move |mut backend| {
-                backend
-                    .as_mut()
-                    .set_model_names(to_qstring_list(model_names));
-                backend
-                    .as_mut()
-                    .set_selected_model(QString::from(selected_model.as_str()));
-                backend.as_mut().set_status(QString::from(status.as_str()));
-            });
         });
     }
 
@@ -1898,88 +1722,6 @@ impl qobject::AppBackend {
         });
     }
 
-    pub fn set_conversation_sync_policy(
-        mut self: Pin<&mut Self>,
-        conversation_id: QString,
-        policy: QString,
-    ) {
-        if *self.busy() {
-            return;
-        }
-        let policy_text = policy.to_string();
-        let policy = match policy_text.as_str() {
-            "Synced" => SyncPolicy::Synced,
-            "Local Only" => SyncPolicy::LocalOnly,
-            "Temporary" => SyncPolicy::Temporary,
-            _ => {
-                self.as_mut()
-                    .set_status(QString::from("Unsupported sync policy"));
-                return;
-            }
-        };
-        let conversation_id = match Uuid::parse_str(&conversation_id.to_string()) {
-            Ok(id) => ConversationId(id),
-            Err(_) => {
-                self.as_mut()
-                    .set_status(QString::from("Select a conversation first"));
-                return;
-            }
-        };
-        let instance_id = Uuid::parse_str(&self.active_openwebui_instance_id().to_string()).ok();
-        self.as_mut().set_busy(true);
-        self.as_mut()
-            .set_sync_status(QString::from(if policy == SyncPolicy::Synced {
-                "Pending"
-            } else {
-                "Local Only"
-            }));
-        let qt_thread = self.qt_thread();
-        thread::spawn(move || {
-            let result = (|| {
-                let mut app = AppCore::open(database_file()?).map_err(|error| error.to_string())?;
-                let conversation = app
-                    .set_conversation_sync_policy(conversation_id, policy, instance_id)
-                    .map_err(|error| error.to_string())?;
-                let summaries = app
-                    .list_conversations(200)
-                    .map_err(|error| error.to_string())?;
-                let states = summaries
-                    .iter()
-                    .map(|summary| conversation_sync_status(&app, summary))
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok::<_, String>((conversation, states))
-            })();
-            let _ = qt_thread.queue(move |mut backend| {
-                backend.as_mut().set_busy(false);
-                match result {
-                    Ok((conversation, states)) => {
-                        let policy_label = match conversation.sync_policy {
-                            SyncPolicy::LocalOnly => "Local Only",
-                            SyncPolicy::Synced => "Synced",
-                            SyncPolicy::Temporary => "Temporary",
-                        };
-                        let status = match conversation.sync_policy {
-                            SyncPolicy::LocalOnly => "Local Only",
-                            SyncPolicy::Synced => "Pending",
-                            SyncPolicy::Temporary => "Temporary",
-                        };
-                        backend
-                            .as_mut()
-                            .set_sync_policy(QString::from(policy_label));
-                        backend.as_mut().set_sync_status(QString::from(status));
-                        backend
-                            .as_mut()
-                            .set_conversation_sync_states(to_qstring_list(states));
-                    }
-                    Err(error) => {
-                        backend.as_mut().set_sync_status(QString::from("Error"));
-                        backend.as_mut().set_status(QString::from(error.as_str()));
-                    }
-                }
-            });
-        });
-    }
-
     pub fn restore_remote_deleted_conversation(mut self: Pin<&mut Self>, conversation_id: QString) {
         if *self.busy() {
             return;
@@ -2019,16 +1761,11 @@ impl qobject::AppBackend {
                         if backend.active_conversation_id().to_string()
                             == conversation.id.to_string()
                         {
-                            backend
-                                .as_mut()
-                                .set_sync_policy(QString::from("Local Only"));
-                            backend
-                                .as_mut()
-                                .set_sync_status(QString::from("Local Only"));
+                            backend.as_mut().set_sync_status(QString::from("Pending"));
                         }
-                        backend.as_mut().set_status(QString::from(
-                            "Restored locally. Choose Synced to upload as a new remote chat.",
-                        ));
+                        backend
+                            .as_mut()
+                            .set_status(QString::from("Restored; uploading as a new remote chat."));
                     }
                     Err(error) => {
                         backend.as_mut().set_busy(false);
@@ -2101,10 +1838,7 @@ impl qobject::AppBackend {
                             backend
                                 .as_mut()
                                 .set_branch_navigation_label(QString::default());
-                            backend.as_mut().set_sync_policy(QString::from("Local Only"));
-                            backend
-                                .as_mut()
-                                .set_sync_status(QString::from("Local Only"));
+                            backend.as_mut().set_sync_status(QString::default());
                         }
                         backend.as_mut().set_status(QString::from(
                             "Local conversation permanently removed; the remote chat was already absent.",
@@ -2174,14 +1908,10 @@ impl qobject::AppBackend {
         });
     }
 
-    pub fn prepare_new_conversation(mut self: Pin<&mut Self>) -> bool {
+    pub fn prepare_new_conversation(self: Pin<&mut Self>) -> bool {
         let openwebui_configured =
             Uuid::parse_str(&self.active_openwebui_instance_id().to_string()).is_ok();
-        let defaults =
-            new_conversation_defaults(openwebui_configured, *self.web_search_available());
-        self.as_mut()
-            .set_inference_route(QString::from(defaults.inference_route));
-        defaults.search_enabled
+        new_conversation_search_default(openwebui_configured, *self.web_search_available())
     }
 
     /// Enters the empty "draft" state: no conversation is selected, the
@@ -2208,148 +1938,10 @@ impl qobject::AppBackend {
         self.as_mut().set_can_navigate_next_branch(false);
         self.as_mut()
             .set_branch_navigation_label(QString::default());
-        self.as_mut().set_sync_policy(QString::from("Local Only"));
-        self.as_mut().set_sync_status(QString::from("Local Only"));
+        self.as_mut().set_sync_status(QString::default());
         self.as_mut().set_status(QString::from(
             "Ready. Your first message starts a new conversation.",
         ));
-    }
-
-    pub fn create_conversation(mut self: Pin<&mut Self>, title: QString) {
-        if *self.busy() {
-            return;
-        }
-        self.as_mut().set_busy(true);
-        self.as_mut()
-            .set_status(QString::from("Creating conversation…"));
-        let qt_thread = self.qt_thread();
-        let title = title.to_string();
-        let openwebui_instance_id =
-            Uuid::parse_str(&self.active_openwebui_instance_id().to_string()).ok();
-        let web_search_available = *self.web_search_available();
-
-        thread::spawn(move || {
-            let result = (|| {
-                let path = database_file()?;
-                let mut app = AppCore::open(path).map_err(|error| error.to_string())?;
-                let conversation = app
-                    .create_conversation(title)
-                    .map_err(|error| error.to_string())?;
-                let defaults = new_conversation_defaults(
-                    openwebui_instance_id.is_some(),
-                    web_search_available,
-                );
-                let conversation = if let Some(instance_id) = openwebui_instance_id {
-                    app.set_conversation_sync_policy(
-                        conversation.id,
-                        defaults.sync_policy,
-                        Some(instance_id),
-                    )
-                    .map_err(|error| error.to_string())?
-                } else {
-                    conversation
-                };
-                let summaries = app
-                    .list_conversations(200)
-                    .map_err(|error| error.to_string())?;
-                let states = summaries
-                    .iter()
-                    .map(|summary| conversation_sync_status(&app, summary))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let titles = summaries
-                    .iter()
-                    .map(|summary| summary.title.clone())
-                    .collect::<Vec<_>>();
-                let ids = summaries
-                    .iter()
-                    .map(|summary| summary.id.to_string())
-                    .collect::<Vec<_>>();
-                let active_index = summaries
-                    .iter()
-                    .position(|summary| summary.id == conversation.id)
-                    .ok_or_else(|| "created conversation is missing from history".to_owned())?;
-                let sync_status = states[active_index].clone();
-                let snippets = summaries
-                    .iter()
-                    .map(|summary| conversation_snippet(&app, summary.id))
-                    .collect::<Vec<_>>();
-                let policy = match conversation.sync_policy {
-                    SyncPolicy::LocalOnly => "Local Only",
-                    SyncPolicy::Synced => "Synced",
-                    SyncPolicy::Temporary => "Temporary",
-                };
-                Ok::<_, String>((
-                    conversation.id.to_string(),
-                    titles,
-                    ids,
-                    states,
-                    snippets,
-                    summaries
-                        .iter()
-                        .map(|summary| summary.updated_at_ms.to_string())
-                        .collect::<Vec<_>>(),
-                    policy.to_owned(),
-                    sync_status,
-                ))
-            })();
-
-            let _ = qt_thread.queue(move |mut backend| {
-                backend.as_mut().set_busy(false);
-                match result {
-                    Ok((
-                        conversation_id,
-                        titles,
-                        ids,
-                        states,
-                        snippets,
-                        updated_at,
-                        policy,
-                        sync_status,
-                    )) => {
-                        backend
-                            .as_mut()
-                            .set_conversation_titles(to_qstring_list(titles));
-                        backend.as_mut().set_conversation_ids(to_qstring_list(ids));
-                        backend
-                            .as_mut()
-                            .set_conversation_sync_states(to_qstring_list(states));
-                        backend
-                            .as_mut()
-                            .set_conversation_snippets(to_qstring_list(snippets));
-                        backend
-                            .as_mut()
-                            .set_conversation_updated_at(to_qstring_list(updated_at));
-                        backend
-                            .as_mut()
-                            .set_active_conversation_id(QString::from(conversation_id.as_str()));
-                        backend.as_mut().set_message_lines(QStringList::default());
-                        backend.as_mut().set_message_roles(QStringList::default());
-                        backend
-                            .as_mut()
-                            .set_attachment_names(QStringList::default());
-                        backend.as_mut().set_attachment_status(QString::default());
-                        backend.as_mut().set_can_navigate_previous_branch(false);
-                        backend.as_mut().set_can_navigate_next_branch(false);
-                        backend
-                            .as_mut()
-                            .set_branch_navigation_label(QString::default());
-                        backend
-                            .as_mut()
-                            .set_sync_policy(QString::from(policy.as_str()));
-                        backend
-                            .as_mut()
-                            .set_sync_status(QString::from(sync_status.as_str()));
-                        backend
-                            .as_mut()
-                            .set_status(QString::from("Conversation created"));
-                        if std::env::var_os("OWUICHY_SMOKE_TEST").is_some() {
-                            println!("LOCAL_HISTORY_READY");
-                        }
-                    }
-                    Err(error) => backend.as_mut().set_status(QString::from(error.as_str())),
-                }
-            });
-        });
     }
 
     pub fn rename_conversation(mut self: Pin<&mut Self>, conversation_id: QString, title: QString) {
@@ -2442,23 +2034,16 @@ impl qobject::AppBackend {
                     id: conversation.id,
                     title: conversation.title.clone(),
                     updated_at_ms: conversation.updated_at_ms,
-                    sync_policy: conversation.sync_policy,
                     sync_instance_id: conversation.sync_instance_id.clone(),
                 };
                 let sync_status = conversation_sync_status(&app, &summary)?;
                 let branch_navigation =
                     branch_navigation_display(conversation.branch_navigation_state());
-                let policy = match conversation.sync_policy {
-                    SyncPolicy::LocalOnly => "Local Only",
-                    SyncPolicy::Synced => "Synced",
-                    SyncPolicy::Temporary => "Temporary",
-                };
                 Ok::<_, String>((
                     conversation_id,
                     lines,
                     roles,
                     attachment_names,
-                    policy.to_owned(),
                     sync_status,
                     branch_navigation,
                 ))
@@ -2472,7 +2057,6 @@ impl qobject::AppBackend {
                         lines,
                         roles,
                         attachment_names,
-                        policy,
                         sync_status,
                         branch_navigation,
                     )) => {
@@ -2494,9 +2078,6 @@ impl qobject::AppBackend {
                         backend.as_mut().set_branch_navigation_label(QString::from(
                             branch_navigation.2.as_str(),
                         ));
-                        backend
-                            .as_mut()
-                            .set_sync_policy(QString::from(policy.as_str()));
                         backend
                             .as_mut()
                             .set_sync_status(QString::from(sync_status.as_str()));
@@ -2670,7 +2251,6 @@ impl qobject::AppBackend {
         mut self: Pin<&mut Self>,
         message_index: i32,
         search_enabled: bool,
-        openwebui_mode: bool,
     ) {
         if *self.busy() || message_index < 0 {
             return;
@@ -2710,12 +2290,9 @@ impl qobject::AppBackend {
                         backend
                             .as_mut()
                             .set_regeneration_source_message_id(QString::from(message_id.as_str()));
-                        backend.as_mut().send_message(
-                            QString::default(),
-                            search_enabled,
-                            openwebui_mode,
-                            true,
-                        );
+                        backend
+                            .as_mut()
+                            .send_message(QString::default(), search_enabled, true);
                     }
                     Err(error) => backend.as_mut().set_status(QString::from(error.as_str())),
                 }
@@ -2749,7 +2326,6 @@ impl qobject::AppBackend {
                     id: conversation.id,
                     title: conversation.title.clone(),
                     updated_at_ms: conversation.updated_at_ms,
-                    sync_policy: conversation.sync_policy,
                     sync_instance_id: conversation.sync_instance_id.clone(),
                 };
                 let sync_status = conversation_sync_status(&app, &summary)?;
@@ -2824,7 +2400,6 @@ impl qobject::AppBackend {
                     id: conversation.id,
                     title: conversation.title.clone(),
                     updated_at_ms: conversation.updated_at_ms,
-                    sync_policy: conversation.sync_policy,
                     sync_instance_id: conversation.sync_instance_id.clone(),
                 };
                 let sync_status = conversation_sync_status(&app, &summary)?;
@@ -2912,42 +2487,19 @@ impl qobject::AppBackend {
     /// draft, applying the same route defaults as the + button. A plain SQLite
     /// insert, so it runs inline on the Qt thread and the caller continues
     /// straight into the send with the new id.
-    fn create_draft_conversation(
-        openwebui_instance_id: Option<Uuid>,
-        web_search_available: bool,
-    ) -> Result<Conversation, String> {
+    fn create_draft_conversation(openwebui_instance_id: Uuid) -> Result<Conversation, String> {
         let mut app = AppCore::open(database_file()?).map_err(|error| error.to_string())?;
         let conversation = app
             .create_conversation("New conversation".to_owned())
             .map_err(|error| error.to_string())?;
-        let defaults =
-            new_conversation_defaults(openwebui_instance_id.is_some(), web_search_available);
-        let conversation = if let Some(instance_id) = openwebui_instance_id {
-            app.set_conversation_sync_policy(
-                conversation.id,
-                defaults.sync_policy,
-                Some(instance_id),
-            )
-            .map_err(|error| error.to_string())?
-        } else {
-            conversation
-        };
-        Ok(conversation)
-    }
-
-    fn sync_policy_label(policy: SyncPolicy) -> &'static str {
-        match policy {
-            SyncPolicy::LocalOnly => "Local Only",
-            SyncPolicy::Synced => "Synced",
-            SyncPolicy::Temporary => "Temporary",
-        }
+        app.attach_conversation_to_instance(conversation.id, openwebui_instance_id)
+            .map_err(|error| error.to_string())
     }
 
     pub fn send_message(
         mut self: Pin<&mut Self>,
         text: QString,
         search_enabled: bool,
-        openwebui_mode: bool,
         regenerate_enabled: bool,
     ) {
         let text = text.to_string();
@@ -2956,7 +2508,6 @@ impl qobject::AppBackend {
             return;
         }
         let conversation_id = self.active_conversation_id().to_string();
-        let profile_id = self.active_profile_id().to_string();
         let openwebui_instance_id = self.active_openwebui_instance_id().to_string();
         let selected_openwebui_model = self.selected_openwebui_model().to_string();
         let edit_source_message_id = self.edit_source_message_id().to_string();
@@ -2983,24 +2534,22 @@ impl qobject::AppBackend {
                 .set_status(QString::from("Select an assistant response to regenerate"));
             return;
         }
-        let use_openwebui = search_enabled || openwebui_mode;
+        // Open WebUI is the only backend: without a configured server there is
+        // nothing to send to, and no draft row should be created for it.
+        let Ok(openwebui_instance) = Uuid::parse_str(&openwebui_instance_id) else {
+            self.as_mut().set_status(QString::from(
+                "Connect to an Open WebUI server under Settings first",
+            ));
+            return;
+        };
         let conversation_id = if draft_conversation {
-            let openwebui_instance = Uuid::parse_str(&openwebui_instance_id).ok();
-            let created =
-                Self::create_draft_conversation(openwebui_instance, *self.web_search_available());
+            let created = Self::create_draft_conversation(openwebui_instance);
             match created {
                 Ok(conversation) => {
                     let id = conversation.id.to_string();
                     self.as_mut()
                         .set_active_conversation_id(QString::from(id.as_str()));
-                    self.as_mut()
-                        .set_sync_policy(QString::from(Self::sync_policy_label(
-                            conversation.sync_policy,
-                        )));
-                    self.as_mut()
-                        .set_sync_status(QString::from(Self::sync_policy_label(
-                            conversation.sync_policy,
-                        )));
+                    self.as_mut().set_sync_status(QString::from("Pending"));
                     id
                 }
                 Err(error) => {
@@ -3011,23 +2560,14 @@ impl qobject::AppBackend {
         } else {
             conversation_id
         };
-        let title_refresh_target = use_openwebui
-            .then(|| {
-                Uuid::parse_str(&openwebui_instance_id)
-                    .ok()
-                    .zip(Uuid::parse_str(&conversation_id).ok())
-            })
-            .flatten();
-        if conversation_id.is_empty()
-            || (use_openwebui && openwebui_instance_id.is_empty())
-            || (!use_openwebui && profile_id.is_empty())
-        {
-            self.as_mut().set_status(QString::from(
-                "Select a conversation and the required inference route",
-            ));
+        let title_refresh_target = Uuid::parse_str(&conversation_id)
+            .ok()
+            .map(|conversation_id| (openwebui_instance, conversation_id));
+        if conversation_id.is_empty() {
+            self.as_mut()
+                .set_status(QString::from("Select a conversation first"));
             return;
         }
-        let selected_model = self.selected_model().to_string();
         self.as_mut().set_edit_source_message_id(QString::default());
         self.as_mut().set_edit_draft(QString::default());
         self.as_mut().set_failed_draft(QString::default());
@@ -3038,7 +2578,7 @@ impl qobject::AppBackend {
             .get_or_init(|| Mutex::new(None))
             .lock()
             .expect("generation cancel mutex poisoned") = Some(cancel_sender);
-        self.as_mut().set_can_cancel(!use_openwebui);
+        self.as_mut().set_can_cancel(false);
         self.as_mut().set_busy(true);
         self.as_mut()
             .set_status(QString::from("Saving message and connecting…"));
@@ -3051,11 +2591,6 @@ impl qobject::AppBackend {
             let result = (|| {
                 let conversation_uuid =
                     Uuid::parse_str(&conversation_id).map_err(|error| error.to_string())?;
-                let profile_uuid = if use_openwebui {
-                    None
-                } else {
-                    Some(Uuid::parse_str(&profile_id).map_err(|error| error.to_string())?)
-                };
                 let mut app = AppCore::open(database_file()?).map_err(|error| error.to_string())?;
                 let mut conversation = app
                     .load_conversation(ConversationId(conversation_uuid))
@@ -3113,10 +2648,8 @@ impl qobject::AppBackend {
                     "Regenerating response…"
                 } else if search_enabled {
                     "Preparing Open WebUI Search…"
-                } else if openwebui_mode {
-                    "Requesting Open WebUI completion…"
                 } else {
-                    "Requesting direct completion…"
+                    "Requesting Open WebUI completion…"
                 };
                 let _ = qt_thread.queue(move |mut backend| {
                     backend
@@ -3132,245 +2665,27 @@ impl qobject::AppBackend {
                     backend.as_mut().set_status(QString::from(route_status));
                 });
 
-                if use_openwebui {
-                    let instance_uuid = Uuid::parse_str(&openwebui_instance_id)
-                        .map_err(|error| error.to_string())?;
-                    let remote_assistant_id = Uuid::new_v4();
-                    let session_id = Uuid::new_v4();
-                    let runtime = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .map_err(|error| error.to_string())?;
-                    let generation_owner = current_generation_owner()?;
-                    let assistant_message_id = app
-                        .append_openwebui_assistant_placeholder(
-                            &mut conversation,
-                            Some(user_message_id),
-                            instance_uuid,
-                            remote_assistant_id,
-                        )
-                        .map_err(|error| error.to_string())?;
-                    app.start_generation(
-                        &mut conversation,
-                        assistant_message_id,
-                        GenerationRoute::OpenWebUi,
-                        &generation_owner,
-                    )
-                    .map_err(|error| error.to_string())?;
-                    persisted_assistant_message_id = Some(assistant_message_id);
-                    let started_lines = render_active_branch(&conversation);
-                    let started_roles = active_branch_roles(&conversation);
-                    let _ = qt_thread.queue(move |mut backend| {
-                        backend
-                            .as_mut()
-                            .set_message_lines(to_qstring_list(started_lines));
-                        backend
-                            .as_mut()
-                            .set_message_roles(to_qstring_list(started_roles));
-                    });
-                    let request_messages = active_branch_openwebui_messages(&conversation);
-                    let stream_result = if search_enabled {
-                        runtime.block_on(app.start_openwebui_search(
-                            instance_uuid,
-                            ConversationId(conversation_uuid),
-                            &selected_openwebui_model,
-                            remote_assistant_id,
-                            session_id,
-                            request_messages,
-                        ))
-                    } else {
-                        runtime.block_on(app.start_openwebui_chat(
-                            instance_uuid,
-                            ConversationId(conversation_uuid),
-                            &selected_openwebui_model,
-                            remote_assistant_id,
-                            session_id,
-                            request_messages,
-                        ))
-                    };
-                    let mut stream = stream_result.map_err(|error| error.to_string())?;
-                    let _ = qt_thread.queue(|mut backend| backend.as_mut().set_can_cancel(true));
-                    conversation = app
-                        .load_conversation(ConversationId(conversation_uuid))
-                        .map_err(|error| error.to_string())?
-                        .ok_or_else(|| "conversation not found after sync".to_owned())?;
-                    let remote_chat_id = conversation
-                        .remote_mappings
-                        .get(&instance_uuid.to_string())
-                        .cloned()
-                        .ok_or_else(|| "Open WebUI chat mapping is missing".to_owned())?;
-                    let mut content = String::new();
-                    let mut cancelled = false;
-                    let mut cadence = StreamUpdateCadence::new(Instant::now());
-                    let mut stream_error = None;
-                    runtime.block_on(async {
-                        loop {
-                            let next = match next_or_cancel_or_deadline(
-                                &mut stream,
-                                &mut cancel_receiver,
-                                cadence.next_deadline(),
-                            )
-                            .await
-                            {
-                                StreamWait::Deadline => {
-                                    let now = Instant::now();
-                                    if cadence.should_persist(now) {
-                                        app.update_openwebui_assistant_content(
-                                            &mut conversation,
-                                            assistant_message_id,
-                                            instance_uuid,
-                                            content.clone(),
-                                        )
-                                        .map_err(|error| error.to_string())?;
-                                        cadence.mark_persisted(now);
-                                    }
-                                    if cadence.should_publish_ui(now) {
-                                        let partial = content.clone();
-                                        let _ = qt_thread.queue(move |mut backend| {
-                                            backend.as_mut().set_streaming_text(QString::from(
-                                                partial.as_str(),
-                                            ));
-                                        });
-                                        cadence.mark_ui_published(now);
-                                    }
-                                    continue;
-                                }
-                                StreamWait::Item(next) => next,
-                            };
-                            let Some(next) = next else {
-                                cancelled = *cancel_receiver.borrow();
-                                break;
-                            };
-                            let delta = match next {
-                                Ok(delta) => delta,
-                                Err(error) => {
-                                    stream_error = Some(error.to_string());
-                                    break;
-                                }
-                            };
-                            if let Some(text) = delta.content {
-                                if delta.replace {
-                                    content = text;
-                                } else {
-                                    content.push_str(&text);
-                                }
-                                cadence.record_update();
-                                let now = Instant::now();
-                                if cadence.should_persist(now) {
-                                    app.update_openwebui_assistant_content(
-                                        &mut conversation,
-                                        assistant_message_id,
-                                        instance_uuid,
-                                        content.clone(),
-                                    )
-                                    .map_err(|error| error.to_string())?;
-                                    cadence.mark_persisted(now);
-                                }
-                                if cadence.should_publish_ui(now) {
-                                    let partial = content.clone();
-                                    let _ = qt_thread.queue(move |mut backend| {
-                                        backend
-                                            .as_mut()
-                                            .set_streaming_text(QString::from(partial.as_str()));
-                                    });
-                                    cadence.mark_ui_published(now);
-                                }
-                            }
-                        }
-                        Ok::<(), String>(())
-                    })?;
-                    if cadence.has_pending_flush() {
-                        app.update_openwebui_assistant_content(
-                            &mut conversation,
-                            assistant_message_id,
-                            instance_uuid,
-                            content.clone(),
-                        )
-                        .map_err(|error| error.to_string())?;
-                        cadence.mark_persisted(Instant::now());
-                    }
-                    if cadence.has_pending_ui() {
-                        let partial = content.clone();
-                        let _ = qt_thread.queue(move |mut backend| {
-                            backend
-                                .as_mut()
-                                .set_streaming_text(QString::from(partial.as_str()));
-                        });
-                        cadence.mark_ui_published(Instant::now());
-                    }
-                    if let Some(error) = stream_error {
-                        return Err(error);
-                    }
-                    if cancelled {
-                        cancelled = runtime
-                            .block_on(app.stop_openwebui_chat_task(
-                                instance_uuid,
-                                ConversationId(conversation_uuid),
-                            ))
-                            .map_err(|error| error.to_string())?;
-                    }
-                    conversation = runtime
-                        .block_on(app.import_openwebui_chat(instance_uuid, &remote_chat_id))
-                        .map_err(|error| error.to_string())?;
-                    app.complete_openwebui_assistant_placeholder(
-                        &mut conversation,
-                        assistant_message_id,
-                        instance_uuid,
-                    )
-                    .map_err(|error| error.to_string())?;
-                    let snapshot = conversation_list_snapshot(&app)?;
-                    app.finish_generation(
-                        &mut conversation,
-                        assistant_message_id,
-                        if cancelled {
-                            GenerationState::Cancelled
-                        } else {
-                            GenerationState::Completed
-                        },
-                    )
-                    .map_err(|error| error.to_string())?;
-                    return Ok::<_, String>((
-                        render_active_branch(&conversation),
-                        active_branch_roles(&conversation),
-                        cancelled,
-                        snapshot,
-                    ));
-                }
-
-                let profile_uuid = profile_uuid
-                    .ok_or_else(|| "select a provider profile before sending".to_owned())?;
-                let profile = app
-                    .load_provider_profile(profile_uuid)
-                    .map_err(|error| error.to_string())?
-                    .ok_or_else(|| "provider profile not found".to_owned())?;
-                let model = if selected_model.trim().is_empty() {
-                    profile.default_model.unwrap_or_default()
-                } else {
-                    selected_model
-                };
-                if model.trim().is_empty() {
-                    return Err("select a model before sending".to_owned());
-                }
+                let instance_uuid =
+                    Uuid::parse_str(&openwebui_instance_id).map_err(|error| error.to_string())?;
+                let remote_assistant_id = Uuid::new_v4();
+                let session_id = Uuid::new_v4();
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .map_err(|error| error.to_string())?;
                 let generation_owner = current_generation_owner()?;
-                let request_conversation = conversation.clone();
                 let assistant_message_id = app
-                    .append_message(
+                    .append_openwebui_assistant_placeholder(
                         &mut conversation,
                         Some(user_message_id),
-                        MessageRole::Assistant,
-                        vec![ContentBlock::Text(String::new())],
-                        Some("openai-compatible".into()),
-                        Some(model.clone()),
+                        instance_uuid,
+                        remote_assistant_id,
                     )
                     .map_err(|error| error.to_string())?;
                 app.start_generation(
                     &mut conversation,
                     assistant_message_id,
-                    GenerationRoute::Direct,
+                    GenerationRoute::OpenWebUi,
                     &generation_owner,
                 )
                 .map_err(|error| error.to_string())?;
@@ -3385,14 +2700,40 @@ impl qobject::AppBackend {
                         .as_mut()
                         .set_message_roles(to_qstring_list(started_roles));
                 });
-                let mut stream = runtime
-                    .block_on(app.stream_chat(profile_uuid, &model, &request_conversation))
-                    .map_err(|error| error.to_string())?;
+                let request_messages = active_branch_openwebui_messages(&conversation);
+                let stream_result = if search_enabled {
+                    runtime.block_on(app.start_openwebui_search(
+                        instance_uuid,
+                        ConversationId(conversation_uuid),
+                        &selected_openwebui_model,
+                        remote_assistant_id,
+                        session_id,
+                        request_messages,
+                    ))
+                } else {
+                    runtime.block_on(app.start_openwebui_chat(
+                        instance_uuid,
+                        ConversationId(conversation_uuid),
+                        &selected_openwebui_model,
+                        remote_assistant_id,
+                        session_id,
+                        request_messages,
+                    ))
+                };
+                let mut stream = stream_result.map_err(|error| error.to_string())?;
+                let _ = qt_thread.queue(|mut backend| backend.as_mut().set_can_cancel(true));
+                conversation = app
+                    .load_conversation(ConversationId(conversation_uuid))
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| "conversation not found after sync".to_owned())?;
+                let remote_chat_id = conversation
+                    .remote_mappings
+                    .get(&instance_uuid.to_string())
+                    .cloned()
+                    .ok_or_else(|| "Open WebUI chat mapping is missing".to_owned())?;
                 let mut content = String::new();
-                let mut reasoning = String::new();
                 let mut cancelled = false;
                 let mut cadence = StreamUpdateCadence::new(Instant::now());
-                let mut pending_blocks: Option<Vec<ContentBlock>> = None;
                 let mut stream_error = None;
                 runtime.block_on(async {
                     loop {
@@ -3406,16 +2747,14 @@ impl qobject::AppBackend {
                             StreamWait::Deadline => {
                                 let now = Instant::now();
                                 if cadence.should_persist(now) {
-                                    if let Some(blocks) = pending_blocks.as_ref() {
-                                        app.update_message_content(
-                                            &mut conversation,
-                                            assistant_message_id,
-                                            blocks.clone(),
-                                            now_ms(),
-                                        )
-                                        .map_err(|error| error.to_string())?;
-                                        cadence.mark_persisted(now);
-                                    }
+                                    app.update_openwebui_assistant_content(
+                                        &mut conversation,
+                                        assistant_message_id,
+                                        instance_uuid,
+                                        content.clone(),
+                                    )
+                                    .map_err(|error| error.to_string())?;
+                                    cadence.mark_persisted(now);
                                 }
                                 if cadence.should_publish_ui(now) {
                                     let partial = content.clone();
@@ -3441,30 +2780,20 @@ impl qobject::AppBackend {
                                 break;
                             }
                         };
-                        let mut changed = false;
                         if let Some(text) = delta.content {
-                            content.push_str(&text);
-                            changed = true;
-                        }
-                        if let Some(text) = delta.reasoning {
-                            reasoning.push_str(&text);
-                            changed = true;
-                        }
-                        if changed {
-                            let mut blocks = Vec::new();
-                            if !reasoning.is_empty() {
-                                blocks.push(ContentBlock::Reasoning(reasoning.clone()));
+                            if delta.replace {
+                                content = text;
+                            } else {
+                                content.push_str(&text);
                             }
-                            blocks.push(ContentBlock::Text(content.clone()));
-                            pending_blocks = Some(blocks.clone());
                             cadence.record_update();
                             let now = Instant::now();
                             if cadence.should_persist(now) {
-                                app.update_message_content(
+                                app.update_openwebui_assistant_content(
                                     &mut conversation,
                                     assistant_message_id,
-                                    blocks,
-                                    now_ms(),
+                                    instance_uuid,
+                                    content.clone(),
                                 )
                                 .map_err(|error| error.to_string())?;
                                 cadence.mark_persisted(now);
@@ -3482,18 +2811,15 @@ impl qobject::AppBackend {
                     }
                     Ok::<(), String>(())
                 })?;
-
                 if cadence.has_pending_flush() {
-                    if let Some(blocks) = pending_blocks.take() {
-                        app.update_message_content(
-                            &mut conversation,
-                            assistant_message_id,
-                            blocks,
-                            now_ms(),
-                        )
-                        .map_err(|error| error.to_string())?;
-                        cadence.mark_persisted(Instant::now());
-                    }
+                    app.update_openwebui_assistant_content(
+                        &mut conversation,
+                        assistant_message_id,
+                        instance_uuid,
+                        content.clone(),
+                    )
+                    .map_err(|error| error.to_string())?;
+                    cadence.mark_persisted(Instant::now());
                 }
                 if cadence.has_pending_ui() {
                     let partial = content.clone();
@@ -3507,7 +2833,24 @@ impl qobject::AppBackend {
                 if let Some(error) = stream_error {
                     return Err(error);
                 }
-
+                if cancelled {
+                    cancelled = runtime
+                        .block_on(app.stop_openwebui_chat_task(
+                            instance_uuid,
+                            ConversationId(conversation_uuid),
+                        ))
+                        .map_err(|error| error.to_string())?;
+                }
+                conversation = runtime
+                    .block_on(app.import_openwebui_chat(instance_uuid, &remote_chat_id))
+                    .map_err(|error| error.to_string())?;
+                app.complete_openwebui_assistant_placeholder(
+                    &mut conversation,
+                    assistant_message_id,
+                    instance_uuid,
+                )
+                .map_err(|error| error.to_string())?;
+                let snapshot = conversation_list_snapshot(&app)?;
                 app.finish_generation(
                     &mut conversation,
                     assistant_message_id,
@@ -3518,7 +2861,6 @@ impl qobject::AppBackend {
                     },
                 )
                 .map_err(|error| error.to_string())?;
-                let snapshot = conversation_list_snapshot(&app)?;
                 Ok::<_, String>((
                     render_active_branch(&conversation),
                     active_branch_roles(&conversation),
@@ -3530,7 +2872,6 @@ impl qobject::AppBackend {
             if let Ok(mut active) = ACTIVE_CANCEL.get_or_init(|| Mutex::new(None)).lock() {
                 *active = None;
             }
-            let smoke_test = std::env::var_os("OWUICHY_SMOKE_TEST").is_some();
             let mut failure_state_saved = None;
             let error_snapshot = if result.is_err() {
                 persisted_assistant_message_id.and_then(|assistant_id| {
@@ -3594,9 +2935,6 @@ impl qobject::AppBackend {
                                 .as_mut()
                                 .set_completion_serial(next_completion_serial);
                         }
-                        if smoke_test && !cancelled {
-                            println!("DIRECT_STREAM_READY");
-                        }
                     }
                     Err(error) => {
                         if error_snapshot.is_some() {
@@ -3613,11 +2951,7 @@ impl qobject::AppBackend {
                             format_generation_failure_status(
                                 &error,
                                 failure_state_saved == Some(true),
-                                Some(if use_openwebui {
-                                    GenerationRoute::OpenWebUi
-                                } else {
-                                    GenerationRoute::Direct
-                                }),
+                                Some(GenerationRoute::OpenWebUi),
                             ),
                         ));
                         if !regenerate_enabled {
@@ -3680,128 +3014,6 @@ impl qobject::AppBackend {
             }
         });
     }
-
-    pub fn save_provider_profile(
-        mut self: Pin<&mut Self>,
-        name: QString,
-        base_url: QString,
-        default_model: QString,
-        api_key: QString,
-    ) {
-        if *self.busy() {
-            return;
-        }
-        self.as_mut().set_busy(true);
-        self.as_mut()
-            .set_status(QString::from("Saving provider profile…"));
-        let qt_thread = self.qt_thread();
-        let name = name.to_string();
-        let base_url = effective_provider_base_url(base_url.to_string());
-        let default_model = default_model.to_string();
-        let api_key = api_key.to_string();
-        let api_key = if api_key.is_empty() {
-            None
-        } else {
-            Some(SecretValue::new(api_key))
-        };
-
-        thread::spawn(move || {
-            let saved = (|| {
-                let path = database_file()?;
-                let mut app = AppCore::open(path).map_err(|error| error.to_string())?;
-                let profile = app
-                    .save_provider_profile(
-                        name,
-                        base_url,
-                        (!default_model.trim().is_empty()).then_some(default_model),
-                        api_key,
-                    )
-                    .map_err(|error| error.to_string())?;
-                Ok::<_, String>((app, profile))
-            })();
-
-            let (app, profile) = match saved {
-                Ok(saved) => saved,
-                Err(error) => {
-                    let _ = qt_thread.queue(move |mut backend| {
-                        backend.as_mut().set_busy(false);
-                        backend.as_mut().set_status(QString::from(error.as_str()));
-                    });
-                    return;
-                }
-            };
-
-            let profile_id = profile.id;
-            let profile_id_text = profile_id.to_string();
-            let profile_name = profile.name.clone();
-            let profile_base_url = profile.base_url.clone();
-            let selected_model = profile.default_model.clone().unwrap_or_default();
-            let smoke_test = std::env::var_os("OWUICHY_SMOKE_TEST").is_some();
-            let _ = qt_thread.queue(move |mut backend| {
-                backend.as_mut().set_busy(false);
-                backend
-                    .as_mut()
-                    .set_provider_name(QString::from(profile_name.as_str()));
-                backend
-                    .as_mut()
-                    .set_provider_base_url(QString::from(profile_base_url.as_str()));
-                backend
-                    .as_mut()
-                    .set_selected_model(QString::from(selected_model.as_str()));
-                backend
-                    .as_mut()
-                    .set_active_profile_id(QString::from(profile_id_text.as_str()));
-                backend
-                    .as_mut()
-                    .set_status(QString::from("Provider saved; discovering models…"));
-                if smoke_test {
-                    println!("PROFILE_CONFIG_READY");
-                }
-            });
-
-            let discovery = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|error| error.to_string())
-                .and_then(|runtime| {
-                    runtime
-                        .block_on(app.discover_models(profile_id))
-                        .map_err(|error| error.to_string())
-                });
-            let (model_names, status) = match discovery {
-                Ok(models) => {
-                    let model_names = models.into_iter().map(|model| model.id).collect::<Vec<_>>();
-                    let selected_model = profile.default_model.unwrap_or_default();
-                    let selected_model = if model_names.contains(&selected_model) {
-                        selected_model
-                    } else {
-                        model_names.first().cloned().unwrap_or(selected_model)
-                    };
-                    (
-                        model_names,
-                        format!("Models discovered; selected {selected_model}"),
-                    )
-                }
-                Err(error) => (
-                    Vec::new(),
-                    format!("Profile saved; model discovery failed: {error}"),
-                ),
-            };
-            let _ = qt_thread.queue(move |mut backend| {
-                backend
-                    .as_mut()
-                    .set_model_names(to_qstring_list(model_names));
-                backend.as_mut().set_status(QString::from(status.as_str()));
-            });
-        });
-    }
-}
-
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis().min(i64::MAX as u128) as i64)
-        .unwrap_or_default()
 }
 
 fn queue_state_label(state: SyncQueueState) -> &'static str {
@@ -3818,45 +3030,39 @@ fn conversation_sync_status(
     app: &AppCore,
     summary: &ConversationSummary,
 ) -> Result<String, String> {
-    match summary.sync_policy {
-        SyncPolicy::LocalOnly => Ok("Local Only".into()),
-        SyncPolicy::Temporary => Ok("Temporary".into()),
-        SyncPolicy::Synced => {
-            let Some(instance_id) = summary
-                .sync_instance_id
-                .as_deref()
-                .and_then(|value| Uuid::parse_str(value).ok())
-            else {
-                return Ok("Error".into());
-            };
-            if app
-                .incoming_remote_deletion(instance_id, summary.id)
-                .map_err(|error| error.to_string())?
-                .is_some()
-            {
-                return Ok("Remote deleted".into());
-            }
-            if let Some(item) = app
-                .openwebui_sync_status(instance_id, summary.id)
-                .map_err(|error| error.to_string())?
-            {
-                return Ok(queue_state_label(item.state).into());
-            }
-            let conversation = app
-                .load_conversation(summary.id)
-                .map_err(|error| error.to_string())?;
-            Ok(if conversation.is_some_and(|conversation| {
-                conversation
-                    .remote_mappings
-                    .contains_key(&instance_id.to_string())
-            }) {
-                "Synced"
-            } else {
-                "Pending"
-            }
-            .into())
-        }
+    let Some(instance_id) = summary
+        .sync_instance_id
+        .as_deref()
+        .and_then(|value| Uuid::parse_str(value).ok())
+    else {
+        return Ok("Not synced".into());
+    };
+    if app
+        .incoming_remote_deletion(instance_id, summary.id)
+        .map_err(|error| error.to_string())?
+        .is_some()
+    {
+        return Ok("Remote deleted".into());
     }
+    if let Some(item) = app
+        .openwebui_sync_status(instance_id, summary.id)
+        .map_err(|error| error.to_string())?
+    {
+        return Ok(queue_state_label(item.state).into());
+    }
+    let conversation = app
+        .load_conversation(summary.id)
+        .map_err(|error| error.to_string())?;
+    Ok(if conversation.is_some_and(|conversation| {
+        conversation
+            .remote_mappings
+            .contains_key(&instance_id.to_string())
+    }) {
+        "Synced"
+    } else {
+        "Pending"
+    }
+    .into())
 }
 
 struct ConversationListSnapshot {
@@ -4350,21 +3556,6 @@ fn retry_sync_worker_startup<T>(
     }
 }
 
-#[cfg(debug_assertions)]
-fn effective_provider_base_url(base_url: String) -> String {
-    if std::env::var_os("OWUICHY_SMOKE_TEST").is_some() {
-        if let Ok(smoke_url) = std::env::var("OWUICHY_SMOKE_BASE_URL") {
-            return smoke_url;
-        }
-    }
-    base_url
-}
-
-#[cfg(not(debug_assertions))]
-fn effective_provider_base_url(base_url: String) -> String {
-    base_url
-}
-
 fn database_file() -> Result<PathBuf, String> {
     let xdg_data_home = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -4536,42 +3727,12 @@ fn read_text_attachment(path: &Path) -> Result<TextAttachment, String> {
     })
 }
 
-fn format_turn_error(error: &str) -> String {
-    let error = error.to_ascii_lowercase();
-    let guidance = if error.contains("http 401")
-        || error.contains("http 403")
-        || error.contains("credential")
-    {
-        "the selected service rejected authentication. Check the saved credentials; use Edit & Resubmit after correcting them"
-    } else if error.contains("http 404") {
-        "the selected model or endpoint was not found. Check the model and URL, then use Edit & Resubmit"
-    } else if error.contains("http 429") || error.contains("rate limit") {
-        "the service rate-limited this request. Wait briefly, then use Edit & Resubmit"
-    } else if error.contains("http 409") || error.contains("http 412") || error.contains("conflict")
-    {
-        "a remote conflict occurred. Local history is preserved; resolve the conflict before resubmitting"
-    } else if error.contains("active task") || error.contains("taskstillactive") {
-        "the remote task may still be running. Check task status before resubmitting"
-    } else if error.contains("connection")
-        || error.contains("timeout")
-        || error.contains("timed out")
-        || error.contains("unreachable")
-        || error.contains("error sending request")
-    {
-        "the service is unreachable. Check your connection; the local prompt is preserved for Edit & Resubmit"
-    } else {
-        "the request failed. Check the selected model and local history; the prompt is preserved for Edit & Resubmit"
-    };
-    format!("Error: {guidance}.")
-}
-
 fn format_generation_failure_status(
     error: &str,
     state_persisted: bool,
     route: Option<GenerationRoute>,
 ) -> String {
     let mut status = match route {
-        Some(GenerationRoute::Direct) => format_turn_error(error),
         Some(GenerationRoute::OpenWebUi) => format_openwebui_turn_error(error),
         None => "Error: The generation route is unknown. A remote task may still be running. Check Open WebUI history before retrying.".to_owned(),
     };
@@ -4920,12 +4081,6 @@ fn render_message(message: &Message) -> String {
         (None, Some(GenerationState::Interrupted | GenerationState::Failed)) => {
             rendered.push_str("<p><em>Generation route is unknown; partial output was preserved. A remote task may still be running. Check Open WebUI history before retrying.</em></p>");
         }
-        (_, Some(GenerationState::Interrupted)) => {
-            rendered.push_str("<p><em>Response interrupted; partial output was preserved. Choose Edit &amp; Resubmit to retry.</em></p>");
-        }
-        (_, Some(GenerationState::Failed)) => {
-            rendered.push_str("<p><em>Generation failed; partial output was preserved.</em></p>");
-        }
         (_, Some(GenerationState::Completed)) | (_, None) => {}
     }
     rendered
@@ -4936,18 +4091,19 @@ mod tests {
     use super::{
         capability_refresh_matches_selection, clear_pending_text_attachments,
         current_generation_owner, debug_smoke_test_enabled, generation_owner_is_alive,
-        integration_enabled, is_bar_activation, merge_conversation_rows, new_conversation_defaults,
-        next_or_cancel_or_deadline, parse_omarchy_palette, parse_omarchy_shell,
-        parse_omarchy_syntax, parse_test_sync_worker_lease_ms, pending_text_attachments,
-        read_text_attachment, recover_startup_generations, render_message, render_sources_block,
-        retry_sync_worker_startup, should_discover_remote_chats, stage_text_attachment,
-        web_search_capability_state, AppCore, OmarchyShellTokens, StreamUpdateCadence, StreamWait,
-        SyncQueueState, MAX_PENDING_TEXT_ATTACHMENTS, MAX_TEXT_ATTACHMENT_BYTES,
-        SOURCE_DETAIL_MARKER, SOURCE_ITEM_MARKER,
+        integration_enabled, is_bar_activation, merge_conversation_rows,
+        new_conversation_search_default, next_or_cancel_or_deadline, parse_omarchy_palette,
+        parse_omarchy_shell, parse_omarchy_syntax, parse_test_sync_worker_lease_ms,
+        pending_text_attachments, read_text_attachment, recover_startup_generations,
+        render_message, render_sources_block, retry_sync_worker_startup,
+        should_discover_remote_chats, stage_text_attachment, web_search_capability_state, AppCore,
+        OmarchyShellTokens, StreamUpdateCadence, StreamWait, SyncQueueState,
+        MAX_PENDING_TEXT_ATTACHMENTS, MAX_TEXT_ATTACHMENT_BYTES, SOURCE_DETAIL_MARKER,
+        SOURCE_ITEM_MARKER,
     };
     use conversation_model::{
         ContentBlock, Conversation, ConversationId, GenerationRoute, GenerationState, Message,
-        MessageId, MessageRole, Source, SyncPolicy, TextAttachment,
+        MessageId, MessageRole, Source, TextAttachment,
     };
     use futures_util::StreamExt;
     use owuichy_openwebui_protocol::{
@@ -5056,7 +4212,7 @@ mod tests {
         let merged = merge_conversation_rows(
             rows(&[
                 ["recent", "Fresh title", "Synced", "Fresh", "2"],
-                ["new", "New chat", "Local Only", "", "1"],
+                ["new", "New chat", "Pending", "", "1"],
             ]),
             rows(&[
                 ["recent", "Stale title", "Pending", "Stale", "1"],
@@ -5068,7 +4224,7 @@ mod tests {
             merged,
             rows(&[
                 ["recent", "Fresh title", "Synced", "Fresh", "2"],
-                ["new", "New chat", "Local Only", "", "1"],
+                ["new", "New chat", "Pending", "", "1"],
                 ["older", "Older chat", "Conflict", "Old", "0"],
             ])
         );
@@ -5253,7 +4409,7 @@ mod tests {
     }
 
     #[test]
-    fn startup_recovery_interrupts_a_direct_generation_after_its_owner_is_killed() {
+    fn startup_recovery_interrupts_a_generation_after_its_owner_is_killed() {
         const OWNER_FILE_ENV: &str = "OWUICHY_GENERATION_OWNER_FILE";
         let directory = std::env::temp_dir();
         let suffix = Uuid::new_v4();
@@ -5286,7 +4442,7 @@ mod tests {
 
         let (conversation_id, assistant_id) = {
             let mut app = AppCore::open(&database).unwrap();
-            let mut conversation = app.create_conversation("Killed Direct generation").unwrap();
+            let mut conversation = app.create_conversation("Killed generation").unwrap();
             let user_id = app
                 .append_message(
                     &mut conversation,
@@ -5303,14 +4459,14 @@ mod tests {
                     Some(user_id),
                     MessageRole::Assistant,
                     vec![ContentBlock::Text("partial answer".into())],
-                    Some("openai-compatible".into()),
-                    Some("test-model".into()),
+                    None,
+                    None,
                 )
                 .unwrap();
             app.start_generation(
                 &mut conversation,
                 assistant_id,
-                GenerationRoute::Direct,
+                GenerationRoute::OpenWebUi,
                 owner.trim(),
             )
             .unwrap();
@@ -5454,7 +4610,7 @@ mod tests {
             .await
             .unwrap();
         let conversation_id = imported.id;
-        app.set_conversation_sync_policy(conversation_id, SyncPolicy::Synced, Some(instance.id))
+        app.attach_conversation_to_instance(conversation_id, instance.id)
             .unwrap();
         let initial_sync = app
             .process_next_openwebui_sync(instance.id, 30_000)
@@ -5841,30 +4997,18 @@ mod tests {
     }
 
     #[test]
-    fn configured_openwebui_defaults_new_chats_to_synced_openwebui_search() {
-        let defaults = new_conversation_defaults(true, true);
-
-        assert_eq!(defaults.inference_route, "Open WebUI");
-        assert_eq!(defaults.sync_policy, SyncPolicy::Synced);
-        assert!(defaults.search_enabled);
+    fn configured_openwebui_defaults_new_chats_to_search_when_available() {
+        assert!(new_conversation_search_default(true, true));
     }
 
     #[test]
-    fn openwebui_without_search_capability_keeps_route_but_disables_search() {
-        let defaults = new_conversation_defaults(true, false);
-
-        assert_eq!(defaults.inference_route, "Open WebUI");
-        assert_eq!(defaults.sync_policy, SyncPolicy::Synced);
-        assert!(!defaults.search_enabled);
+    fn openwebui_without_search_capability_disables_search() {
+        assert!(!new_conversation_search_default(true, false));
     }
 
     #[test]
-    fn new_chats_remain_direct_and_local_without_openwebui() {
-        let defaults = new_conversation_defaults(false, false);
-
-        assert_eq!(defaults.inference_route, "Direct");
-        assert_eq!(defaults.sync_policy, SyncPolicy::LocalOnly);
-        assert!(!defaults.search_enabled);
+    fn search_is_off_until_a_server_is_configured() {
+        assert!(!new_conversation_search_default(false, true));
     }
 
     #[test]
@@ -6204,32 +5348,6 @@ border           = "hyprland.active-border-foreground"
     }
 
     #[test]
-    fn interrupted_generation_renders_partial_answer_and_recovery_guidance() {
-        let mut message = Message {
-            id: MessageId(Uuid::new_v4()),
-            parent_id: None,
-            role: MessageRole::Assistant,
-            timestamp_ms: 1,
-            provider: Some("openai-compatible".into()),
-            model: Some("test-model".into()),
-            content_blocks: vec![ContentBlock::Text("partial answer".into())],
-            metadata: BTreeMap::new(),
-            remote_mappings: BTreeMap::new(),
-        };
-        message.set_generation_operation(
-            GenerationRoute::Direct,
-            GenerationState::Interrupted,
-            None,
-        );
-
-        let rendered = render_message(&message);
-
-        assert!(rendered.contains("partial answer"));
-        assert!(rendered.contains("Response interrupted"));
-        assert!(rendered.contains("Edit &amp; Resubmit"));
-    }
-
-    #[test]
     fn interrupted_openwebui_generation_warns_before_resubmitting() {
         let mut message = Message {
             id: MessageId(Uuid::new_v4()),
@@ -6326,7 +5444,7 @@ border           = "hyprland.active-border-foreground"
             remote_mappings: BTreeMap::new(),
         };
         message.set_generation_operation(
-            GenerationRoute::Direct,
+            GenerationRoute::OpenWebUi,
             GenerationState::Interrupted,
             None,
         );
@@ -6623,7 +5741,7 @@ border           = "hyprland.active-border-foreground"
     }
 
     #[test]
-    fn cancellation_interrupts_a_pending_direct_stream_read() {
+    fn cancellation_interrupts_a_pending_stream_read() {
         use super::next_or_cancel;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -6642,32 +5760,13 @@ border           = "hyprland.active-border-foreground"
     }
 
     #[test]
-    fn reports_safe_actionable_errors_without_echoing_untrusted_details() {
-        let auth = super::format_turn_error("HTTP 401; token=secret-marker");
-        assert!(auth.contains("credentials"));
-        assert!(auth.contains("Edit & Resubmit"));
-        assert!(!auth.contains("secret-marker"));
-
-        let network = super::format_turn_error("error sending request: connection refused");
-        assert!(network.contains("unreachable"));
-        assert!(!network.contains("connection refused"));
-
-        let remote_stop = super::format_turn_error("OpenWebUiTaskStillActive");
-        assert!(remote_stop.contains("remote task"));
-
-        let conflict = super::format_turn_error("Open WebUI returned HTTP 412");
-        assert!(conflict.contains("conflict"));
-    }
-
-    #[test]
     fn warns_when_generation_failure_state_was_not_persisted() {
         let status = super::format_generation_failure_status(
             "HTTP 500",
             false,
-            Some(GenerationRoute::Direct),
+            Some(GenerationRoute::OpenWebUi),
         );
         assert!(status.contains("request failed"));
-        assert!(status.contains("Edit & Resubmit"));
         assert!(status.contains("Close and reopen the app"));
         assert!(status.contains("no prompt was replayed"));
     }

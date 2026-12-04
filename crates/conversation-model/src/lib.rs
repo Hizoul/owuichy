@@ -54,26 +54,15 @@ pub enum ContentBlock {
     Attachment(TextAttachment),
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SyncPolicy {
-    Synced,
-    #[default]
-    LocalOnly,
-    Temporary,
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GenerationRoute {
-    Direct,
     OpenWebUi,
 }
 
 impl GenerationRoute {
     fn from_metadata(value: &str) -> Option<Self> {
         match value {
-            "direct" => Some(Self::Direct),
             "open_web_ui" => Some(Self::OpenWebUi),
             _ => None,
         }
@@ -81,7 +70,6 @@ impl GenerationRoute {
 
     fn as_metadata(self) -> &'static str {
         match self {
-            Self::Direct => "direct",
             Self::OpenWebUi => "open_web_ui",
         }
     }
@@ -187,8 +175,8 @@ pub struct Conversation {
     pub active_message_id: Option<MessageId>,
     pub messages: Vec<Message>,
     pub remote_mappings: BTreeMap<String, String>,
-    #[serde(default)]
-    pub sync_policy: SyncPolicy,
+    /// The Open WebUI instance this conversation syncs with. `None` only while
+    /// a conversation has not been attached to a server yet.
     #[serde(default)]
     pub sync_instance_id: Option<String>,
 }
@@ -210,7 +198,6 @@ impl Conversation {
             active_message_id: None,
             messages: Vec::new(),
             remote_mappings: BTreeMap::new(),
-            sync_policy: SyncPolicy::LocalOnly,
             sync_instance_id: None,
         }
     }

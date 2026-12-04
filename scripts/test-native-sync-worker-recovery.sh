@@ -9,4 +9,4 @@ cd "$repo_root"
 qmake_path="${QMAKE:-/usr/bin/qmake6}"
 QMAKE="$qmake_path" cargo build -p owuichy
 cargo run -p owuichy-app-core --example native_sync_worker_recovery -- \
-    "$repo_root/target/debug/owuichy"
+    "${CARGO_TARGET_DIR:-$repo_root/target}/debug/owuichy"

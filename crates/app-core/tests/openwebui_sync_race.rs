@@ -1,4 +1,4 @@
-use conversation_model::{ContentBlock, MessageRole, SyncPolicy};
+use conversation_model::{ContentBlock, MessageRole};
 use owuichy_app_core::AppCore;
 use owuichy_openwebui_protocol::OpenWebUiAuth;
 use owuichy_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
@@ -115,7 +115,7 @@ fn concurrent_local_turn_is_not_overwritten_by_stale_remote_readback() {
     )
     .unwrap();
     let conversation = app
-        .set_conversation_sync_policy(conversation.id, SyncPolicy::Synced, Some(instance.id))
+        .attach_conversation_to_instance(conversation.id, instance.id)
         .unwrap();
     let conversation_id = conversation.id;
     let worker = thread::spawn(move || {
@@ -161,7 +161,6 @@ fn concurrent_local_turn_is_not_overwritten_by_stale_remote_readback() {
         stored.messages[1].content_blocks,
         vec![ContentBlock::Text("Second concurrent turn".into())]
     );
-    assert_eq!(stored.sync_policy, SyncPolicy::Synced);
     assert_eq!(stored.active_message_id, Some(newest_message_id));
     assert_eq!(processed.state, SyncQueueState::Pending);
 }

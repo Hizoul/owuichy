@@ -95,13 +95,13 @@ Rectangle {
 
         function test_conversationListAndRowsExposeAccessibleNames() {
             createConversationList()
-            conversationList.syncStates = ["Synced", "Temporary"]
+            conversationList.syncStates = ["Synced", "Pending"]
 
             compare(conversationList.listView.Accessible.role, Accessible.List)
             compare(conversationList.listView.Accessible.name, "Conversations")
             compare(conversationList.listView.itemAtIndex(1).Accessible.role, Accessible.ListItem)
             compare(conversationList.listView.itemAtIndex(1).Accessible.name,
-                    "Conversation: Retained conversation. Sync status: Temporary")
+                    "Conversation: Retained conversation. Sync status: Pending")
         }
 
         function test_tabMovesFromConversationListToComposerAndShiftTabReturns() {

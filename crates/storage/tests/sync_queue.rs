@@ -1,4 +1,4 @@
-use conversation_model::{Conversation, SyncPolicy};
+use conversation_model::Conversation;
 use owuichy_storage::{SqliteRepository, SyncObjectType, SyncOperation, SyncQueueState};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -283,7 +283,6 @@ fn stale_worker_cannot_complete_a_newer_generation_and_conflict_can_be_requeued(
 fn ordinary_conversation_edit_does_not_clear_a_sync_conflict() {
     let mut repository = SqliteRepository::open_in_memory().unwrap();
     let mut conversation = Conversation::new("Before conflict");
-    conversation.sync_policy = SyncPolicy::Synced;
     conversation.sync_instance_id = Some("instance-a".into());
     let queued = repository
         .save_conversation_and_enqueue_sync(&conversation, "instance-a", 0)
@@ -359,7 +358,6 @@ fn confirmed_remote_deletion_blocks_sync_and_survives_repository_reopen() {
     {
         let mut repository = SqliteRepository::open(database.path()).unwrap();
         let mut conversation = Conversation::new("Deleted remotely");
-        conversation.sync_policy = SyncPolicy::Synced;
         conversation.sync_instance_id = Some("instance-a".into());
         conversation
             .remote_mappings
@@ -418,7 +416,6 @@ fn confirmed_remote_deletion_blocks_sync_and_survives_repository_reopen() {
 fn incoming_deletion_prevents_atomic_conversation_and_base_commit() {
     let mut repository = SqliteRepository::open_in_memory().unwrap();
     let mut conversation = Conversation::new("Original title");
-    conversation.sync_policy = SyncPolicy::Synced;
     conversation.sync_instance_id = Some("instance-a".into());
     conversation
         .remote_mappings
@@ -463,7 +460,6 @@ fn incoming_deletion_prevents_atomic_conversation_and_base_commit() {
 fn reappearance_clears_deletion_and_requeues_in_one_transaction() {
     let mut repository = SqliteRepository::open_in_memory().unwrap();
     let mut conversation = Conversation::new("Reappeared chat");
-    conversation.sync_policy = SyncPolicy::Synced;
     conversation.sync_instance_id = Some("instance-a".into());
     conversation
         .remote_mappings

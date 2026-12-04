@@ -1,7 +1,6 @@
-use conversation_model::{ContentBlock, ConversationId, MessageRole, SyncPolicy};
+use conversation_model::{ContentBlock, MessageRole};
 use owuichy_app_core::AppCore;
 use owuichy_openwebui_protocol::to_openwebui_chat;
-use owuichy_storage::SqliteRepository;
 use uuid::Uuid;
 
 struct TemporaryDatabase(std::path::PathBuf);
@@ -46,30 +45,6 @@ fn persistent_drafts_are_isolated_and_survive_reopen_until_cleared() {
         app.composer_draft(second).unwrap().as_deref(),
         Some("second unsent text")
     );
-}
-
-#[test]
-fn temporary_drafts_are_session_only_and_do_not_create_sqlite_rows() {
-    let (path, _cleanup) = temporary_database();
-    let (mut app, id) = {
-        let mut app = AppCore::open(&path).unwrap();
-        let conversation = app.create_conversation("temporary").unwrap();
-        app.set_conversation_sync_policy(conversation.id, SyncPolicy::Temporary, None)
-            .unwrap();
-        app.save_composer_draft(conversation.id, "memory-only draft")
-            .unwrap();
-        (app, conversation.id)
-    };
-
-    assert_eq!(
-        app.composer_draft(id).unwrap().as_deref(),
-        Some("memory-only draft")
-    );
-    let repository = SqliteRepository::open(&path).unwrap();
-    assert!(repository.load_conversation(id).unwrap().is_none());
-    assert_eq!(repository.load_composer_draft(id).unwrap(), None);
-    app.clear_composer_draft(ConversationId(id.0)).unwrap();
-    assert_eq!(app.composer_draft(id).unwrap(), None);
 }
 
 #[test]

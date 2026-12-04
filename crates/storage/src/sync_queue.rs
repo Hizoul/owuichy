@@ -2,68 +2,9 @@ use super::{
     save_conversation_in_transaction, SqliteRepository, StorageError,
     INCOMING_REMOTE_DELETION_CONFLICT,
 };
-use conversation_model::{ContentBlock, Conversation, ConversationId, MessageId, SyncPolicy};
+use conversation_model::{ContentBlock, Conversation, ConversationId, MessageId};
 use rusqlite::{params, OptionalExtension, Transaction};
 use uuid::Uuid;
-
-// The column and classification are one migration: never expose default-zero legacy
-// rows if classification fails. Re-check under the write lock for concurrent opens.
-pub(super) fn migrate_legacy_remote_creates(
-    connection: &mut rusqlite::Connection,
-) -> Result<(), StorageError> {
-    let transaction =
-        connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let has_marker = transaction.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('sync_queue')
-         WHERE name = 'remote_create_started')",
-        [],
-        |row| row.get::<_, bool>(0),
-    )?;
-    if !has_marker {
-        transaction.execute(
-            "ALTER TABLE sync_queue ADD COLUMN remote_create_started INTEGER NOT NULL DEFAULT 0",
-            [],
-        )?;
-        let candidates = {
-            let mut statement = transaction.prepare(
-                "SELECT q.id, q.backend, c.remote_mappings_json
-                 FROM sync_queue q LEFT JOIN conversations c ON c.id = q.object_id
-                 WHERE q.object_type = 'conversation' AND q.operation = 'upsert'",
-            )?;
-            let rows = statement.query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                ))
-            })?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        for (id, backend, mappings_json) in candidates {
-            // Match canonical mapping semantics (literal backend key, string values).
-            // Malformed mappings abort/roll back rather than guessing remote identity.
-            let mappings = mappings_json
-                .map(|json| {
-                    serde_json::from_str::<std::collections::BTreeMap<String, String>>(&json)
-                })
-                .transpose()?
-                .unwrap_or_default();
-            if !mappings.contains_key(&backend) {
-                transaction.execute(
-                    "UPDATE sync_queue SET remote_create_started = 1, state = 'conflict',
-                        last_error = ?2, generation = generation + 1, lease_until_ms = NULL
-                     WHERE id = ?1",
-                    params![
-                        id,
-                        "Legacy remote chat creation outcome is unknown; check Open WebUI before explicitly resolving"
-                    ],
-                )?;
-            }
-        }
-    }
-    transaction.commit()?;
-    Ok(())
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SyncObjectType {
@@ -222,7 +163,7 @@ fn load_raw(
         .optional()?)
 }
 
-fn enqueue_sync_in_transaction(
+pub(super) fn enqueue_sync_in_transaction(
     transaction: &Transaction<'_>,
     backend: &str,
     object_type: SyncObjectType,
@@ -370,17 +311,14 @@ impl SqliteRepository {
     ) -> Result<SyncQueueItem, StorageError> {
         let transaction = self.connection.transaction()?;
         let conversation_id_text = conversation_id.to_string();
-        let (policy, instance_id) = transaction
+        let instance_id = transaction
             .query_row(
-                "SELECT sync_policy, sync_instance_id FROM conversations WHERE id = ?1",
+                "SELECT sync_instance_id FROM conversations WHERE id = ?1",
                 [&conversation_id_text],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+                |row| row.get::<_, Option<String>>(0),
             )
             .optional()?
             .ok_or(StorageError::ConversationNotFound(conversation_id))?;
-        if super::parse_sync_policy(&policy)? != SyncPolicy::Synced {
-            return Err(StorageError::SyncPolicyDoesNotAllowUpload);
-        }
         if instance_id.as_deref() != Some(backend) {
             return Err(StorageError::SyncInstanceMismatch);
         }
@@ -422,9 +360,6 @@ impl SqliteRepository {
         backend: &str,
         now_ms: i64,
     ) -> Result<SyncQueueItem, StorageError> {
-        if conversation.sync_policy != conversation_model::SyncPolicy::Synced {
-            return Err(StorageError::SyncPolicyDoesNotAllowUpload);
-        }
         if conversation.sync_instance_id.as_deref() != Some(backend) {
             return Err(StorageError::SyncInstanceMismatch);
         }
@@ -449,9 +384,6 @@ impl SqliteRepository {
         backend: &str,
         now_ms: i64,
     ) -> Result<SyncQueueItem, StorageError> {
-        if conversation.sync_policy != conversation_model::SyncPolicy::Synced {
-            return Err(StorageError::SyncPolicyDoesNotAllowUpload);
-        }
         if conversation.sync_instance_id.as_deref() != Some(backend) {
             return Err(StorageError::SyncInstanceMismatch);
         }

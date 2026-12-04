@@ -1,6 +1,3 @@
-#[cfg(debug_assertions)]
-mod smoke_server;
-
 mod highlight;
 mod markdown;
 mod omarchy_ipc;
@@ -13,11 +10,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 fn main() -> ExitCode {
-    #[cfg(debug_assertions)]
-    if std::env::var_os("OWUICHY_SMOKE_TEST").is_some() {
-        std::env::set_var("OWUICHY_SMOKE_BASE_URL", smoke_server::start());
-    }
-
     let mut app = QGuiApplication::new();
     let mut engine = QQmlApplicationEngine::new();
 

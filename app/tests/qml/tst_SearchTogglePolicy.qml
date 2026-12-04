@@ -12,7 +12,6 @@ Item {
 
         function init() {
             policy.busy = false
-            policy.syncPolicy = "Synced"
             policy.hasSelectedInstance = true
             policy.capabilityKnown = false
             policy.webSearchAvailable = false
@@ -29,10 +28,7 @@ Item {
             verify(!policy.toggleEnabled)
         }
 
-        function test_searchRequiresSyncedConversationAndConfiguredInstance() {
-            policy.syncPolicy = "Local Only"
-            verify(!policy.toggleEnabled)
-            policy.syncPolicy = "Synced"
+        function test_searchRequiresAConfiguredInstance() {
             policy.hasSelectedInstance = false
             verify(!policy.toggleEnabled)
         }

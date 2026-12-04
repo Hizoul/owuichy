@@ -14,7 +14,7 @@ Rectangle {
         height: 360
         titles: ["First chat", "Second chat", "Third chat"]
         conversationIds: ["a", "b", "c"]
-        syncStates: ["Synced", "Local Only", "Local Only"]
+        syncStates: ["Synced", "Pending", "Pending"]
         snippets: ["Plain answer text", "", "x"]
     }
 

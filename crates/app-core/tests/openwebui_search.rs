@@ -178,11 +178,7 @@ async fn synced_turn_uploads_before_streaming_search_through_openwebui() {
 
     let conversation = app.create_conversation("Search route").unwrap();
     let mut conversation = app
-        .set_conversation_sync_policy(
-            conversation.id,
-            conversation_model::SyncPolicy::Synced,
-            Some(instance.id),
-        )
+        .attach_conversation_to_instance(conversation.id, instance.id)
         .unwrap();
     let user_id = app
         .append_message(

@@ -1,5 +1,5 @@
 use conversation_model::{
-    ContentBlock, Conversation, GenerationRoute, GenerationState, MessageRole, SyncPolicy,
+    ContentBlock, Conversation, GenerationRoute, GenerationState, MessageRole,
 };
 use owuichy_app_core::{AppCore, AppCoreError};
 use owuichy_openwebui_protocol::{OpenWebUiAuth, OpenWebUiError};
@@ -969,7 +969,7 @@ async fn generated_title_refresh_advances_sync_base_when_only_title_changed() {
         .await
         .unwrap();
     assert_eq!(imported.title, "New conversation");
-    app.set_conversation_sync_policy(imported.id, SyncPolicy::Synced, Some(instance_id))
+    app.attach_conversation_to_instance(imported.id, instance_id)
         .unwrap();
 
     let repository = SqliteRepository::open(&database_cleanup.0).unwrap();
@@ -1016,7 +1016,7 @@ async fn local_rename_after_generated_title_refresh_completes_sync() {
         .import_openwebui_chat(instance_id, "remote-chat-title")
         .await
         .unwrap();
-    app.set_conversation_sync_policy(imported.id, SyncPolicy::Synced, Some(instance_id))
+    app.attach_conversation_to_instance(imported.id, instance_id)
         .unwrap();
     assert_eq!(
         app.refresh_openwebui_conversation_title(instance_id, imported.id)
@@ -1065,7 +1065,7 @@ async fn generated_title_refresh_preserves_sync_base_when_remote_content_also_ch
         .import_openwebui_chat(instance_id, "remote-chat-title")
         .await
         .unwrap();
-    app.set_conversation_sync_policy(imported.id, SyncPolicy::Synced, Some(instance_id))
+    app.attach_conversation_to_instance(imported.id, instance_id)
         .unwrap();
 
     let repository = SqliteRepository::open(&database_cleanup.0).unwrap();
@@ -1120,7 +1120,7 @@ async fn incoming_remote_deletion_is_recoverable_and_blocks_queued_upload() {
         .import_openwebui_chat(instance_id, "remote-chat-deleted")
         .await
         .unwrap();
-    app.set_conversation_sync_policy(imported.id, SyncPolicy::Synced, Some(instance_id))
+    app.attach_conversation_to_instance(imported.id, instance_id)
         .unwrap();
     app.rename_conversation(imported.id, "Local edit to preserve")
         .unwrap();
@@ -1160,7 +1160,7 @@ async fn complete_listing_with_detail_401_does_not_confirm_remote_deletion() {
         .import_openwebui_chat(instance_id, "remote-chat-deleted")
         .await
         .unwrap();
-    app.set_conversation_sync_policy(imported.id, SyncPolicy::Synced, Some(instance_id))
+    app.attach_conversation_to_instance(imported.id, instance_id)
         .unwrap();
 
     let error = app
@@ -1201,7 +1201,7 @@ async fn claimed_upload_is_blocked_if_remote_deletion_is_recorded_before_write()
     let (mut app, database_cleanup, _credential_cleanup, instance_id) =
         app_with_instance("http://127.0.0.1:1");
     let conversation = app.create_conversation("Claimed upload").unwrap();
-    app.set_conversation_sync_policy(conversation.id, SyncPolicy::Synced, Some(instance_id))
+    app.attach_conversation_to_instance(conversation.id, instance_id)
         .unwrap();
     let queued = app
         .openwebui_sync_status(instance_id, conversation.id)
@@ -1249,7 +1249,7 @@ async fn remote_deletion_restore_survives_restart_and_requires_explicit_sync_cho
         .import_openwebui_chat(instance_id, "remote-chat-deleted")
         .await
         .unwrap();
-    app.set_conversation_sync_policy(imported.id, SyncPolicy::Synced, Some(instance_id))
+    app.attach_conversation_to_instance(imported.id, instance_id)
         .unwrap();
     app.rename_conversation(imported.id, "Local edit to preserve")
         .unwrap();
@@ -1266,7 +1266,10 @@ async fn remote_deletion_restore_survives_restart_and_requires_explicit_sync_cho
         .restore_remote_deleted_conversation(instance_id, imported.id)
         .unwrap();
     assert_eq!(restored.title, "Local edit to preserve");
-    assert_eq!(restored.sync_policy, SyncPolicy::LocalOnly);
+    assert_eq!(
+        restored.sync_instance_id.as_deref(),
+        Some(instance_id.to_string().as_str())
+    );
     assert!(!restored
         .remote_mappings
         .contains_key(&instance_id.to_string()));
@@ -1274,14 +1277,7 @@ async fn remote_deletion_restore_survives_restart_and_requires_explicit_sync_cho
         .incoming_remote_deletion(instance_id, imported.id)
         .unwrap()
         .is_none());
-    assert!(restarted
-        .openwebui_sync_status(instance_id, imported.id)
-        .unwrap()
-        .is_none());
-
-    restarted
-        .set_conversation_sync_policy(imported.id, SyncPolicy::Synced, Some(instance_id))
-        .unwrap();
+    // Restoring is an explicit choice to upload the chat again as a new remote chat.
     assert_eq!(
         restarted
             .openwebui_sync_status(instance_id, imported.id)
@@ -1303,7 +1299,6 @@ fn permanently_removes_only_a_conversation_with_a_confirmed_remote_deletion() {
     let database_path = database_cleanup.0.clone();
     let mut repository = SqliteRepository::open(&database_path).unwrap();
     let mut conversation = Conversation::new("Confirmed deleted chat");
-    conversation.sync_policy = SyncPolicy::Synced;
     conversation.sync_instance_id = Some(instance_id.to_string());
     conversation
         .remote_mappings
@@ -1343,7 +1338,7 @@ async fn confirmed_remote_deletion_is_cleared_when_chat_reappears() {
         .import_openwebui_chat(instance_id, "remote-chat-deleted")
         .await
         .unwrap();
-    app.set_conversation_sync_policy(imported.id, SyncPolicy::Synced, Some(instance_id))
+    app.attach_conversation_to_instance(imported.id, instance_id)
         .unwrap();
 
     app.reconcile_openwebui_chats(instance_id).await.unwrap();
@@ -1383,7 +1378,7 @@ async fn reappearance_read_failure_preserves_confirmed_deletion() {
         .import_openwebui_chat(instance_id, "remote-chat-deleted")
         .await
         .unwrap();
-    app.set_conversation_sync_policy(imported.id, SyncPolicy::Synced, Some(instance_id))
+    app.attach_conversation_to_instance(imported.id, instance_id)
         .unwrap();
     let mut repository = SqliteRepository::open(&database_cleanup.0).unwrap();
     repository
@@ -1447,7 +1442,7 @@ async fn deletion_recorded_during_readback_prevents_local_sync_commit() {
         .import_openwebui_chat(instance_id, "remote-chat-deleted")
         .await
         .unwrap();
-    app.set_conversation_sync_policy(imported.id, SyncPolicy::Synced, Some(instance_id))
+    app.attach_conversation_to_instance(imported.id, instance_id)
         .unwrap();
     app.rename_conversation(imported.id, "Local update")
         .unwrap();
@@ -1712,7 +1707,6 @@ async fn reconcile_openwebui_chat_rejects_wrong_instance_and_unmapped_targets() 
     let mut repository = SqliteRepository::open(&database_cleanup.0).unwrap();
 
     let mut wrong_instance = Conversation::new("Wrong instance target");
-    wrong_instance.sync_policy = SyncPolicy::Synced;
     wrong_instance.sync_instance_id = Some(Uuid::new_v4().to_string());
     wrong_instance
         .remote_mappings
@@ -1720,7 +1714,6 @@ async fn reconcile_openwebui_chat_rejects_wrong_instance_and_unmapped_targets() 
     repository.save_conversation(&wrong_instance).unwrap();
 
     let mut unmapped = Conversation::new("Unmapped target");
-    unmapped.sync_policy = SyncPolicy::Synced;
     unmapped.sync_instance_id = Some(instance_id.to_string());
     repository.save_conversation(&unmapped).unwrap();
     drop(repository);
@@ -1728,7 +1721,7 @@ async fn reconcile_openwebui_chat_rejects_wrong_instance_and_unmapped_targets() 
     assert!(matches!(
         app.reconcile_openwebui_chat(instance_id, wrong_instance.id)
             .await,
-        Err(AppCoreError::SyncPolicyDoesNotAllowUpload)
+        Err(AppCoreError::ConversationNotSynced)
     ));
     assert!(matches!(
         app.reconcile_openwebui_chat(instance_id, unmapped.id).await,
@@ -1746,7 +1739,7 @@ async fn reconcile_openwebui_chat_propagates_missing_remote_without_recording_de
         .import_openwebui_chat(instance_id, "remote-chat-missing")
         .await
         .unwrap();
-    app.set_conversation_sync_policy(conversation.id, SyncPolicy::Synced, Some(instance_id))
+    app.attach_conversation_to_instance(conversation.id, instance_id)
         .unwrap();
     let parent_id = conversation.active_message_id;
     let assistant_id = app
@@ -1900,7 +1893,7 @@ async fn uploads_local_chat_and_persists_mappings_after_remote_readback() {
     .unwrap();
     let local_message_id = conversation.messages[0].id;
     let conversation = app
-        .set_conversation_sync_policy(conversation.id, SyncPolicy::Synced, Some(instance_id))
+        .attach_conversation_to_instance(conversation.id, instance_id)
         .unwrap();
 
     let processed = app
@@ -1994,7 +1987,7 @@ async fn remote_create_server_error_requires_resolution_without_losing_local_con
     )
     .unwrap();
     let conversation_id = conversation.id;
-    app.set_conversation_sync_policy(conversation_id, SyncPolicy::Synced, Some(instance_id))
+    app.attach_conversation_to_instance(conversation_id, instance_id)
         .unwrap();
     let queued = app
         .enqueue_openwebui_sync(instance_id, conversation_id)
@@ -2046,7 +2039,7 @@ async fn ambiguous_remote_create_is_blocked_instead_of_automatically_retried() {
     )
     .unwrap();
     let conversation_id = conversation.id;
-    app.set_conversation_sync_policy(conversation_id, SyncPolicy::Synced, Some(instance_id))
+    app.attach_conversation_to_instance(conversation_id, instance_id)
         .unwrap();
     let queued = app
         .enqueue_openwebui_sync(instance_id, conversation_id)
@@ -2115,7 +2108,7 @@ async fn remote_create_recovery_after_restart_conflicts_without_posting_again() 
     )
     .unwrap();
     let conversation_id = conversation.id;
-    app.set_conversation_sync_policy(conversation_id, SyncPolicy::Synced, Some(instance.id))
+    app.attach_conversation_to_instance(conversation_id, instance.id)
         .unwrap();
     let queued = app
         .enqueue_openwebui_sync(instance.id, conversation_id)
@@ -2236,7 +2229,7 @@ async fn remote_create_crash_after_server_acceptance_does_not_post_again_after_r
     )
     .unwrap();
     let conversation_id = conversation.id;
-    app.set_conversation_sync_policy(conversation_id, SyncPolicy::Synced, Some(instance.id))
+    app.attach_conversation_to_instance(conversation_id, instance.id)
         .unwrap();
     let queued = app
         .enqueue_openwebui_sync(instance.id, conversation_id)

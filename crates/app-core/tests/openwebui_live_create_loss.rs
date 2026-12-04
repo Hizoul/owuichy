@@ -1,4 +1,4 @@
-use conversation_model::{ContentBlock, MessageRole, SyncPolicy};
+use conversation_model::{ContentBlock, MessageRole};
 use owuichy_app_core::AppCore;
 use owuichy_openwebui_protocol::{
     openwebui_chat_title, OpenWebUiAuth, OpenWebUiClient, OpenWebUiError,
@@ -838,7 +838,7 @@ async fn live_create_response_loss_conflicts_after_server_acceptance_without_ret
     )
     .expect("append synthetic assistant message");
     let conversation_id = conversation.id;
-    app.set_conversation_sync_policy(conversation_id, SyncPolicy::Synced, Some(instance.id))
+    app.attach_conversation_to_instance(conversation_id, instance.id)
         .expect("enable sync for the disposable conversation");
     let queued = app
         .enqueue_openwebui_sync(instance.id, conversation_id)
@@ -1029,7 +1029,7 @@ async fn run_live_mapped_update_retry(mode: ProxyMode) {
     )
     .expect("append synthetic user message");
     let conversation_id = conversation.id;
-    app.set_conversation_sync_policy(conversation_id, SyncPolicy::Synced, Some(instance.id))
+    app.attach_conversation_to_instance(conversation_id, instance.id)
         .expect("enable sync for the disposable conversation");
     let baseline_upload = app
         .process_next_openwebui_sync(instance.id, 30_000)

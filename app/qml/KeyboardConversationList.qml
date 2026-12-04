@@ -177,7 +177,7 @@ FocusScope {
                         }
                         Label {
                             // Relative time first (scannable), then the sync
-                            // tag when the conversation is not purely local.
+                            // tag only when something needs attention (not plain Synced).
                             visible: delegateRoot.time.length > 0
                             text: delegateRoot.time
                             color: root.muted
@@ -185,7 +185,7 @@ FocusScope {
                         }
                         Label {
                             visible: delegateRoot.syncState.length > 0
-                                   && delegateRoot.syncState !== "Local Only"
+                                   && delegateRoot.syncState !== "Synced"
                             text: delegateRoot.syncState
                             color: root.muted
                             font.pixelSize: root.metrics ? 10 : 10

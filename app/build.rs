@@ -26,7 +26,6 @@ fn main() {
             .qml_file("qml/OCheckBox.qml")
             .qml_file("qml/OIconButton.qml")
             .qml_file("qml/SearchTogglePolicy.qml")
-            .qml_file("qml/DirectModelSelector.qml")
             .qml_file("qml/ConversationHistoryLoadMore.qml")
             .qml_file("qml/SmoothWheelHandler.qml"),
     )

@@ -1,4 +1,4 @@
-use conversation_model::{Conversation, SyncPolicy};
+use conversation_model::Conversation;
 use owuichy_app_core::{AppCore, AppCoreError};
 use owuichy_openwebui_protocol::{OpenWebUiAuth, OpenWebUiError};
 use owuichy_secret_storage::{CredentialId, KeyringSecretStore, SecretValue};
@@ -68,7 +68,6 @@ fn synced_conversation(
         )
         .unwrap();
     let mut conversation = Conversation::new("Synced chat");
-    conversation.sync_policy = SyncPolicy::Synced;
     conversation.sync_instance_id = Some(instance.id.to_string());
     conversation
         .remote_mappings
@@ -79,7 +78,7 @@ fn synced_conversation(
 }
 
 #[tokio::test]
-async fn deleting_a_local_only_conversation_removes_it_and_its_messages() {
+async fn deleting_an_unattached_conversation_removes_it_and_its_messages() {
     let (mut app, _database) = temporary_app();
     let conversation = app.create_conversation("Local chat").unwrap();
 
@@ -91,19 +90,6 @@ async fn deleting_a_local_only_conversation_removes_it_and_its_messages() {
         .unwrap()
         .iter()
         .all(|summary| summary.id != conversation.id));
-}
-
-#[tokio::test]
-async fn deleting_a_temporary_conversation_forgets_the_in_memory_copy() {
-    let (mut app, _database) = temporary_app();
-    let conversation = app.create_conversation("Scratch").unwrap();
-    app.set_conversation_sync_policy(conversation.id, SyncPolicy::Temporary, None)
-        .unwrap();
-    assert!(app.load_conversation(conversation.id).unwrap().is_some());
-
-    app.delete_conversation(conversation.id).await.unwrap();
-
-    assert!(app.load_conversation(conversation.id).unwrap().is_none());
 }
 
 #[tokio::test]

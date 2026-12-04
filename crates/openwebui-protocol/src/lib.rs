@@ -1,6 +1,5 @@
 use conversation_model::{
-    ContentBlock, Conversation, GenerationState, MessageId, MessageRole, Source, SyncPolicy,
-    TextAttachment,
+    ContentBlock, Conversation, GenerationState, MessageId, MessageRole, Source, TextAttachment,
 };
 use futures_util::{Stream, StreamExt};
 use owuichy_secret_storage::SecretValue;
@@ -1879,7 +1878,6 @@ pub fn from_openwebui_chat(
     conversation
         .remote_mappings
         .insert(instance_id.to_owned(), remote_chat_id.to_owned());
-    conversation.sync_policy = SyncPolicy::Synced;
     conversation.sync_instance_id = Some(instance_id.to_owned());
 
     let mut remote_to_local = HashMap::with_capacity(remote_messages.len());
