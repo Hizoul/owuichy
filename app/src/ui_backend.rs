@@ -112,6 +112,207 @@ fn omarchy_theme_path() -> Option<PathBuf> {
     Some(state_home.join("omarchy/current/theme/colors.toml"))
 }
 
+/// `[controls]`, `[font]`, `[popups]`, `[menu]` and `[tooltip]` from the
+/// theme's shell.toml, serialized for the QML theme singleton. A missing or
+/// unreadable file yields `{}` so every token keeps its Omarchy default.
+fn load_omarchy_shell_tokens() -> String {
+    let Some(colors_path) = omarchy_theme_path() else {
+        return "{}".to_owned();
+    };
+    let shell_path = colors_path.with_file_name("shell.toml");
+    fs::read_to_string(shell_path)
+        .map(|contents| parse_omarchy_shell(&contents).to_json())
+        .unwrap_or_else(|_| "{}".to_owned())
+}
+
+/// One Omarchy control state (`[controls]` in shell.toml): the fill color at
+/// `fill_alpha`, the border color at `border_alpha`, and the border width.
+/// Every field is optional so a theme that omits a key keeps the Omarchy
+/// default instead of failing the whole palette.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct ControlState {
+    color: Option<[u8; 3]>,
+    fill_alpha: Option<f32>,
+    border: Option<[u8; 3]>,
+    border_alpha: Option<f32>,
+    border_width: Option<u8>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct OmarchyShellTokens {
+    normal: ControlState,
+    hover: ControlState,
+    focus: ControlState,
+    selected: ControlState,
+    pressed_fill_alpha: Option<f32>,
+    selection_fill_alpha: Option<f32>,
+    font_base_size: Option<u8>,
+    corner_radius: Option<u8>,
+    popup_background: Option<[u8; 3]>,
+    popup_border: Option<[u8; 3]>,
+    menu_background: Option<[u8; 3]>,
+    menu_border: Option<[u8; 3]>,
+    menu_selected_background: Option<[u8; 3]>,
+    menu_selected_text: Option<[u8; 3]>,
+    tooltip_background: Option<[u8; 3]>,
+    tooltip_border: Option<[u8; 3]>,
+}
+
+impl OmarchyShellTokens {
+    fn to_json(self) -> String {
+        let color = |value: &Option<[u8; 3]>| {
+            value.map(|c| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]))
+        };
+        let state = |s: &ControlState| {
+            json!({
+                "color": color(&s.color),
+                "fillAlpha": s.fill_alpha,
+                "border": color(&s.border),
+                "borderAlpha": s.border_alpha,
+                "borderWidth": s.border_width,
+            })
+        };
+        json!({
+            "normal": state(&self.normal),
+            "hover": state(&self.hover),
+            "focus": state(&self.focus),
+            "selected": state(&self.selected),
+            "pressedFillAlpha": self.pressed_fill_alpha,
+            "selectionFillAlpha": self.selection_fill_alpha,
+            "fontBaseSize": self.font_base_size,
+            "cornerRadius": self.corner_radius,
+            "popups": {
+                "background": color(&self.popup_background),
+                "border": color(&self.popup_border),
+            },
+            "menu": {
+                "background": color(&self.menu_background),
+                "border": color(&self.menu_border),
+                "selectedBackground": color(&self.menu_selected_background),
+                "selectedText": color(&self.menu_selected_text),
+            },
+            "tooltip": {
+                "background": color(&self.tooltip_background),
+                "border": color(&self.tooltip_border),
+            },
+        })
+        .to_string()
+    }
+}
+
+fn parse_hex_color(value: &str) -> Option<[u8; 3]> {
+    let hex = value.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let byte = |span: &str| u8::from_str_radix(span, 16).ok();
+    Some([byte(&hex[0..2])?, byte(&hex[2..4])?, byte(&hex[4..6])?])
+}
+
+/// Tolerant shell.toml reader mirroring the Omarchy shell's own parser
+/// (`Commons/Style.qml`): `[section]` headers and `key = value` lines, quoted
+/// strings, bare numbers, bare role names, inline comments dropped. Returns
+/// `section.key -> raw value` so lookups do not need a nested map.
+fn parse_shell_toml(contents: &str) -> HashMap<String, String> {
+    let mut values = HashMap::new();
+    let mut section = String::new();
+    for raw in contents.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(name) = line
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
+            section = name.trim().to_owned();
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if key.is_empty() || section.is_empty() {
+            continue;
+        }
+        let value = value.trim();
+        let value = if let Some(quoted) = value.strip_prefix('"') {
+            match quoted.find('"') {
+                Some(end) => &quoted[..end],
+                None => continue,
+            }
+        } else {
+            value.split(" #").next().unwrap_or(value).trim()
+        };
+        if value.is_empty() {
+            continue;
+        }
+        values.insert(format!("{section}.{key}"), value.to_owned());
+    }
+    values
+}
+
+fn shell_color(values: &HashMap<String, String>, key: &str) -> Option<[u8; 3]> {
+    values
+        .get(key)
+        .and_then(|v| parse_hex_color(v.split_whitespace().next()?))
+}
+
+fn shell_alpha(values: &HashMap<String, String>, key: &str) -> Option<f32> {
+    values
+        .get(key)
+        .and_then(|v| v.split_whitespace().next())
+        .and_then(|v| v.parse::<f32>().ok())
+        .map(|a| a.clamp(0.0, 1.0))
+}
+
+fn shell_width(values: &HashMap<String, String>, key: &str) -> Option<u8> {
+    values
+        .get(key)
+        .and_then(|v| v.split_whitespace().next())
+        .and_then(|v| v.parse::<f32>().ok())
+        .map(|w| w.round().clamp(0.0, 4.0) as u8)
+}
+
+fn parse_control_state(values: &HashMap<String, String>, prefix: &str) -> ControlState {
+    ControlState {
+        color: shell_color(values, &format!("controls.{prefix}-color")),
+        fill_alpha: shell_alpha(values, &format!("controls.{prefix}-fill-alpha")),
+        border: shell_color(values, &format!("controls.{prefix}-border")),
+        border_alpha: shell_alpha(values, &format!("controls.{prefix}-border-alpha")),
+        border_width: shell_width(values, &format!("controls.{prefix}-border-width")),
+    }
+}
+
+fn parse_omarchy_shell(contents: &str) -> OmarchyShellTokens {
+    let values = parse_shell_toml(contents);
+    OmarchyShellTokens {
+        normal: parse_control_state(&values, "normal"),
+        hover: parse_control_state(&values, "hover-cursor"),
+        focus: parse_control_state(&values, "focus"),
+        selected: parse_control_state(&values, "selected"),
+        pressed_fill_alpha: shell_alpha(&values, "controls.pressed-fill-alpha"),
+        selection_fill_alpha: shell_alpha(&values, "controls.selection-fill-alpha"),
+        font_base_size: values
+            .get("font.base-size")
+            .and_then(|v| v.parse::<f32>().ok())
+            .filter(|v| *v >= 1.0)
+            .map(|v| v.round().clamp(8.0, 32.0) as u8),
+        corner_radius: values
+            .get("theme.corner-radius")
+            .and_then(|v| v.parse::<f32>().ok())
+            .map(|v| v.round().clamp(0.0, 16.0) as u8),
+        popup_background: shell_color(&values, "popups.background"),
+        popup_border: shell_color(&values, "popups.border"),
+        menu_background: shell_color(&values, "menu.background"),
+        menu_border: shell_color(&values, "menu.border"),
+        menu_selected_background: shell_color(&values, "menu.selected-background"),
+        menu_selected_text: shell_color(&values, "menu.selected-text"),
+        tooltip_background: shell_color(&values, "tooltip.background"),
+        tooltip_border: shell_color(&values, "tooltip.border"),
+    }
+}
+
 fn parse_omarchy_palette(contents: &str) -> Option<[String; 5]> {
     let mut values = HashMap::<String, String>::new();
     for line in contents.lines() {
@@ -246,6 +447,7 @@ pub mod qobject {
         #[qproperty(QString, theme_accent)]
         #[qproperty(QString, theme_muted)]
         #[qproperty(QString, theme_urgent)]
+        #[qproperty(QString, theme_shell)]
         #[qproperty(bool, busy)]
         #[qproperty(bool, can_cancel)]
         #[qproperty(i32, completion_serial)]
@@ -347,6 +549,12 @@ pub mod qobject {
         #[cxx_name = "loadOpenWebUiSettings"]
         fn load_openwebui_settings(self: Pin<&mut AppBackend>);
 
+        /// Prints `DRAFT_SEND_READY` when a send from the empty startup draft
+        /// created a conversation that is now the active one (smoke check).
+        #[qinvokable]
+        #[cxx_name = "reportDraftSmoke"]
+        fn report_draft_smoke(self: Pin<&mut AppBackend>);
+
         #[qinvokable]
         #[cxx_name = "refreshOpenWebUiCapabilities"]
         fn refresh_openwebui_capabilities(self: Pin<&mut AppBackend>, instance_id: QString);
@@ -392,6 +600,7 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "createConversation"]
         fn create_conversation(self: Pin<&mut AppBackend>, title: QString);
+        fn start_draft(self: Pin<&mut AppBackend>);
 
         #[qinvokable]
         #[cxx_name = "renameConversation"]
@@ -504,6 +713,7 @@ pub struct AppBackendRust {
     theme_accent: QString,
     theme_muted: QString,
     theme_urgent: QString,
+    theme_shell: QString,
     busy: bool,
     can_cancel: bool,
     completion_serial: i32,
@@ -578,6 +788,7 @@ impl Default for AppBackendRust {
             theme_accent: QString::from("#8ab4ff"),
             theme_muted: QString::from("#aeb6c4"),
             theme_urgent: QString::from("#ff8b8b"),
+            theme_shell: QString::from("{}"),
             busy: false,
             can_cancel: false,
             completion_serial: 0,
@@ -638,6 +849,20 @@ impl qobject::AppBackend {
             if *self.omarchy_theme_available() {
                 println!("OMARCHY_THEME_READY");
             }
+        }
+    }
+
+    pub fn report_draft_smoke(self: Pin<&mut Self>) {
+        let active = self.active_conversation_id().to_string();
+        let created = Uuid::parse_str(&active).is_ok() && !self.message_roles().is_empty();
+        println!(
+            "DRAFT_STATE active={} messages={} ready={}",
+            active,
+            self.message_roles().len(),
+            created
+        );
+        if created {
+            println!("DRAFT_SEND_READY");
         }
     }
 
@@ -758,6 +983,7 @@ impl qobject::AppBackend {
             let palette = omarchy_theme_path()
                 .and_then(|path| fs::read_to_string(path).ok())
                 .and_then(|contents| parse_omarchy_palette(&contents));
+            let shell = load_omarchy_shell_tokens();
             let _ = qt_thread.queue(move |mut backend| {
                 if *backend.theme_reload_serial() != serial {
                     return;
@@ -772,6 +998,7 @@ impl qobject::AppBackend {
                     backend.as_mut().set_theme_accent(QString::from(accent));
                     backend.as_mut().set_theme_muted(QString::from(muted));
                     backend.as_mut().set_theme_urgent(QString::from(urgent));
+                    backend.as_mut().set_theme_shell(QString::from(shell));
                     backend.as_mut().set_omarchy_theme_available(true);
                 } else {
                     backend.as_mut().set_omarchy_theme_available(false);
@@ -1831,6 +2058,37 @@ impl qobject::AppBackend {
         defaults.search_enabled
     }
 
+    /// Enters the empty "draft" state: no conversation is selected, the
+    /// transcript is cleared and the route defaults for a new conversation are
+    /// applied. Nothing is written to the database; the first send creates
+    /// the conversation (see `create_draft_conversation`).
+    pub fn start_draft(mut self: Pin<&mut Self>) {
+        if *self.busy() {
+            return;
+        }
+        self.as_mut().prepare_new_conversation();
+        self.as_mut().set_active_conversation_id(QString::default());
+        self.as_mut().set_message_lines(QStringList::default());
+        self.as_mut().set_message_roles(QStringList::default());
+        self.as_mut().set_streaming_text(QString::default());
+        self.as_mut().set_attachment_names(QStringList::default());
+        self.as_mut().set_attachment_status(QString::default());
+        self.as_mut().set_edit_source_message_id(QString::default());
+        self.as_mut().set_edit_draft(QString::default());
+        self.as_mut().set_failed_draft(QString::default());
+        self.as_mut()
+            .set_regeneration_source_message_id(QString::default());
+        self.as_mut().set_can_navigate_previous_branch(false);
+        self.as_mut().set_can_navigate_next_branch(false);
+        self.as_mut()
+            .set_branch_navigation_label(QString::default());
+        self.as_mut().set_sync_policy(QString::from("Local Only"));
+        self.as_mut().set_sync_status(QString::from("Local Only"));
+        self.as_mut().set_status(QString::from(
+            "Ready. Your first message starts a new conversation.",
+        ));
+    }
+
     pub fn create_conversation(mut self: Pin<&mut Self>, title: QString) {
         if *self.busy() {
             return;
@@ -2501,6 +2759,41 @@ impl qobject::AppBackend {
             .set_status(QString::from("Stopping generation…"));
     }
 
+    /// Creates the conversation for a first message sent from the empty startup
+    /// draft, applying the same route defaults as the + button. A plain SQLite
+    /// insert, so it runs inline on the Qt thread and the caller continues
+    /// straight into the send with the new id.
+    fn create_draft_conversation(
+        openwebui_instance_id: Option<Uuid>,
+        web_search_available: bool,
+    ) -> Result<Conversation, String> {
+        let mut app = AppCore::open(database_file()?).map_err(|error| error.to_string())?;
+        let conversation = app
+            .create_conversation("New conversation".to_owned())
+            .map_err(|error| error.to_string())?;
+        let defaults =
+            new_conversation_defaults(openwebui_instance_id.is_some(), web_search_available);
+        let conversation = if let Some(instance_id) = openwebui_instance_id {
+            app.set_conversation_sync_policy(
+                conversation.id,
+                defaults.sync_policy,
+                Some(instance_id),
+            )
+            .map_err(|error| error.to_string())?
+        } else {
+            conversation
+        };
+        Ok(conversation)
+    }
+
+    fn sync_policy_label(policy: SyncPolicy) -> &'static str {
+        match policy {
+            SyncPolicy::LocalOnly => "Local Only",
+            SyncPolicy::Synced => "Synced",
+            SyncPolicy::Temporary => "Temporary",
+        }
+    }
+
     pub fn send_message(
         mut self: Pin<&mut Self>,
         text: QString,
@@ -2519,6 +2812,13 @@ impl qobject::AppBackend {
         let selected_openwebui_model = self.selected_openwebui_model().to_string();
         let edit_source_message_id = self.edit_source_message_id().to_string();
         let regeneration_source_message_id = self.regeneration_source_message_id().to_string();
+        // A fresh window opens on a draft: no conversation row exists until the
+        // first message is sent, so history never fills with empty chats. The
+        // send creates it here, with the same defaults the + button would apply.
+        let draft_conversation = conversation_id.is_empty()
+            && edit_source_message_id.is_empty()
+            && regeneration_source_message_id.is_empty()
+            && !text.trim().is_empty();
         let has_attachments = Uuid::parse_str(&conversation_id)
             .ok()
             .is_some_and(|id| has_pending_text_attachments(ConversationId(id)));
@@ -2535,6 +2835,33 @@ impl qobject::AppBackend {
             return;
         }
         let use_openwebui = search_enabled || openwebui_mode;
+        let conversation_id = if draft_conversation {
+            let openwebui_instance = Uuid::parse_str(&openwebui_instance_id).ok();
+            let created =
+                Self::create_draft_conversation(openwebui_instance, *self.web_search_available());
+            match created {
+                Ok(conversation) => {
+                    let id = conversation.id.to_string();
+                    self.as_mut()
+                        .set_active_conversation_id(QString::from(id.as_str()));
+                    self.as_mut()
+                        .set_sync_policy(QString::from(Self::sync_policy_label(
+                            conversation.sync_policy,
+                        )));
+                    self.as_mut()
+                        .set_sync_status(QString::from(Self::sync_policy_label(
+                            conversation.sync_policy,
+                        )));
+                    id
+                }
+                Err(error) => {
+                    self.as_mut().set_status(QString::from(error.as_str()));
+                    return;
+                }
+            }
+        } else {
+            conversation_id
+        };
         let title_refresh_target = use_openwebui
             .then(|| {
                 Uuid::parse_str(&openwebui_instance_id)
@@ -3630,11 +3957,9 @@ fn parse_test_sync_worker_lease_ms(value: Option<&str>) -> Option<i64> {
 
 fn sync_worker_lease_duration_ms() -> i64 {
     #[cfg(debug_assertions)]
-    if let Some(duration) = parse_test_sync_worker_lease_ms(
-        std::env::var("OWUICHY_TEST_SYNC_LEASE_MS")
-            .ok()
-            .as_deref(),
-    ) {
+    if let Some(duration) =
+        parse_test_sync_worker_lease_ms(std::env::var("OWUICHY_TEST_SYNC_LEASE_MS").ok().as_deref())
+    {
         return duration;
     }
     SYNC_WORKER_LEASE_DURATION_MS
@@ -3792,7 +4117,13 @@ where
             let now = Instant::now();
             if should_discover_remote_chats(last_discovery, now) {
                 last_discovery = Some(now);
-                drain_sync_uploads(&mut app, &runtime, instance_id, lease_duration_ms, &mut notify);
+                drain_sync_uploads(
+                    &mut app,
+                    &runtime,
+                    instance_id,
+                    lease_duration_ms,
+                    &mut notify,
+                );
                 match reconcile_interleaved(
                     &mut app,
                     &runtime,
@@ -4440,11 +4771,13 @@ mod tests {
         capability_refresh_matches_selection, clear_pending_text_attachments,
         current_generation_owner, debug_smoke_test_enabled, generation_owner_is_alive,
         integration_enabled, is_bar_activation, merge_conversation_rows, new_conversation_defaults,
-        next_or_cancel_or_deadline, parse_omarchy_palette, parse_test_sync_worker_lease_ms,
-        pending_text_attachments, read_text_attachment, recover_startup_generations,
-        render_message, render_sources_block, retry_sync_worker_startup, should_discover_remote_chats, SOURCE_DETAIL_MARKER, SOURCE_ITEM_MARKER,
-        stage_text_attachment, web_search_capability_state, AppCore, StreamUpdateCadence,
-        StreamWait, SyncQueueState, MAX_PENDING_TEXT_ATTACHMENTS, MAX_TEXT_ATTACHMENT_BYTES,
+        next_or_cancel_or_deadline, parse_omarchy_palette, parse_omarchy_shell,
+        parse_test_sync_worker_lease_ms, pending_text_attachments, read_text_attachment,
+        recover_startup_generations, render_message, render_sources_block,
+        retry_sync_worker_startup, should_discover_remote_chats, stage_text_attachment,
+        web_search_capability_state, AppCore, OmarchyShellTokens, StreamUpdateCadence, StreamWait,
+        SyncQueueState, MAX_PENDING_TEXT_ATTACHMENTS, MAX_TEXT_ATTACHMENT_BYTES,
+        SOURCE_DETAIL_MARKER, SOURCE_ITEM_MARKER,
     };
     use conversation_model::{
         ContentBlock, Conversation, ConversationId, GenerationRoute, GenerationState, Message,
@@ -5477,6 +5810,91 @@ red = "#ff4455"
         assert_eq!(
             parse_omarchy_palette("background = \"oops\"\nforeground = \"#eeeeee\"\naccent = \"#3366ff\"\nred = \"#ff4455\"\n"),
             None
+        );
+    }
+
+    #[test]
+    fn omarchy_shell_parses_control_states_and_surfaces() {
+        // Verbatim excerpt of Omarchy 4.0.6's generated shell.toml for a light theme.
+        let tokens = parse_omarchy_shell(
+            r##"
+[controls]
+# Normal: idle control chrome.
+normal-color        = "#212121"
+normal-fill-alpha   = 0.04
+normal-border       = "#212121"
+normal-border-width = 1
+normal-border-alpha = 0.4
+hover-cursor-color        = "#212121"
+hover-cursor-fill-alpha   = 0.08
+hover-cursor-border       = "#212121"
+hover-cursor-border-width = 1
+hover-cursor-border-alpha = 0.25
+selected-color        = "#212121"
+selected-fill-alpha   = 0.18
+selected-border-width = 0
+pressed-fill-alpha   = 0.22
+selection-fill-alpha = 0.35
+
+[spacing]
+scale = 1.0
+
+[font]
+base-size = 12
+
+[popups]
+background       = "#fafafa"
+border           = "hyprland.active-border"
+border-alpha     = 1.0
+
+[tooltip]
+background       = "#fafafa"
+background-alpha = 0.97
+border           = "hyprland.active-border-foreground"
+"##,
+        );
+        assert_eq!(tokens.normal.color, Some([0x21, 0x21, 0x21]));
+        assert_eq!(tokens.normal.fill_alpha, Some(0.04));
+        assert_eq!(tokens.normal.border_alpha, Some(0.40));
+        assert_eq!(tokens.normal.border_width, Some(1));
+        assert_eq!(tokens.hover.color, Some([0x21, 0x21, 0x21]));
+        assert_eq!(tokens.hover.fill_alpha, Some(0.08));
+        assert_eq!(tokens.hover.border_alpha, Some(0.25));
+        assert_eq!(tokens.selected.fill_alpha, Some(0.18));
+        assert_eq!(tokens.selected.border_width, Some(0));
+        assert_eq!(tokens.pressed_fill_alpha, Some(0.22));
+        assert_eq!(tokens.selection_fill_alpha, Some(0.35));
+        assert_eq!(tokens.font_base_size, Some(12));
+        // Non-hex role references are "absent": the QML side resolves them to
+        // the palette's foreground/accent rather than a wrong literal.
+        assert_eq!(tokens.popup_border, None, "hyprland.* refs are not hex");
+        assert_eq!(tokens.tooltip_background, Some([0xfa, 0xfa, 0xfa]));
+        assert_eq!(tokens.menu_background, None, "section absent");
+    }
+
+    #[test]
+    fn omarchy_shell_defaults_when_file_is_missing_or_broken() {
+        let empty = parse_omarchy_shell("");
+        assert_eq!(empty, OmarchyShellTokens::default());
+        assert_eq!(
+            empty.to_json(),
+            parse_omarchy_shell("[controls\n= = =\n").to_json()
+        );
+        let json: Value = serde_json::from_str(&empty.to_json()).expect("valid json");
+        assert_eq!(json["normal"]["fillAlpha"], Value::Null);
+        assert_eq!(json["fontBaseSize"], Value::Null);
+    }
+
+    #[test]
+    fn omarchy_shell_clamps_out_of_range_numbers() {
+        let tokens = parse_omarchy_shell(
+            "[controls]\nnormal-fill-alpha = 7\nnormal-border-width = -3\n[font]\nbase-size = 0.2\n",
+        );
+        assert_eq!(tokens.normal.fill_alpha, Some(1.0));
+        assert_eq!(tokens.normal.border_width, Some(0));
+        assert_eq!(
+            tokens.font_base_size, None,
+            "sub-pixel base sizes are ignored"
         );
     }
 

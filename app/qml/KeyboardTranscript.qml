@@ -20,6 +20,9 @@ FocusScope {
     property color surfaceAlt: "#292e37"
     property color accent: "#8ab4ff"
     property var metrics: null
+    // Omarchy control tokens (OTheme). Null in the unit tests, where the
+    // buttons fall back to their own defaults.
+    property var theme: null
     property bool busy: false
     property bool canNavigatePreviousBranch: false
     property bool canNavigateNextBranch: false
@@ -282,9 +285,16 @@ FocusScope {
             onClicked: messageList.currentIndex = index
             background: Rectangle {
                 radius: 0
-                color: "transparent"
-                border.width: messageRow.highlighted ? 2 : 0
-                border.color: root.accent
+                color: messageRow.hovered && !messageRow.isStreamingMessage
+                       ? (root.theme ? root.theme.hoverFill : "transparent") : "transparent"
+                // Keyboard cursor: an accent bar on the left edge rather than a
+                // full frame, so a focused message reads as a cursor not a card.
+                Rectangle {
+                    width: 3
+                    height: parent.height
+                    visible: messageRow.highlighted
+                    color: root.accent
+                }
             }
             contentItem: ColumnLayout {
                 id: messageContent
@@ -314,8 +324,12 @@ FocusScope {
                     visible: !messageRow.isStreamingMessage
                         && messageRow.renderedParts.reasoning.length > 0
                     spacing: root.metrics ? root.metrics.spacing(4) : 4
-                    Button {
+                    OButton {
                         objectName: "reasoningToggleButton"
+                        theme: root.theme
+                        flat: true
+                        padX: root.theme ? root.theme.spaceSm : 4
+                        padY: root.theme ? root.theme.spaceXs : 2
                         Layout.alignment: Qt.AlignLeft
                         text: messageRow.reasoningExpanded
                             ? qsTr("Hide reasoning") : qsTr("Show reasoning")
@@ -346,8 +360,12 @@ FocusScope {
                     Layout.fillWidth: true
                     visible: !messageRow.isStreamingMessage && messageRow.sourceParts.count > 0
                     spacing: root.metrics ? root.metrics.spacing(4) : 4
-                    Button {
+                    OButton {
                         objectName: "sourcesToggleButton"
+                        theme: root.theme
+                        flat: true
+                        padX: root.theme ? root.theme.spaceSm : 4
+                        padY: root.theme ? root.theme.spaceXs : 2
                         Layout.alignment: Qt.AlignLeft
                         text: messageRow.sourcesExpanded
                             ? qsTr("Hide sources") : qsTr("Sources (%1)").arg(messageRow.sourceParts.count)
@@ -380,9 +398,12 @@ FocusScope {
                                     }
                                     leftPadding: root.metrics ? root.metrics.spacing(12) : 12
                                 }
-                                Button {
+                                OButton {
                                     objectName: "sourceDetailButton"
+                                    theme: root.theme
                                     flat: true
+                                    padX: root.theme ? root.theme.spaceSm : 4
+                                    padY: root.theme ? root.theme.spaceXs : 2
                                     visible: sourceEntry.modelData.detail.length > 0
                                     activeFocusOnTab: false
                                     text: sourceEntry.detailExpanded ? qsTr("Less") : qsTr("More")
@@ -422,8 +443,13 @@ FocusScope {
                     activeFocusOnTab: false
                     padding: root.metrics ? root.metrics.spacing(12) : 12
                 }
-                Button {
+                OButton {
                     objectName: "editMessageButton"
+                    theme: root.theme
+                    flat: true
+                    bordered: true
+                    padX: root.theme ? root.theme.spaceSm : 4
+                    padY: root.theme ? root.theme.spaceXs : 2
                     Layout.alignment: Qt.AlignRight
                     activeFocusOnTab: false
                     visible: root.messageRoles[messageRow.index] === "user"
@@ -432,8 +458,13 @@ FocusScope {
                     text: qsTr("Edit & Resubmit")
                     onClicked: root.editRequested(messageRow.index)
                 }
-                Button {
+                OButton {
                     objectName: "regenerateMessageButton"
+                    theme: root.theme
+                    flat: true
+                    bordered: true
+                    padX: root.theme ? root.theme.spaceSm : 4
+                    padY: root.theme ? root.theme.spaceXs : 2
                     Layout.alignment: Qt.AlignRight
                     activeFocusOnTab: false
                     visible: root.messageRoles[messageRow.index] === "assistant"
@@ -442,8 +473,13 @@ FocusScope {
                     text: qsTr("Regenerate")
                     onClicked: root.regenerateRequested(messageRow.index)
                 }
-                Button {
+                OButton {
                     objectName: "copyAnswerButton"
+                    theme: root.theme
+                    flat: true
+                    bordered: true
+                    padX: root.theme ? root.theme.spaceSm : 4
+                    padY: root.theme ? root.theme.spaceXs : 2
                     Layout.alignment: Qt.AlignRight
                     activeFocusOnTab: false
                     visible: root.messageRoles[messageRow.index] === "assistant"

@@ -22,37 +22,45 @@ Rectangle {
             mode.historyFullScreen = false
         }
 
-        function test_selectedConversationCollapsesListToRail() {
+        function test_emptyWindowOpensOnADraftChat() {
+            verify(mode.draft, "no conversation selected is the draft state")
+            verify(mode.chatVisible, "the draft shows the chat panel with the composer")
+            verify(!mode.historyFullScreen)
+        }
+
+        function test_selectedConversationKeepsChatFullScreen() {
             mode.activeConversationId = "conversation-1"
 
-            verify(mode.railMode, "a selected conversation should show the icon rail")
-            verify(mode.chatVisible, "the transcript should stay visible with the rail")
+            verify(mode.chatVisible, "the transcript takes the window")
+            verify(!mode.draft)
         }
 
-        function test_withoutSelectionTheFullListStaysExpanded() {
-            verify(!mode.railMode)
-            verify(mode.chatVisible)
-        }
-
-        function test_openingHistoryReplacesRailAndChatDetail() {
+        function test_openingHistoryHidesChatDetail() {
             mode.activeConversationId = "conversation-1"
 
             mode.openHistory()
 
             verify(mode.historyFullScreen)
-            verify(!mode.railMode, "full-screen history must not also show the rail")
             verify(!mode.chatVisible, "full-screen history must hide the chat panel")
         }
 
-        function test_closingHistoryRestoresRailAndChat() {
+        function test_closingHistoryRestoresChat() {
             mode.activeConversationId = "conversation-1"
             mode.openHistory()
 
             mode.closeHistory()
 
             verify(!mode.historyFullScreen)
-            verify(mode.railMode)
             verify(mode.chatVisible)
+        }
+
+        function test_closingHistoryOnADraftStillShowsChat() {
+            mode.openHistory()
+
+            mode.closeHistory()
+
+            verify(mode.chatVisible)
+            verify(mode.draft)
         }
 
         function test_openingAConversationLeavesFullScreenHistory() {
@@ -63,7 +71,6 @@ Rectangle {
             mode.openConversation()
 
             verify(!mode.historyFullScreen)
-            verify(mode.railMode)
             compare(mode.activeConversationId, "conversation-2")
         }
 

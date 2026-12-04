@@ -18,9 +18,16 @@ FocusScope {
     property color foreground: "white"
     property color muted: "#aeb6c4"
     property color accent: "#8ab4ff"
+    // Omarchy control-state tokens (OTheme); fall back to accent tints so the
+    // component also renders standalone in the QML tests.
+    property color surface: Qt.rgba(accent.r, accent.g, accent.b, 0.03)
+    property color selectedFill: Qt.rgba(accent.r, accent.g, accent.b, 0.18)
+    property color hoverFill: Qt.rgba(accent.r, accent.g, accent.b, 0.08)
+    property color focusBorder: accent
     readonly property alias listView: listView
 
     signal activated(string conversationId)
+    signal renameRequested(string conversationId)
 
     function activate(index, focusComposer) {
         if (index < 0 || index >= conversationIds.length)
@@ -50,6 +57,10 @@ FocusScope {
         currentIndex: root.conversationIds.indexOf(root.activeConversationId)
         Accessible.role: Accessible.List
         Accessible.name: qsTr("Conversations")
+        // Rows share one height so a long list stays a predictable grid.
+        readonly property int rowHeight: Math.max(
+            root.metrics ? root.metrics.spacing(56) : 56, 48)
+        boundsBehavior: Flickable.StopAtBounds
 
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: function(event) {
@@ -68,6 +79,9 @@ FocusScope {
             if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                 root.activate(currentIndex, true)
                 event.accepted = true
+            } else if (event.key === Qt.Key_F2) {
+                root.renameRequested(root.conversationIds[currentIndex])
+                event.accepted = true
             }
         }
 
@@ -83,28 +97,41 @@ FocusScope {
             property int titleLineCount: titleTextLabel.lineCount
             readonly property bool keyboardCurrent:
                 index === listView.currentIndex && listView.activeFocus
+            readonly property bool current:
+                root.activeConversationId === root.conversationIds[index]
             readonly property string syncState:
                 root.syncStates.length > index ? root.syncStates[index] : ""
             Accessible.role: Accessible.ListItem
             Accessible.name: qsTr("Conversation: %1").arg(modelData)
                 + (syncState.length > 0 ? qsTr(". Sync status: %1").arg(syncState) : "")
             width: listView.width
-            height: Math.max(implicitHeight, root.metrics ? root.metrics.spacing(48) : 48)
-            leftPadding: root.metrics ? root.metrics.spacing(8) : 8
+            // Grow with the content (a two-line title plus a snippet needs
+            // more than one row); never shorter than the base row height.
+            height: Math.max(listView.rowHeight,
+                             contentItem.implicitHeight + topPadding + bottomPadding)
+            leftPadding: root.metrics ? root.metrics.spacing(12) : 12
             rightPadding: root.metrics ? root.metrics.spacing(8) : 8
             topPadding: root.metrics ? root.metrics.spacing(6) : 6
             bottomPadding: root.metrics ? root.metrics.spacing(6) : 6
-            highlighted: root.activeConversationId === root.conversationIds[index]
+            hoverEnabled: true
+            highlighted: delegateRoot.current || delegateRoot.keyboardCurrent
             onClicked: root.activate(index, false)
+            onDoubleClicked: root.renameRequested(root.conversationIds[index])
             background: Rectangle {
-                radius: root.metrics ? root.metrics.radius(6) : 6
-                color: delegateRoot.highlighted
-                    ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.22)
-                    : (delegateRoot.keyboardCurrent
-                        ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.12)
-                        : "transparent")
-                border.width: delegateRoot.keyboardCurrent && !delegateRoot.highlighted ? 2 : 0
-                border.color: root.accent
+                radius: 0
+                color: delegateRoot.current ? root.selectedFill
+                       : delegateRoot.keyboardCurrent || delegateRoot.hovered ? root.hoverFill
+                       : (delegateRoot.index % 2 === 1 ? root.surface : "transparent")
+                // A 2px accent bar marks the open conversation; the keyboard
+                // cursor gets a focus ring so both are visible at once.
+                Rectangle {
+                    width: 3
+                    height: parent.height
+                    visible: delegateRoot.current
+                    color: root.accent
+                }
+                border.width: delegateRoot.keyboardCurrent ? 2 : 0
+                border.color: root.focusBorder
             }
             Keys.priority: Keys.BeforeItem
             Keys.onPressed: function(event) {
@@ -114,17 +141,33 @@ FocusScope {
                 }
             }
             contentItem: RowLayout {
-                spacing: root.metrics ? root.metrics.spacing(8) : 8
+                spacing: root.metrics ? root.metrics.spacing(10) : 10
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 2
-                    Label {
-                        id: titleTextLabel
+                    RowLayout {
                         Layout.fillWidth: true
-                        text: modelData
-                        color: root.foreground
-                        wrapMode: Text.Wrap
-                        maximumLineCount: 2
+                        spacing: 6
+                        Label {
+                            id: titleTextLabel
+                            Layout.fillWidth: true
+                            text: modelData
+                            color: root.foreground
+                            // Long titles wrap to a second line before eliding
+                            // (the --smoke-title-wrap scenario pins this).
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
+                            font.weight: delegateRoot.current ? Font.DemiBold : Font.Normal
+                        }
+                        Label {
+                            // Sync status as a quiet tag, not a trailing word.
+                            visible: delegateRoot.syncState.length > 0
+                                   && delegateRoot.syncState !== "Local Only"
+                            text: delegateRoot.syncState
+                            color: root.muted
+                            font.pixelSize: root.metrics ? 10 : 10
+                        }
                     }
                     Label {
                         id: snippetLabel
@@ -138,11 +181,6 @@ FocusScope {
                         maximumLineCount: 2
                         elide: Text.ElideRight
                     }
-                }
-                Label {
-                    text: root.syncStates.length > index ? root.syncStates[index] : ""
-                    color: root.muted
-                    font.pixelSize: 10
                 }
             }
         }

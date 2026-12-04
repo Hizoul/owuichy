@@ -1,7 +1,9 @@
 import QtQuick
 import QtQuick.Controls
 
-Button {
+// "Older conversations" affordance at the end of the history list. Paints
+// as a flat Omarchy button (no stock chrome).
+OButton {
     id: root
 
     property bool hasMore: false
@@ -9,11 +11,13 @@ Button {
 
     signal loadRequested()
 
+    flat: true
     visible: hasMore
     enabled: hasMore && !loading
     text: loading
         ? qsTr("Loading older conversations…")
         : qsTr("Load older conversations")
+    Accessible.name: text
 
     onClicked: loadRequested()
 }

@@ -1,7 +1,8 @@
 import QtQuick
-import QtQuick.Controls
 
-ComboBox {
+// Model picker for the Direct route: an OComboBox showing the selected model
+// or a placeholder while none is chosen.
+OComboBox {
     id: root
 
     property var modelNames: []

@@ -45,6 +45,32 @@ ApplicationWindow {
     readonly property color themeUrgent: root.backend.omarchy_theme_available
         ? root.backend.theme_urgent : "#ff8b8b"
 
+    // Omarchy control-state tokens ([controls] in the theme's shell.toml)
+    // resolved against the live palette. Every button, field, dropdown and
+    // tooltip in the app paints from here, so switching the Omarchy theme
+    // restyles the whole window, not just the background.
+    OTheme {
+        id: theme
+        shellJson: root.backend.theme_shell
+        background: root.themeBackground
+        foreground: root.themeForeground
+        accent: root.themeAccent
+        muted: root.themeMuted
+        urgent: root.themeUrgent
+    }
+    // Exposed on the window so Repeater delegates (the shortcut rows) can
+    // reach the tokens: an unqualified id lookup does not resolve inside a
+    // delegate and silently yields null, painting controls in fallback white.
+    readonly property alias appTheme: theme
+    readonly property string appFont: theme.fontFamily
+    // Omarchy's type scale: `[font] base-size` is the rem root for every
+    // size below, so a larger desktop font enlarges the app with it.
+    readonly property int fontBody: theme.fontBody
+    readonly property int fontSmall: theme.fontSmall
+    readonly property int fontTitle: theme.fontTitle
+    readonly property int fontHeading: theme.fontHeading
+    readonly property int fontDisplay: theme.fontDisplay
+
     Settings {
         id: savedSettings
         property bool barClickRestoresFloating: false
@@ -93,6 +119,15 @@ ApplicationWindow {
     palette.buttonText: root.themeForeground
     palette.highlight: root.themeAccent
     palette.highlightedText: root.themeBackground
+    palette.placeholderText: root.themeMuted
+    palette.mid: theme.border
+    palette.toolTipBase: theme.popupBackground
+    palette.toolTipText: root.themeForeground
+    // Omarchy's kit draws with the fontconfig `monospace` alias, which is
+    // the family `omarchy font set` writes; the window font propagates to
+    // every control that does not pin one.
+    font.family: root.appFont
+    font.pixelSize: root.fontBody
     onVisibleChanged: {
         if (visible) {
             root.requestActivate()
@@ -187,8 +222,8 @@ ApplicationWindow {
                     && backend.canNavigateBranchAtMessage(messageIndex, 1)
                 reason = enabled ? "" : qsTr("No next branch is available")
             } else if (definition.id === "send") {
-                enabled = !backend.busy && hasConversation && composer.text.trim().length > 0
-                reason = enabled ? "" : qsTr("Enter a message and select a conversation")
+                enabled = !backend.busy && composer.text.trim().length > 0
+                reason = enabled ? "" : qsTr("Enter a message")
             } else if (definition.id === "stop") {
                 enabled = backend.busy && backend.can_cancel
                 reason = enabled ? "" : qsTr("No cancellable generation is active")
@@ -271,14 +306,15 @@ ApplicationWindow {
 
     function closeHistory() {
         chatMode.closeHistory()
-        if (root.backend.active_conversation_id.length > 0)
-            composer.forceActiveFocus()
+        composer.forceActiveFocus()
     }
 
     function focusConversationListOrResults() {
-        // The list is collapsed to a rail while a conversation is open; list focus opens history.
-        if (chatMode.railMode)
+        // History is full-screen; list focus opens it (with a clear search box).
+        if (!chatMode.historyFullScreen) {
             chatMode.openHistory()
+            localSearchField.clear()
+        }
         if (localSearchField.text.trim().length > 0 && localSearchList.count > 0) {
             if (localSearchList.currentIndex < 0)
                 localSearchList.currentIndex = 0
@@ -286,6 +322,12 @@ ApplicationWindow {
         } else {
             conversationList.listView.forceActiveFocus()
         }
+    }
+
+    // Binds to composer.activeFocus (a real property) so the "/" shortcut
+    // re-evaluates when focus moves, unlike reading Window.activeFocusItem.
+    function composerIsEmpty() {
+        return composer.activeFocus && composer.text.length === 0
     }
 
     function isComposerOrSearchFocused() {
@@ -351,8 +393,10 @@ ApplicationWindow {
     Shortcut {
         sequence: actionRegistry.sequencesFor("focus-search")[0] || ""
         context: Qt.WindowShortcut
+        // "/" opens history from anywhere, including an empty composer (the
+        // composer's own key handler lets the chord through when it is empty).
         enabled: !keyboardShortcutHelp.popup.visible && !root.settingsVisible
-            && !keyboardShortcutHelp.editorFocused
+            && (!keyboardShortcutHelp.editorFocused || root.composerIsEmpty())
         onActivated: root.openLocalSearch()
     }
 
@@ -414,7 +458,10 @@ ApplicationWindow {
     Shortcut {
         sequence: actionRegistry.sequencesFor("settings")[0] || ""
         context: Qt.WindowShortcut
-        enabled: !keyboardShortcutHelp.popup.visible && !keyboardShortcutHelp.editorFocused
+        // Ctrl+, is never an editing chord, so it stays available while the
+        // composer has focus (the composer starts focused on launch).
+        enabled: !keyboardShortcutHelp.popup.visible
+            && (!keyboardShortcutHelp.editorFocused || root.isComposerOrSearchFocused())
         onActivated: root.settingsVisible = true
     }
 
@@ -428,6 +475,7 @@ ApplicationWindow {
         mutedColor: root.themeMuted
         accentColor: root.themeAccent
         surfaceColor: root.themeSurface
+        theme: root.appTheme
         onActionTriggered: function(actionId) { root.activateKeyboardAction(actionId) }
     }
 
@@ -448,10 +496,8 @@ ApplicationWindow {
             } else if (action === "leave-editor") {
                 if (root.settingsVisible)
                     settingsButton.forceActiveFocus()
-                else if (chatMode.railMode)
-                    railHistoryButton.forceActiveFocus()
                 else
-                    root.focusConversationListOrResults()
+                    headerHistoryButton.forceActiveFocus()
             } else if (action === "stop") {
                 root.backend.cancelGeneration()
             } else if (action === "close") {
@@ -479,6 +525,9 @@ ApplicationWindow {
     }
 
     property bool smokeProviderRequested: false
+    property bool smokeDraftProviderRequested: false
+    property bool smokeDraftMessageRequested: false
+    property bool smokeDraftReported: false
     property bool smokeMessageRequested: false
     property bool smokeRenameRequested: false
     property bool smokeSearchRequested: false
@@ -519,10 +568,17 @@ ApplicationWindow {
                 root.backend.active_conversation_id = ""
                 root.smokeTitleSeeded = true
                 root.backend.presentWindow()
+                // The list only exists in the full-screen history view now.
+                chatMode.openHistory()
             }
             const row = conversationList.listView.itemAtIndex(0)
             if (!row)
                 return
+            // Pin the row to the width the old sidebar had, so the scenario
+            // keeps testing a two-line wrap regardless of window width.
+            // Pin the row to the width the old sidebar had, so the scenario
+            // keeps testing a two-line wrap regardless of window width.
+            row.width = 300
             if (!row.titleTextTruncated && row.titleLineCount >= 2)
                 Qt.quit()
         }
@@ -545,6 +601,41 @@ ApplicationWindow {
                     && searchDefault === configured
                     && searchToggle.checked === configured) {
                 Qt.quit()
+            }
+        }
+    }
+
+    // --smoke-draft-send: prove that a message sent from the empty startup
+    // draft creates the conversation (no "New conversation" row on launch).
+    Timer {
+        interval: 100
+        repeat: true
+        running: Qt.application.arguments.includes("--smoke-draft-send")
+        onTriggered: {
+            if (root.backend.busy || !root.backend.openwebui_settings_loaded)
+                return
+            if (root.backend.active_conversation_id.length > 0) {
+                // A conversation exists: it must have come from the send.
+                if (root.backend.message_roles.length >= 2 && !root.smokeDraftReported) {
+                    root.smokeDraftReported = true
+                    root.backend.reportDraftSmoke()
+                    Qt.quit()
+                }
+                return
+            }
+            if (root.backend.active_profile_id.length === 0) {
+                if (!root.smokeDraftProviderRequested) {
+                    root.smokeDraftProviderRequested = true
+                    root.backend.saveProviderProfile(
+                        "Smoke provider", "http://127.0.0.1:9/v1", "smoke-model", "")
+                }
+                return
+            }
+            if (root.backend.model_names.indexOf("smoke-model") < 0)
+                return
+            if (!root.smokeDraftMessageRequested) {
+                root.smokeDraftMessageRequested = true
+                root.backend.sendMessage("Reply with exactly Draft response.", false, false, false)
             }
         }
     }
@@ -592,11 +683,22 @@ ApplicationWindow {
         onAccepted: root.backend.addTextAttachment(selectedFile.toLocalFile())
     }
 
+    // Shared card chrome for the confirmation/rename dialogs: a menu-surface
+    // panel with the theme's popup border and square corners, so no stock
+    // Fusion dialog frame leaks through.
+    component ThemedDialogBackground: Rectangle {
+        radius: theme.cornerRadius
+        color: theme.popupBackground
+        border.width: 1
+        border.color: theme.popupBorder
+    }
+
     Dialog {
         id: renameConversationDialog
         title: qsTr("Rename conversation")
         modal: true
         standardButtons: Dialog.Save | Dialog.Cancel
+        background: ThemedDialogBackground {}
         onOpened: {
             const index = root.backend.conversation_ids.indexOf(
                 root.pendingRenameConversationId)
@@ -605,8 +707,9 @@ ApplicationWindow {
         }
         onAccepted: root.backend.renameConversation(
             root.pendingRenameConversationId, renameTitle.text)
-        contentItem: TextField {
+        contentItem: OTextField {
             id: renameTitle
+            theme: root.appTheme
             placeholderText: qsTr("Conversation title")
             text: {
                 const index = root.backend.conversation_ids.indexOf(
@@ -621,6 +724,7 @@ ApplicationWindow {
         id: temporaryPolicyConfirmation
         implicitWidth: 420
         title: qsTr("Make conversation temporary?")
+        background: ThemedDialogBackground {}
         modal: true
         standardButtons: Dialog.Ok | Dialog.Cancel
         onAccepted: {
@@ -643,6 +747,7 @@ ApplicationWindow {
         id: conflictRecoveryConfirmation
         implicitWidth: 420
         title: qsTr("Upload a new remote copy?")
+        background: ThemedDialogBackground {}
         modal: true
         standardButtons: Dialog.Ok | Dialog.Cancel
         onAccepted: {
@@ -660,6 +765,7 @@ ApplicationWindow {
         id: remoteDeletionRemovalConfirmation
         implicitWidth: 420
         title: qsTr("Permanently remove local copy?")
+        background: ThemedDialogBackground {}
         modal: true
         standardButtons: Dialog.Ok | Dialog.Cancel
         onAccepted: {
@@ -762,10 +868,15 @@ ApplicationWindow {
         composerDraftLifecycle.persistActive()
     }
 
+    // "+" starts a draft: an empty, focused composer. The conversation is
+    // only created when the first message is sent, so history never collects
+    // empty "New conversation" rows.
     function createNewConversation() {
         root.persistActiveComposerDraft()
+        root.backend.startDraft()
         searchToggle.checked = root.backend.prepareNewConversation()
-        root.backend.createConversation(qsTr("New conversation"))
+        composer.clear()
+        composer.forceActiveFocus()
     }
 
     function selectConversation(conversationId) {
@@ -790,13 +901,15 @@ ApplicationWindow {
 
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: uiMetrics.spacing(56)
+            Layout.preferredHeight: Math.max(uiMetrics.spacing(56), theme.controlHeight + theme.spaceMd * 2)
             color: root.themeSurface
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: uiMetrics.spacing(20)
-                anchors.rightMargin: uiMetrics.spacing(20)
+                anchors.leftMargin: theme.spaceLg
+                anchors.rightMargin: theme.spaceMd
+                spacing: theme.spaceMd
+
                 Image {
                     source: "qrc:/qt/qml/org/omarchy/owui/assets/logo.svg"
                     sourceSize.width: 24
@@ -808,8 +921,19 @@ ApplicationWindow {
                 Label {
                     text: qsTr("Owuichy")
                     color: root.themeForeground
-                    font.pixelSize: 18
+                    font.pixelSize: root.fontHeading
                     font.weight: Font.DemiBold
+                }
+                // Conversation history lives next to the brand so the whole
+                // right side of the bar stays free for the primary actions.
+                OIconButton {
+                    id: headerHistoryButton
+                    theme: root.appTheme
+                    glyph: "\uF1DA"
+                    label: chatMode.historyFullScreen
+                        ? qsTr("Close history") : qsTr("Conversation history (%1)").arg(actionRegistry.bindingText("focus-search"))
+                    onClicked: chatMode.historyFullScreen
+                               ? root.closeHistory() : root.openLocalSearch()
                 }
                 Item { Layout.fillWidth: true }
                 Label {
@@ -819,16 +943,29 @@ ApplicationWindow {
                     color: root.backend.presentation_error.length > 0
                         || root.backend.status.startsWith("Error:")
                         ? root.themeUrgent : root.themeMuted
+                    font.pixelSize: root.fontSmall
                     elide: Text.ElideRight
                 }
-                Button {
+                OIconButton {
+                    id: headerNewChatButton
+                    theme: root.appTheme
+                    glyph: "+"
+                    label: qsTr("New conversation (%1)").arg(actionRegistry.bindingText("new-conversation"))
+                    enabled: !root.backend.busy && root.backend.openwebui_settings_loaded
+                    onClicked: root.createNewConversation()
+                }
+                OButton {
                     id: settingsButton
-                    text: root.settingsVisible ? qsTr("Back") : qsTr("⚙ Settings")
+                    theme: root.appTheme
+                    flat: true
+                    text: root.settingsVisible ? qsTr("Back") : qsTr("Settings")
                     Accessible.name: root.settingsVisible
                         ? qsTr("Return to chat") : qsTr("Open settings")
                     onClicked: root.toggleSettingsView()
                 }
-                Button {
+                OButton {
+                    theme: root.appTheme
+                    flat: true
                     visible: root.backend.omarchy_integration_enabled
                         && root.backend.presentation_mode === "anchored"
                     text: qsTr("Pop out")
@@ -845,77 +982,65 @@ ApplicationWindow {
 
             Rectangle {
                 id: sidebarPanel
-                Layout.preferredWidth: chatMode.historyFullScreen ? root.width
-                    : (chatMode.railMode ? uiMetrics.spacing(56) : uiMetrics.spacing(300))
-                Layout.minimumWidth: chatMode.railMode ? uiMetrics.spacing(56) : 0
-                Layout.fillWidth: chatMode.historyFullScreen
+                // History is either full-window or hidden; the narrow icon rail
+                // is gone because its two actions live in the header now.
+                visible: chatMode.historyFullScreen
+                Layout.fillWidth: true
                 Layout.fillHeight: true
-                color: root.themeSurfaceAlt
-                ColumnLayout {
-                    id: rail
-                    anchors.fill: parent
-                    anchors.margins: uiMetrics.spacing(8)
-                    spacing: uiMetrics.spacing(8)
-                    visible: chatMode.railMode
-                    Button {
-                        id: railHistoryButton
-                        Layout.fillWidth: true
-                        text: "☰"
-                        ToolTip.visible: hovered
-                        ToolTip.text: qsTr("Conversation history and search (/)")
-                        Accessible.name: qsTr("Open conversation history and search")
-                        onClicked: root.openLocalSearch()
-                    }
-                    Button {
-                        Layout.fillWidth: true
-                        text: "＋"
-                        ToolTip.visible: hovered
-                        ToolTip.text: qsTr("New conversation")
-                        Accessible.name: qsTr("New conversation")
-                        enabled: !root.backend.busy && root.backend.openwebui_settings_loaded
-                        onClicked: root.createNewConversation()
-                    }
-                    Item { Layout.fillHeight: true }
-                }
+                color: root.themeBackground
                 ColumnLayout {
                     anchors.fill: parent
-                    anchors.margins: uiMetrics.spacing(16)
-                    spacing: uiMetrics.spacing(8)
-                    visible: !chatMode.railMode
-                    Label {
-                        text: qsTr("Conversations")
-                        color: root.themeForeground
-                        font.weight: Font.DemiBold
-                    }
-                    Button {
+                    anchors.leftMargin: uiMetrics.spacing(28)
+                    anchors.rightMargin: uiMetrics.spacing(28)
+                    anchors.topMargin: uiMetrics.spacing(20)
+                    anchors.bottomMargin: uiMetrics.spacing(16)
+                    spacing: uiMetrics.spacing(12)
+
+                    RowLayout {
                         Layout.fillWidth: true
-                        visible: chatMode.historyFullScreen
-                        text: qsTr("Close history")
-                        Accessible.name: qsTr("Close full-screen history")
-                        onClicked: root.closeHistory()
-                    }
-                    Button {
-                        Layout.fillWidth: true
-                        text: qsTr("＋  New conversation")
-                        enabled: !root.backend.busy && root.backend.openwebui_settings_loaded
-                        onClicked: {
-                            root.createNewConversation()
+                        spacing: uiMetrics.spacing(12)
+                        Label {
+                            text: qsTr("Conversations")
+                            color: root.themeForeground
+                            font.pixelSize: root.fontDisplay
+                            font.weight: Font.DemiBold
+                        }
+                        Label {
+                            text: qsTr("%1 chats").arg(conversationList.listView.count)
+                            color: root.themeMuted
+                            font.pixelSize: root.fontSmall
+                            visible: conversationList.listView.count > 0
+                        }
+                        Item { Layout.fillWidth: true }
+                        OTextField {
+                            id: localSearchField
+                            Layout.preferredWidth: Math.min(420, Math.max(240, parent.width * 0.4))
+                            theme: root.appTheme
+                            Accessible.name: qsTr("Search local history")
+                            placeholderText: qsTr("Search local history")
+                            onTextEdited: localSearchDebounce.restart()
+                            Keys.onPressed: function(event) {
+                                if (event.key === Qt.Key_Escape) {
+                                    root.closeHistory()
+                                    event.accepted = true
+                                } else if (event.key === Qt.Key_Down) {
+                                    if (localSearchList.count > 0)
+                                        localSearchList.forceActiveFocus()
+                                    else
+                                        conversationList.listView.forceActiveFocus()
+                                    event.accepted = true
+                                }
+                            }
+                        }
+                        OIconButton {
+                            theme: root.appTheme
+                            glyph: "\u2715"
+                            label: qsTr("Close history")
+                            Accessible.name: qsTr("Close full-screen history")
+                            onClicked: root.closeHistory()
                         }
                     }
-                    Button {
-                        Layout.fillWidth: true
-                        text: qsTr("Rename conversation…")
-                        enabled: !root.backend.busy
-                            && root.backend.active_conversation_id.length > 0
-                        onClicked: root.openRenameDialog(root.backend.active_conversation_id)
-                    }
-                    TextField {
-                        id: localSearchField
-                        Layout.fillWidth: true
-                        Accessible.name: qsTr("Search local history")
-                        placeholderText: qsTr("Search local history")
-                        onTextEdited: localSearchDebounce.restart()
-                    }
+
                     Timer {
                         id: localSearchDebounce
                         interval: 250
@@ -939,6 +1064,13 @@ ApplicationWindow {
                         foreground: root.themeForeground
                         muted: root.themeMuted
                         accent: root.themeAccent
+                        surface: root.themeSurface
+                        selectedFill: theme.selectedFill
+                        hoverFill: theme.hoverFill
+                        focusBorder: theme.focusBorder
+                        onRenameRequested: function(conversationId) {
+                            root.openRenameDialog(conversationId)
+                        }
                         onActivated: function(id) { root.selectConversation(id) }
                     }
                     ListView {
@@ -960,7 +1092,10 @@ ApplicationWindow {
                                 : event.key >= Qt.Key_A && event.key <= Qt.Key_Z
                                     ? String.fromCharCode(event.key).toLowerCase() : ""
                             if (actionRegistry.sequencesFor("list-up").indexOf(keyName) >= 0) {
-                                currentIndex = Math.max(0, currentIndex - 1)
+                                if (currentIndex <= 0)
+                                    localSearchField.forceActiveFocus()
+                                else
+                                    currentIndex = Math.max(0, currentIndex - 1)
                                 event.accepted = true
                             } else if (actionRegistry.sequencesFor("list-down")
                                        .indexOf(keyName) >= 0) {
@@ -975,6 +1110,12 @@ ApplicationWindow {
                                     localSearchField.clear()
                                 }
                                 event.accepted = true
+                            } else if (event.key === Qt.Key_Escape) {
+                                if (localSearchField.text.length > 0)
+                                    localSearchField.clear()
+                                else
+                                    root.closeHistory()
+                                event.accepted = true
                             }
                         }
                         SmoothWheelHandler {
@@ -986,27 +1127,25 @@ ApplicationWindow {
                             required property string modelData
                             readonly property bool keyboardCurrent:
                                 index === localSearchList.currentIndex
-                                && localSearchField.activeFocus
+                                && (localSearchField.activeFocus || localSearchList.activeFocus)
                             width: localSearchList.width
                             highlighted: keyboardCurrent
+                            hoverEnabled: true
                             Accessible.role: Accessible.ListItem
                             Accessible.name: qsTr("Conversation: %1").arg(modelData)
                             Accessible.description:
                                 root.backend.local_search_excerpts[index]
                             background: Rectangle {
-                                radius: uiMetrics.radius(6)
+                                radius: theme.cornerRadius
                                 color: searchResultDelegate.keyboardCurrent
-                                    ? Qt.rgba(root.themeAccent.r, root.themeAccent.g,
-                                              root.themeAccent.b, 0.12)
-                                    : (searchResultDelegate.hovered
-                                        ? Qt.rgba(root.themeAccent.r, root.themeAccent.g,
-                                                  root.themeAccent.b, 0.06)
-                                        : "transparent")
-                                border.width: searchResultDelegate.keyboardCurrent ? 2 : 0
-                                border.color: root.themeAccent
+                                    ? theme.selectedFill
+                                    : (searchResultDelegate.hovered ? theme.hoverFill : "transparent")
+                                border.width: searchResultDelegate.keyboardCurrent
+                                             && theme.selectedBorderWidth > 0 ? theme.selectedBorderWidth : 0
+                                border.color: theme.focusBorder
                             }
                             contentItem: ColumnLayout {
-                                spacing: 3
+                                spacing: theme.spaceXs
                                 Label {
                                     Layout.fillWidth: true
                                     text: modelData
@@ -1021,7 +1160,7 @@ ApplicationWindow {
                                     maximumLineCount: 2
                                     wrapMode: Text.Wrap
                                     color: root.themeMuted
-                                    font.pixelSize: 11
+                                    font.pixelSize: root.fontSmall
                                 }
                             }
                             onClicked: {
@@ -1036,11 +1175,48 @@ ApplicationWindow {
                             && root.backend.conversation_history_has_more
                         hasMore: root.backend.conversation_history_has_more
                         loading: root.backend.conversation_history_loading
+                        theme: root.appTheme
                         onLoadRequested: root.backend.loadMoreConversations(
                             root.backend.conversation_ids)
                     }
+                    // Nothing saved yet: say so instead of an empty panel.
+                    // Centered in the leftover space below the search row.
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        visible: conversationList.listView.count === 0
+                            && localSearchField.text.trim().length === 0
+                            && !root.backend.busy
+                        ColumnLayout {
+                            anchors.centerIn: parent
+                            width: parent.width
+                            spacing: theme.spaceSm
+                            Label {
+                                Layout.alignment: Qt.AlignHCenter
+                                text: qsTr("No conversations yet")
+                                color: root.themeForeground
+                                font.pixelSize: root.fontHeading
+                                font.weight: Font.DemiBold
+                            }
+                            Label {
+                                Layout.alignment: Qt.AlignHCenter
+                                text: qsTr("Close this history and type your first message.")
+                                color: root.themeMuted
+                                font.pixelSize: root.fontBody
+                            }
+                            OButton {
+                                Layout.alignment: Qt.AlignHCenter
+                                Layout.topMargin: theme.spaceMd
+                                theme: root.appTheme
+                                bordered: true
+                                text: qsTr("Start a conversation")
+                                onClicked: root.closeHistory()
+                            }
+                        }
+                    }
                     Label {
                         Layout.fillWidth: true
+                        Layout.topMargin: theme.spaceMd
                         visible: localSearchField.text.trim().length > 0
                             && root.backend.local_search_query === localSearchField.text
                             && root.backend.local_search_titles.length === 0
@@ -1058,22 +1234,58 @@ ApplicationWindow {
                 visible: chatMode.chatVisible
                 ColumnLayout {
                     anchors.fill: parent
-                    anchors.margins: uiMetrics.spacing(28)
-                    spacing: uiMetrics.spacing(16)
+                    anchors.leftMargin: uiMetrics.spacing(28)
+                    anchors.rightMargin: uiMetrics.spacing(28)
+                    anchors.topMargin: uiMetrics.spacing(16)
+                    anchors.bottomMargin: uiMetrics.spacing(20)
+                    spacing: uiMetrics.spacing(12)
 
-                    Label {
-                        Layout.alignment: Qt.AlignHCenter
-                        text: qsTr("Direct inference · Local-first history")
-                        color: root.themeMuted
-                        font.pixelSize: 16
+                    // Empty conversation: a quiet welcome centered in the space
+                    // above the composer. It takes only the leftover height so
+                    // the composer card always keeps its natural size.
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.minimumHeight: 0
+                        visible: root.backend.message_lines.length === 0
+                        ColumnLayout {
+                            anchors.centerIn: parent
+                            width: Math.min(640, parent.width)
+                            spacing: theme.spaceMd
+                            Label {
+                                Layout.alignment: Qt.AlignHCenter
+                                text: root.backend.active_conversation_id.length > 0
+                                       ? qsTr("What's on your mind?") : qsTr("Start a conversation")
+                                color: root.themeForeground
+                                font.pixelSize: root.fontDisplay
+                                font.weight: Font.DemiBold
+                            }
+                            Label {
+                                Layout.alignment: Qt.AlignHCenter
+                                Layout.maximumWidth: 560
+                                horizontalAlignment: Text.AlignHCenter
+                                wrapMode: Text.Wrap
+                                text: root.backend.active_profile_id.length > 0
+                                       ? qsTr("Type below · %1 sends · %2 opens history · %3 lists every shortcut")
+                                         .arg(actionRegistry.bindingText("send"))
+                                         .arg(actionRegistry.bindingText("focus-search"))
+                                         .arg(actionRegistry.bindingText("show-palette"))
+                                       : qsTr("Add a provider under Settings before the first message.")
+                                color: root.themeMuted
+                                font.pixelSize: root.fontBody
+                            }
+                        }
                     }
 
                     KeyboardTranscript {
                         id: messageTranscript
                         metrics: uiMetrics
+                        theme: root.appTheme
                         reasoningExpandedByDefault: savedSettings.expandReasoningByDefault
                         Layout.fillWidth: true
                         Layout.fillHeight: true
+                        Layout.minimumHeight: 0
+                        visible: root.backend.message_lines.length > 0
                         messageLines: root.backend.message_lines
                         messageRoles: root.backend.message_roles
                         streamingText: root.backend.streaming_text
@@ -1121,185 +1333,272 @@ ApplicationWindow {
                     RowLayout {
                         Layout.alignment: Qt.AlignHCenter
                         visible: root.backend.branch_navigation_label.length > 0
-                        Button {
-                            text: qsTr("‹")
-                            Accessible.name: qsTr("Previous response branch")
+                        OIconButton {
+                            theme: root.appTheme
+                            glyph: "\u2039"
+                            label: qsTr("Previous response branch")
                             enabled: root.backend.can_navigate_previous_branch && !root.backend.busy
                             onClicked: root.backend.navigateActiveBranch(-1)
                         }
                         Label {
                             text: root.backend.branch_navigation_label
                             color: root.themeMuted
+                            font.pixelSize: root.fontSmall
                         }
-                        Button {
-                            text: qsTr("›")
-                            Accessible.name: qsTr("Next response branch")
+                        OIconButton {
+                            theme: root.appTheme
+                            glyph: "\u203A"
+                            label: qsTr("Next response branch")
                             enabled: root.backend.can_navigate_next_branch && !root.backend.busy
                             onClicked: root.backend.navigateActiveBranch(1)
                         }
                     }
 
-                    Label {
+                    // Composer card: route/model controls on top, the text area
+                    // in the middle, actions at the right. One surface instead
+                    // of three loose rows, so the chat gets the vertical space.
+                    Rectangle {
+                        id: composerCard
                         Layout.fillWidth: true
-                        text: root.backend.status
-                        color: root.themeMuted
-                        visible: root.backend.message_lines.length === 0
-                    }
+                        Layout.topMargin: theme.spaceSm
+                        radius: theme.cornerRadius
+                        color: theme.normalFill
+                        border.width: composer.activeFocus ? theme.focusBorderWidth : theme.normalBorderWidth
+                        border.color: composer.activeFocus ? theme.focusBorder : theme.normalBorder
+                        // Size from the content so the card never collapses or
+                        // overlaps the hint below it.
+                        // Height follows the content; width comes from the layout.
+                        // Reads the column's implicit size, which depends only on
+                        // its rows' implicit sizes (not on its own geometry), so
+                        // there is no loop through the anchored fill.
+                        implicitHeight: composerColumn.implicitHeight + 2 * border.width
 
-                    RowLayout {
-                        Layout.fillWidth: true
-                        ComboBox {
-                            id: inferenceRouteSelector
-                            Layout.preferredWidth: 150
-                            Accessible.name: qsTr("Inference route")
-                            model: ["Direct", "Open WebUI"]
-                            currentIndex: root.backend.inference_route === "Open WebUI" ? 1 : 0
-                            enabled: !root.backend.busy
-                            onActivated: {
-                                root.backend.inference_route = currentText
-                                searchToggle.checked = false
-                            }
-                        }
-                        DirectModelSelector {
-                            Layout.preferredWidth: 210
-                            visible: root.backend.inference_route !== "Open WebUI"
-                            enabled: !root.backend.busy && root.backend.model_names.length > 0
-                            modelNames: root.backend.model_names
-                            selectedModel: root.backend.selected_model
-                            onModelSelected: function(modelId) {
-                                root.backend.selected_model = modelId
-                            }
-                        }
-                        ComboBox {
-                            id: openWebUiModelSelector
-                            Layout.preferredWidth: 210
-                            Accessible.name: qsTr("Open WebUI model")
-                            visible: root.backend.inference_route === "Open WebUI"
-                            enabled: !root.backend.busy && root.backend.openwebui_model_names.length > 0
-                            model: root.backend.openwebui_model_names
-                            currentIndex: root.backend.openwebui_model_names.indexOf(
-                                root.backend.selected_openwebui_model)
-                            onActivated: root.backend.selected_openwebui_model = currentText
-                        }
-                        CheckBox {
-                            id: searchToggle
-                            text: qsTr("Search")
-                            Accessible.name: qsTr("Use web search for this turn")
-                            enabled: searchTogglePolicy.toggleEnabled
-                            ToolTip.visible: hovered
-                            ToolTip.text: searchTogglePolicy.tooltipText
-                        }
-                        Label {
-                            Layout.fillWidth: true
-                            text: inferenceRouteSelector.currentText === "Open WebUI"
-                                ? qsTr("Open WebUI inference requires a Synced conversation and selected model.")
-                                : qsTr("Search requires Synced policy and Open WebUI Web Search support.")
-                            color: root.themeMuted
-                            visible: root.backend.active_conversation_id.length > 0
-                                && (inferenceRouteSelector.currentText === "Open WebUI"
-                                    ? root.backend.sync_policy !== "Synced"
-                                        || root.backend.selected_openwebui_model.length === 0
-                                    : !searchToggle.enabled)
-                        }
-                    }
-                    RowLayout {
-                        Layout.fillWidth: true
-                        visible: root.backend.attachment_names.length > 0
-                            || root.backend.attachment_status.length > 0
-                        Label {
-                            Layout.fillWidth: true
-                            text: root.backend.attachment_names.length > 0
-                                ? qsTr("Attachments: ") + root.backend.attachment_names.join(", ")
-                                : root.backend.attachment_status
-                            color: root.themeMuted
-                            elide: Text.ElideMiddle
-                        }
-                        Button {
-                            text: qsTr("Clear")
-                            visible: root.backend.attachment_names.length > 0
-                            enabled: !root.backend.busy
-                            onClicked: root.backend.clearTextAttachments()
-                        }
-                    }
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Button {
-                            text: qsTr("Attach text")
-                            enabled: !root.backend.busy
-                                && root.backend.active_conversation_id.length > 0
-                            onClicked: textAttachmentDialog.open()
-                        }
-                        AutoGrowingTextArea {
-                            id: composer
-                            Layout.fillWidth: true
-                            enabled: !root.backend.busy
-                            placeholderText: qsTr("Ask anything…")
-                            Keys.onPressed: function(event) {
-                                const route = editorRouter.route(
-                                    event.key, event.modifiers,
-                                    actionRegistry.sequencesFor("send")[0] || "Enter")
-                                if (route === "send") {
-                                    if (!root.backend.busy && composer.text.trim().length > 0) {
-                                        root.persistActiveComposerDraft()
-                                        root.backend.sendMessage(
-                                            composer.text,
-                                            searchToggle.checked,
-                                            inferenceRouteSelector.currentText === "Open WebUI",
-                                            false)
-                                        event.accepted = true
+                        ColumnLayout {
+                            id: composerColumn
+                            // Top/left/right anchored with the card's width; the
+                            // height is the column's implicitHeight, which the
+                            // card reads. Anchoring the bottom as well would
+                            // make the card's height depend on itself.
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: composerCard.border.width
+                            height: implicitHeight
+                            spacing: 0
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Layout.leftMargin: theme.controlPaddingX
+                                Layout.rightMargin: theme.controlPaddingX
+                                Layout.topMargin: theme.spaceSm
+                                spacing: theme.spaceSm
+
+                                OComboBox {
+                                    id: inferenceRouteSelector
+                                    Layout.preferredWidth: 118
+                                    theme: root.appTheme
+                                    Accessible.name: qsTr("Inference route")
+                                    model: ["Direct", "Open WebUI"]
+                                    currentIndex: root.backend.inference_route === "Open WebUI" ? 1 : 0
+                                    enabled: !root.backend.busy
+                                    onActivated: {
+                                        root.backend.inference_route = currentText
+                                        searchToggle.checked = false
                                     }
-                                } else if (route === "leave-editor") {
-                                    composer.focus = false
-                                    event.accepted = true
-                                } else if (event.key === Qt.Key_I
-                                           && event.modifiers === Qt.ControlModifier) {
-                                    event.accepted = false
+                                }
+                                DirectModelSelector {
+                                    id: directModelSelector
+                                    Layout.preferredWidth: 260
+                                    Layout.maximumWidth: 360
+                                    theme: root.appTheme
+                                    visible: root.backend.inference_route !== "Open WebUI"
+                                    enabled: !root.backend.busy && root.backend.model_names.length > 0
+                                    modelNames: root.backend.model_names
+                                    selectedModel: root.backend.selected_model
+                                    onModelSelected: function(modelId) {
+                                        root.backend.selected_model = modelId
+                                    }
+                                }
+                                OComboBox {
+                                    id: openWebUiModelSelector
+                                    Layout.preferredWidth: 220
+                                    theme: root.appTheme
+                                    Accessible.name: qsTr("Open WebUI model")
+                                    visible: root.backend.inference_route === "Open WebUI"
+                                    enabled: !root.backend.busy && root.backend.openwebui_model_names.length > 0
+                                    model: root.backend.openwebui_model_names
+                                    currentIndex: root.backend.openwebui_model_names.indexOf(
+                                        root.backend.selected_openwebui_model)
+                                    onActivated: root.backend.selected_openwebui_model = currentText
+                                }
+                                Item { Layout.fillWidth: true }
+                                Label {
+                                    Layout.maximumWidth: 360
+                                    text: inferenceRouteSelector.currentText === "Open WebUI"
+                                        ? qsTr("Needs a Synced conversation and a model")
+                                        : qsTr("Needs Synced policy and Web Search")
+                                    color: root.themeUrgent
+                                    font.pixelSize: root.fontSmall
+                                    elide: Text.ElideRight
+                                    visible: root.backend.active_conversation_id.length > 0
+                                        && (inferenceRouteSelector.currentText === "Open WebUI"
+                                            ? root.backend.sync_policy !== "Synced"
+                                                || root.backend.selected_openwebui_model.length === 0
+                                            : !searchToggle.enabled)
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                visible: root.backend.attachment_names.length > 0
+                                    || root.backend.attachment_status.length > 0
+                                Layout.leftMargin: theme.controlPaddingX
+                                Layout.rightMargin: theme.controlPaddingX
+                                Layout.topMargin: theme.spaceXs
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: root.backend.attachment_names.length > 0
+                                        ? qsTr("Attachments: ") + root.backend.attachment_names.join(", ")
+                                        : root.backend.attachment_status
+                                    color: root.themeMuted
+                                    font.pixelSize: root.fontSmall
+                                    elide: Text.ElideMiddle
+                                }
+                                OButton {
+                                    theme: root.appTheme
+                                    flat: true
+                                    text: qsTr("Clear")
+                                    visible: root.backend.attachment_names.length > 0
+                                    enabled: !root.backend.busy
+                                    onClicked: root.backend.clearTextAttachments()
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Layout.leftMargin: theme.spaceXs
+                                Layout.rightMargin: theme.spaceSm
+                                Layout.topMargin: theme.spaceXs
+                                Layout.bottomMargin: theme.spaceSm
+                                spacing: theme.spaceSm
+
+                                OCheckBox {
+                                    id: searchToggle
+                                    theme: root.appTheme
+                                    text: qsTr("Search")
+                                    Accessible.name: qsTr("Use web search for this turn")
+                                    enabled: searchTogglePolicy.toggleEnabled
+                                    ToolTip.visible: hovered
+                                    ToolTip.delay: 500
+                                    ToolTip.text: searchTogglePolicy.tooltipText
+                                }
+                                OIconButton {
+                                    theme: root.appTheme
+                                    glyph: "\uF0C6"
+                                    label: qsTr("Attach text file (%1)").arg(actionRegistry.bindingText("attach"))
+                                    enabled: !root.backend.busy
+                                        && root.backend.active_conversation_id.length > 0
+                                    onClicked: textAttachmentDialog.open()
+                                }
+                                OTextArea {
+                                    id: composer
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 120
+                                    Layout.preferredWidth: 400
+                                    theme: root.appTheme
+                                    // The card is the field: no second frame inside it.
+                                    padX: theme.spaceSm
+                                    padY: theme.spaceSm
+                                    // Grow with the text up to a cap, then scroll.
+                                    // Sized from the text metrics rather than
+                                    // contentHeight, which would loop while the
+                                    // width is still being laid out.
+                                    Layout.preferredHeight: Math.min(
+                                        220, Math.max(theme.controlHeight,
+                                            Math.max(1, lineCount) * (font.pixelSize + 4)
+                                            + topPadding + bottomPadding))
+                                    enabled: !root.backend.busy
+                                    placeholderText: qsTr("Ask anything\u2026")
+                                    background: Item {}
+                                    Keys.onPressed: function(event) {
+                                        const route = editorRouter.route(
+                                            event.key, event.modifiers,
+                                            actionRegistry.sequencesFor("send")[0] || "Enter")
+                                        if (route === "send") {
+                                            if (!root.backend.busy && composer.text.trim().length > 0) {
+                                                root.persistActiveComposerDraft()
+                                                root.backend.sendMessage(
+                                                    composer.text,
+                                                    searchToggle.checked,
+                                                    inferenceRouteSelector.currentText === "Open WebUI",
+                                                    false)
+                                                event.accepted = true
+                                            }
+                                        } else if (route === "leave-editor") {
+                                            composer.focus = false
+                                            event.accepted = true
+                                        } else if (event.key === Qt.Key_Slash
+                                                   && event.modifiers === Qt.NoModifier
+                                                   && composer.text.length === 0) {
+                                            // A focused text input consumes printable keys
+                                            // before window shortcuts, so the "/"
+                                            // history chord is handled right here.
+                                            root.openLocalSearch()
+                                            event.accepted = true
+                                        } else if (event.key === Qt.Key_I
+                                                   && event.modifiers === Qt.ControlModifier) {
+                                            event.accepted = false
+                                        }
+                                    }
+                                }
+                                OButton {
+                                    theme: root.appTheme
+                                    flat: true
+                                    text: qsTr("Cancel edit")
+                                    visible: root.backend.edit_source_message_id.length > 0
+                                    onClicked: {
+                                        root.backend.edit_source_message_id = ""
+                                        root.backend.edit_draft = ""
+                                        composer.clear()
+                                    }
+                                }
+                                OButton {
+                                    theme: root.appTheme
+                                    bordered: true
+                                    text: qsTr("Stop")
+                                    visible: root.backend.busy && root.backend.can_cancel
+                                    onClicked: root.backend.cancelGeneration()
+                                }
+                                OButton {
+                                    theme: root.appTheme
+                                    primary: true
+                                    text: root.backend.edit_source_message_id.length > 0
+                                        ? qsTr("Resubmit") : qsTr("Send")
+                                    // A draft (no conversation yet) is sendable:
+                                    // the backend creates the conversation on send.
+                                    enabled: !root.backend.busy
+                                        && composer.text.trim().length > 0
+                                        && (searchToggle.checked
+                                            ? searchTogglePolicy.toggleEnabled
+                                            : inferenceRouteSelector.currentText === "Open WebUI"
+                                                ? root.backend.sync_policy === "Synced"
+                                                    && root.backend.active_openwebui_instance_id.length > 0
+                                                    && root.backend.selected_openwebui_model.length > 0
+                                                : root.backend.active_profile_id.length > 0)
+                                    onClicked: root.submitComposer()
                                 }
                             }
                         }
-                        Button {
-                            text: qsTr("Cancel edit")
-                            visible: root.backend.edit_source_message_id.length > 0
-                            onClicked: {
-                                root.backend.edit_source_message_id = ""
-                                root.backend.edit_draft = ""
-                                composer.clear()
-                            }
-                        }
-                        Button {
-                            text: qsTr("Stop")
-                            visible: root.backend.busy && root.backend.can_cancel
-                            onClicked: root.backend.cancelGeneration()
-                        }
-                        Button {
-                            text: root.backend.edit_source_message_id.length > 0
-                                ? qsTr("Resubmit")
-                                : qsTr("Send")
-                            enabled: !root.backend.busy
-                                && root.backend.active_conversation_id.length > 0
-                                && (searchToggle.checked
-                                    ? searchTogglePolicy.toggleEnabled
-                                    : inferenceRouteSelector.currentText === "Open WebUI"
-                                        ? root.backend.sync_policy === "Synced"
-                                            && root.backend.active_openwebui_instance_id.length > 0
-                                            && root.backend.selected_openwebui_model.length > 0
-                                        : root.backend.active_profile_id.length > 0)
-                            onClicked: {
-                                root.persistActiveComposerDraft()
-                                root.backend.sendMessage(
-                                    composer.text,
-                                    searchToggle.checked,
-                                    inferenceRouteSelector.currentText === "Open WebUI",
-                                    false)
-                            }
-                        }
+                        Behavior on border.color { ColorAnimation { duration: 120 } }
                     }
+
                     Label {
                         Layout.fillWidth: true
-                        text: qsTr("%1 sends · Shift+Enter inserts a line")
+                        text: qsTr("%1 sends · Shift+Enter inserts a line · %2 new chat")
                             .arg(actionRegistry.bindingText("send"))
+                            .arg(actionRegistry.bindingText("new-conversation"))
                         color: root.themeMuted
-                        font.pixelSize: 12
+                        font.pixelSize: root.fontSmall
                     }
                 }
             }
@@ -1328,7 +1627,7 @@ ApplicationWindow {
                         Label {
                             text: qsTr("Settings")
                             color: root.themeForeground
-                            font.pixelSize: 22
+                            font.pixelSize: root.fontDisplay
                             font.weight: Font.DemiBold
                         }
 
@@ -1345,8 +1644,9 @@ ApplicationWindow {
                                         text: qsTr("Layout density")
                                         color: root.themeForeground
                                     }
-                                    ComboBox {
+                                    OComboBox {
                                         id: densitySelector
+                                        theme: root.appTheme
                                         model: [qsTr("Comfortable"), qsTr("Compact")]
                                         currentIndex: savedSettings.uiDensity === "compact" ? 1 : 0
                                         onActivated: root.setUiDensity(
@@ -1368,7 +1668,8 @@ ApplicationWindow {
                             ColumnLayout {
                                 anchors.fill: parent
                                 spacing: uiMetrics.spacing(8)
-                                CheckBox {
+                                OCheckBox {
+                                    theme: root.appTheme
                                     text: qsTr("Expand reasoning by default")
                                     checked: savedSettings.expandReasoningByDefault
                                     onToggled: savedSettings.expandReasoningByDefault = checked
@@ -1404,8 +1705,9 @@ ApplicationWindow {
                                             color: root.themeForeground
                                             wrapMode: Text.Wrap
                                         }
-                                        TextField {
+                                        OTextField {
                                             id: shortcutBindingField
+                                            theme: root.appTheme
                                             Layout.fillWidth: true
                                             text: actionRegistry.bindingText(modelData.id)
                                             Accessible.name: qsTr("Shortcut for ") + modelData.label
@@ -1434,7 +1736,9 @@ ApplicationWindow {
                                                 }
                                             }
                                         }
-                                        Button {
+                                        OButton {
+                                            theme: root.appTheme
+                                            flat: true
                                             text: root.recordingShortcutActionId === modelData.id
                                                 ? qsTr("Press a key…") : qsTr("Record")
                                             Accessible.name: qsTr("Record shortcut for ") + modelData.label
@@ -1443,7 +1747,9 @@ ApplicationWindow {
                                                 shortcutBindingField.forceActiveFocus()
                                             }
                                         }
-                                        Button {
+                                        OButton {
+                                            theme: root.appTheme
+                                            flat: true
                                             text: qsTr("Reset")
                                             Accessible.name: qsTr("Reset shortcut for ") + modelData.label
                                             onClicked: {
@@ -1455,7 +1761,9 @@ ApplicationWindow {
                                     }
                                 }
                                 RowLayout {
-                                    Button {
+                                    OButton {
+                                        theme: root.appTheme
+                                        flat: true
                                         text: qsTr("Reset all shortcuts")
                                         onClicked: actionRegistry.resetAll()
                                     }
@@ -1475,8 +1783,9 @@ ApplicationWindow {
                             title: qsTr("Omarchy integration")
                             ColumnLayout {
                                 anchors.fill: parent
-                                CheckBox {
+                                OCheckBox {
                                     id: barClickRestoresFloatingCheckBox
+                                    theme: root.appTheme
                                     Layout.fillWidth: true
                                     text: qsTr("Bar icon returns a popped-out window to floating mode")
                                     checked: savedSettings.barClickRestoresFloating
@@ -1499,8 +1808,9 @@ ApplicationWindow {
                             title: qsTr("Conversation privacy")
                             ColumnLayout {
                                 anchors.fill: parent
-                                ComboBox {
+                                OComboBox {
                                     id: syncPolicySelector
+                                    theme: root.appTheme
                                     Layout.fillWidth: true
                                     model: [qsTr("Local Only"), qsTr("Synced"), qsTr("Temporary")]
                                     currentIndex: root.backend.sync_policy === "Synced" ? 1
@@ -1526,7 +1836,8 @@ ApplicationWindow {
                                     color: root.themeMuted
                                     wrapMode: Text.Wrap
                                 }
-                                Button {
+                                OButton {
+                                    theme: root.appTheme
                                     Layout.fillWidth: true
                                     visible: root.backend.sync_status === "Conflict"
                                         && root.backend.active_conversation_id.length > 0
@@ -1537,7 +1848,8 @@ ApplicationWindow {
                                         conflictRecoveryConfirmation.open()
                                     }
                                 }
-                                Button {
+                                OButton {
+                                    theme: root.appTheme
                                     Layout.fillWidth: true
                                     visible: root.backend.sync_status === "Remote deleted"
                                         && root.backend.active_conversation_id.length > 0
@@ -1546,7 +1858,8 @@ ApplicationWindow {
                                     onClicked: root.backend.restoreRemoteDeletedConversation(
                                         root.backend.active_conversation_id)
                                 }
-                                Button {
+                                OButton {
+                                    theme: root.appTheme
                                     Layout.fillWidth: true
                                     visible: root.backend.sync_status === "Remote deleted"
                                         && root.backend.active_conversation_id.length > 0
@@ -1566,28 +1879,32 @@ ApplicationWindow {
                             title: qsTr("Inference provider")
                             ColumnLayout {
                                 anchors.fill: parent
-                                TextField {
+                                OTextField {
                                     id: providerNameInput
+                                    theme: root.appTheme
                                     Layout.fillWidth: true
                                     placeholderText: qsTr("Provider name")
                                     text: root.backend.provider_name
                                     onTextEdited: root.backend.provider_name = text
                                 }
-                                TextField {
+                                OTextField {
                                     id: providerBaseUrlInput
+                                    theme: root.appTheme
                                     Layout.fillWidth: true
                                     placeholderText: qsTr("OpenAI-compatible base URL")
                                     text: root.backend.provider_base_url
                                     onTextEdited: root.backend.provider_base_url = text
                                 }
-                                TextField {
+                                OTextField {
                                     id: modelInput
+                                    theme: root.appTheme
                                     Layout.fillWidth: true
                                     placeholderText: qsTr("Default model ID")
                                     text: root.backend.selected_model
                                     onTextEdited: root.backend.selected_model = text
                                 }
-                                ComboBox {
+                                OComboBox {
+                                    theme: root.appTheme
                                     Layout.fillWidth: true
                                     visible: root.backend.model_names.length > 0
                                     model: root.backend.model_names
@@ -1596,13 +1913,16 @@ ApplicationWindow {
                                         root.backend.selected_model = currentText
                                     }
                                 }
-                                TextField {
+                                OTextField {
                                     id: apiKeyInput
+                                    theme: root.appTheme
                                     Layout.fillWidth: true
                                     placeholderText: qsTr("API key (stored in Secret Service)")
                                     echoMode: TextInput.Password
                                 }
-                                Button {
+                                OButton {
+                                    theme: root.appTheme
+                                    bordered: true
                                     Layout.fillWidth: true
                                     text: qsTr("Save and discover models")
                                     enabled: !root.backend.busy
@@ -1623,8 +1943,9 @@ ApplicationWindow {
                             title: qsTr("Open WebUI sync")
                             ColumnLayout {
                                 anchors.fill: parent
-                                ComboBox {
+                                OComboBox {
                                     id: syncInstanceSelector
+                                    theme: root.appTheme
                                     Layout.fillWidth: true
                                     visible: root.backend.openwebui_instance_names.length > 0
                                     model: root.backend.openwebui_instance_names
@@ -1641,40 +1962,47 @@ ApplicationWindow {
                                         searchToggle.checked = false
                                     }
                                 }
-                                TextField {
+                                OTextField {
                                     id: syncInstanceName
+                                    theme: root.appTheme
                                     Layout.fillWidth: true
                                     placeholderText: qsTr("Instance name")
                                     text: root.backend.openwebui_instance_name
                                     onTextEdited: root.backend.openwebui_instance_name = text
                                 }
-                                TextField {
+                                OTextField {
                                     id: syncBaseUrl
+                                    theme: root.appTheme
                                     Layout.fillWidth: true
                                     placeholderText: qsTr("Open WebUI URL")
                                     text: root.backend.openwebui_base_url
                                     onTextEdited: root.backend.openwebui_base_url = text
                                 }
-                                ComboBox {
+                                OComboBox {
                                     id: syncAuthMode
+                                    theme: root.appTheme
                                     Layout.fillWidth: true
                                     model: [qsTr("API key"), qsTr("Password")]
                                 }
-                                TextField {
+                                OTextField {
                                     id: syncEmail
+                                    theme: root.appTheme
                                     Layout.fillWidth: true
                                     visible: syncAuthMode.currentText === "Password"
                                     placeholderText: qsTr("Account email")
                                 }
-                                TextField {
+                                OTextField {
                                     id: syncSecret
+                                    theme: root.appTheme
                                     Layout.fillWidth: true
                                     placeholderText: syncAuthMode.currentText === "Password"
                                         ? qsTr("Account password (stored in Secret Service)")
                                         : qsTr("API key (stored in Secret Service)")
                                     echoMode: TextInput.Password
                                 }
-                                Button {
+                                OButton {
+                                    theme: root.appTheme
+                                    bordered: true
                                     Layout.fillWidth: true
                                     text: qsTr("Save and connect")
                                     enabled: !root.backend.busy
@@ -1711,7 +2039,11 @@ ApplicationWindow {
         function onActive_profile_idChanged() { root.completeSmokeWhenReady() }
         function onModel_namesChanged() { root.completeSmokeWhenReady() }
         function onMessage_linesChanged() { root.completeSmokeWhenReady() }
-        function onBusyChanged() { root.completeSmokeWhenReady() }
+        function onBusyChanged() {
+            root.completeSmokeWhenReady()
+            if (!root.backend.busy)
+                Qt.callLater(root.focusComposerWhenReady)
+        }
         function onSync_policyChanged() { if (root.backend.sync_policy !== "Synced") searchToggle.checked = false }
         function onWeb_search_availableChanged() {
             if (root.backend.web_search_capability_known
@@ -1743,6 +2075,15 @@ ApplicationWindow {
 
     onClosing: root.persistActiveComposerDraft()
 
+    // The empty window opens ready to type: focus the composer as soon as the
+    // first history load finishes (or fails), unless a view that owns focus
+    // (history, settings) is open.
+    function focusComposerWhenReady() {
+        if (!chatMode.chatVisible || root.backend.busy)
+            return
+        composer.forceActiveFocus()
+    }
+
     function initializeApplication() {
         try {
             const persistedShortcuts = JSON.parse(savedSettings.shortcutOverrides)
@@ -1771,7 +2112,8 @@ ApplicationWindow {
         if (Qt.application.arguments.includes("--smoke-presentation"))
             return
         root.backend.loadOpenWebUiSettings()
-        if (Qt.application.arguments.includes("--smoke-test")) {
+        if (Qt.application.arguments.includes("--smoke-test")
+                && !Qt.application.arguments.includes("--smoke-draft-send")) {
             root.backend.createConversation("Smoke conversation")
         } else {
             root.backend.loadConversations()

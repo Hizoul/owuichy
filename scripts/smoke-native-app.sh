@@ -18,7 +18,7 @@ test_data="$(mktemp -d)"
 trap 'rm -rf "$test_data"' EXIT
 export XDG_CONFIG_HOME="$test_data/config"
 QMAKE="$qmake_path" cargo build --manifest-path "$repo_root/Cargo.toml" -p owuichy
-binary="$repo_root/target/debug/owuichy"
+binary="${CARGO_TARGET_DIR:-$repo_root/target}/debug/owuichy"
 
 presentation_output="$(XDG_DATA_HOME="$test_data" OWUICHY_PRESENTATION=omarchy \
     OWUICHY_SMOKE_TEST=1 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
@@ -91,6 +91,20 @@ for defaults_mode in configured unconfigured; do
         exit 1
     fi
 done
+
+# A message sent from the empty startup draft must create the conversation:
+# no "New conversation" row is written on launch, and the first send makes one.
+# Its own data dir: it saves a provider profile, and the scenario below counts
+# the profiles written to the shared one.
+draft_data="$(mktemp -d)"
+trap 'rm -rf "$test_data" "$draft_data"' EXIT
+draft_output="$(XDG_DATA_HOME="$draft_data" OWUICHY_SMOKE_TEST=1 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+    timeout 15s "$binary" --smoke-draft-send 2>&1)"
+printf '%s\n' "$draft_output"
+if [[ "$draft_output" != *DRAFT_SEND_READY* ]]; then
+    printf 'sending from the empty startup draft did not create a conversation\n' >&2
+    exit 1
+fi
 
 smoke_output="$(XDG_DATA_HOME="$test_data" OWUICHY_SMOKE_TEST=1 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
     timeout 10s "$binary" --smoke-test 2>&1)"

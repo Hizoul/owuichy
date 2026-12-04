@@ -10,6 +10,9 @@ Item {
     property color mutedColor: "#aeb6c4"
     property color accentColor: "#8ab4ff"
     property color surfaceColor: "#20242b"
+    // Omarchy control tokens (OTheme); the color properties above stay as
+    // the standalone/test fallback.
+    property var theme: null
     property bool shortcutEnabled: true
     property string shortcutSequence: "?"
     property var shortcuts: [
@@ -79,10 +82,10 @@ Item {
             Overlay.overlay ? Overlay.overlay.height - 48 : 560))
         padding: 14
         background: Rectangle {
-            radius: 12
-            color: root.surfaceColor
+            radius: root.theme ? root.theme.cornerRadius : 0
+            color: root.theme ? root.theme.popupBackground : root.surfaceColor
             border.width: 1
-            border.color: root.accentColor
+            border.color: root.theme ? root.theme.popupBorder : root.accentColor
         }
 
         onOpened: Qt.callLater(function() { searchField.forceActiveFocus() })
@@ -97,19 +100,21 @@ Item {
                     Layout.fillWidth: true
                     text: qsTr("Keyboard shortcuts")
                     color: root.foreground
-                    font.pixelSize: 16
+                    font.family: root.theme ? root.theme.fontFamily : font.family
+                    font.pixelSize: root.theme ? root.theme.fontHeading : 16
                     font.bold: true
                 }
                 Text {
                     text: qsTr("Esc to close")
                     color: root.mutedColor
-                    font.pixelSize: 12
+                    font.pixelSize: root.theme ? root.theme.fontSmall : 12
                 }
             }
 
-            TextField {
+            OTextField {
                 id: searchField
                 objectName: "keyboardShortcutSearch"
+                theme: root.theme
                 Layout.fillWidth: true
                 placeholderText: qsTr("Search shortcuts…")
                 Accessible.name: qsTr("Search keyboard shortcuts")
@@ -166,10 +171,11 @@ Item {
                         root.activateSelected()
                     }
                     background: Rectangle {
-                        radius: 6
+                        radius: root.theme ? root.theme.cornerRadius : 0
                         color: parent.highlighted || parent.activeFocus
-                            ? Qt.rgba(root.accentColor.r, root.accentColor.g,
-                                      root.accentColor.b, 0.18)
+                            ? (root.theme ? root.theme.selectedFill
+                                          : Qt.rgba(root.accentColor.r, root.accentColor.g,
+                                                    root.accentColor.b, 0.18))
                             : "transparent"
                     }
                     contentItem: ColumnLayout {
@@ -183,7 +189,7 @@ Item {
                                         || root.filteredActions[index - 1].group !== modelData.group)
                                 text: modelData.group
                                 color: root.mutedColor
-                                font.pixelSize: 11
+                                font.pixelSize: root.theme ? root.theme.fontSmall : 11
                                 font.bold: true
                             }
                             RowLayout {
@@ -205,7 +211,7 @@ Item {
                             visible: !modelData.enabled && modelData.reason.length > 0
                             text: modelData.reason
                             color: root.mutedColor
-                            font.pixelSize: 11
+                            font.pixelSize: root.theme ? root.theme.fontSmall : 11
                             elide: Text.ElideRight
                         }
                     }
