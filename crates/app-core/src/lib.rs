@@ -7,12 +7,8 @@ use owuichy_openwebui_protocol::{
     validate_openwebui_chat_readback, OpenWebUiAuth, OpenWebUiCapabilities, OpenWebUiClient,
     OpenWebUiCompletionRequest, OpenWebUiCompletionStream, OpenWebUiError,
 };
-use owuichy_provider_openai::{
-    ChatStream, ModelInfo, OpenAICompatibleProvider, ProviderError,
-};
-use owuichy_secret_storage::{
-    CredentialId, KeyringSecretStore, SecretStorageError, SecretValue,
-};
+use owuichy_provider_openai::{ChatStream, ModelInfo, OpenAICompatibleProvider, ProviderError};
+use owuichy_secret_storage::{CredentialId, KeyringSecretStore, SecretStorageError, SecretValue};
 use owuichy_storage::{
     ConversationSearchResult, ConversationSummary, IncomingRemoteDeletion, OpenWebUiAuthMode,
     OpenWebUiInstance, ProviderProfile, SqliteRepository, StorageError, SyncObjectType,
@@ -1139,7 +1135,10 @@ impl AppCore {
         run: &mut OpenWebUiReconcileRun,
         max_chats: usize,
     ) -> Result<(), AppCoreError> {
-        let end = run.remote_chat_ids.len().min(run.next.saturating_add(max_chats));
+        let end = run
+            .remote_chat_ids
+            .len()
+            .min(run.next.saturating_add(max_chats));
         let remote_chat_ids = run.remote_chat_ids[run.next..end].to_vec();
         let instance_id = run.instance_id;
         let instance_key = run.instance_key.clone();
@@ -1248,10 +1247,10 @@ impl AppCore {
                             if base_updated_at == Some(*listed)
                                 && observed_at_ms / 1000 > listed.saturating_add(1)
                             {
-                                if self
-                                    .repository
-                                    .clear_incoming_remote_deletion(&instance_key, conversation.id)?
-                                {
+                                if self.repository.clear_incoming_remote_deletion(
+                                    &instance_key,
+                                    conversation.id,
+                                )? {
                                     reconciled.push(conversation);
                                 }
                                 skipped += 1;

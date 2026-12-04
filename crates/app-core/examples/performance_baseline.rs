@@ -3,9 +3,7 @@ use conversation_model::{
 };
 use owuichy_app_core::AppCore;
 use owuichy_secret_storage::CredentialId;
-use owuichy_storage::{
-    OpenWebUiAuthMode, OpenWebUiInstance, SqliteRepository, SyncQueueState,
-};
+use owuichy_storage::{OpenWebUiAuthMode, OpenWebUiInstance, SqliteRepository, SyncQueueState};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use uuid::Uuid;

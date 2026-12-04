@@ -293,10 +293,8 @@ fn legacy_database_migrates_message_remote_mappings_column() {
 
 #[test]
 fn legacy_sync_queue_migrates_remote_create_started_marker() {
-    let path = std::env::temp_dir().join(format!(
-        "owuichy-queue-legacy-{}.sqlite3",
-        Uuid::new_v4()
-    ));
+    let path =
+        std::env::temp_dir().join(format!("owuichy-queue-legacy-{}.sqlite3", Uuid::new_v4()));
     let _cleanup = TemporaryDatabase(path.clone());
     {
         let connection = rusqlite::Connection::open(&path).unwrap();

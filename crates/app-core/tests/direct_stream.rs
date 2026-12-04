@@ -3,9 +3,7 @@ use futures_util::StreamExt;
 use owuichy_app_core::AppCore;
 use owuichy_provider_openai::ChatDelta;
 use owuichy_secret_storage::CredentialId;
-use owuichy_storage::{
-    OpenWebUiAuthMode, OpenWebUiInstance, SqliteRepository, SyncQueueState,
-};
+use owuichy_storage::{OpenWebUiAuthMode, OpenWebUiInstance, SqliteRepository, SyncQueueState};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;

@@ -23,8 +23,7 @@ fn main() -> ExitCode {
     if let Some(mut app) = app.as_mut() {
         app.as_mut()
             .set_organization_name(&QString::from("Omarchy"));
-        app.as_mut()
-            .set_application_name(&QString::from("Owuichy"));
+        app.as_mut().set_application_name(&QString::from("Owuichy"));
     } else {
         eprintln!("Cannot launch Owuichy: native application initialization failed");
         return ExitCode::FAILURE;
