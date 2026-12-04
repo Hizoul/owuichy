@@ -1518,20 +1518,26 @@ ApplicationWindow {
                                         root.backend.selected_openwebui_model)
                                     onActivated: root.backend.selected_openwebui_model = currentText
                                 }
-                                Item { Layout.fillWidth: true }
+                                // Fills the free width and shrinks (elides) before it can
+                                // widen the composer. Only the Open WebUI route needs a
+                                // hint here: it explains a disabled Send. The Search
+                                // checkbox explains itself in its tooltip.
                                 Label {
-                                    Layout.maximumWidth: 360
-                                    text: inferenceRouteSelector.currentText === "Open WebUI"
-                                        ? qsTr("Needs a Synced conversation and a model")
-                                        : qsTr("Needs Synced policy and Web Search")
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    horizontalAlignment: Text.AlignRight
+                                    text: qsTr("Needs a Synced conversation and a model")
                                     color: root.themeUrgent
                                     font.pixelSize: root.fontSmall
                                     elide: Text.ElideRight
                                     visible: root.backend.active_conversation_id.length > 0
-                                        && (inferenceRouteSelector.currentText === "Open WebUI"
-                                            ? root.backend.sync_policy !== "Synced"
-                                                || root.backend.selected_openwebui_model.length === 0
-                                            : !searchToggle.enabled)
+                                        && inferenceRouteSelector.currentText === "Open WebUI"
+                                        && (root.backend.sync_policy !== "Synced"
+                                            || root.backend.selected_openwebui_model.length === 0)
+                                }
+                                Item {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
                                 }
                             }
 

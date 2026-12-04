@@ -255,6 +255,9 @@ FocusScope {
 
         delegate: ItemDelegate {
             id: messageRow
+            // Hover reveals the row's actions and outline; do not depend on
+            // the platform style's default for hover effects.
+            hoverEnabled: true
             required property int index
             required property string modelData
             readonly property var reasoningParts: root.splitReasoning(modelData)
@@ -284,9 +287,12 @@ FocusScope {
             }
             onClicked: messageList.currentIndex = index
             background: Rectangle {
-                radius: 0
-                color: messageRow.hovered && !messageRow.isStreamingMessage
-                       ? (root.theme ? root.theme.hoverFill : "transparent") : "transparent"
+                radius: root.theme ? root.theme.cornerRadius : 0
+                // No hover fill: a grey wash behind prose reads as a selection.
+                // Hover is a thin accent outline instead (theme-driven).
+                color: "transparent"
+                border.width: messageRow.hovered && !messageRow.isStreamingMessage ? 1 : 0
+                border.color: root.accent
                 // Keyboard cursor: an accent bar on the left edge rather than a
                 // full frame, so a focused message reads as a cursor not a card.
                 Rectangle {

@@ -160,6 +160,28 @@ Rectangle {
                    "keyboard focus on a message row should reveal its actions")
         }
 
+        function test_hoveringAMessageDrawsAnAccentOutlineAndNeverAFill() {
+            transcript.listView.currentIndex = 0
+            afterTranscript.forceActiveFocus()
+            wait(0)
+            const row = transcript.listView.itemAtIndex(1)
+            compare(row.background.border.width, 0, "no outline while the pointer is elsewhere")
+
+            mouseMove(row, row.width / 2, row.height / 2)
+            wait(30)
+            verify(row.hovered, "the pointer is over the row")
+            compare(row.background.border.width, 1)
+            compare(row.background.border.color, transcript.accent,
+                    "the outline follows the theme accent")
+            compare(row.background.color.a, 0,
+                    "hover must not paint a grey wash behind the message")
+
+            mouseMove(afterTranscript, 5, 5)
+            wait(30)
+            verify(!row.hovered)
+            compare(row.background.border.width, 0, "the outline goes away on leave")
+        }
+
         function test_copyAnswerActionIsAvailableOnlyOnAnInteractiveAssistantRow() {
             transcript.messageRoles = ["assistant"]
             transcript.messageLines = ["<p>Complete answer</p>"]
