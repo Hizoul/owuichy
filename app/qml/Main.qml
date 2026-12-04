@@ -937,7 +937,8 @@ ApplicationWindow {
                 }
                 Item { Layout.fillWidth: true }
                 Label {
-                    Layout.maximumWidth: 460
+                    // Never let a long status push the actions off-screen.
+                    Layout.maximumWidth: Math.min(420, root.width * 0.45)
                     text: root.backend.presentation_error.length > 0
                         ? root.backend.presentation_error : root.backend.status
                     color: root.backend.presentation_error.length > 0
@@ -1057,6 +1058,9 @@ ApplicationWindow {
                         conversationIds: root.backend.conversation_ids
                         syncStates: root.backend.conversation_sync_states
                         snippets: root.backend.conversation_snippets
+                        updatedAt: root.backend.conversation_updated_at
+                        timeFormat: TimeFormat {}
+                        theme: root.appTheme
                         upShortcuts: actionRegistry.sequencesFor("list-up")
                         downShortcuts: actionRegistry.sequencesFor("list-down")
                         activeConversationId: root.backend.active_conversation_id
@@ -1266,10 +1270,7 @@ ApplicationWindow {
                                 horizontalAlignment: Text.AlignHCenter
                                 wrapMode: Text.Wrap
                                 text: root.backend.active_profile_id.length > 0
-                                       ? qsTr("Type below · %1 sends · %2 opens history · %3 lists every shortcut")
-                                         .arg(actionRegistry.bindingText("send"))
-                                         .arg(actionRegistry.bindingText("focus-search"))
-                                         .arg(actionRegistry.bindingText("show-palette"))
+                                       ? qsTr("Type below. The keys at the bottom of the window do the rest.")
                                        : qsTr("Add a provider under Settings before the first message.")
                                 color: root.themeMuted
                                 font.pixelSize: root.fontBody
@@ -1592,13 +1593,17 @@ ApplicationWindow {
                         Behavior on border.color { ColorAnimation { duration: 120 } }
                     }
 
-                    Label {
+                    // Keycap legend for the main chords, always visible and
+                    // quiet, like the Omarchy bar's own hints.
+                    Row {
                         Layout.fillWidth: true
-                        text: qsTr("%1 sends · Shift+Enter inserts a line · %2 new chat")
-                            .arg(actionRegistry.bindingText("send"))
-                            .arg(actionRegistry.bindingText("new-conversation"))
-                        color: root.themeMuted
-                        font.pixelSize: root.fontSmall
+                        Layout.topMargin: theme.spaceSm
+                        spacing: theme.spaceLg
+                        KeyHint { theme: root.appTheme; key: actionRegistry.bindingText("send"); label: qsTr("send") }
+                        KeyHint { theme: root.appTheme; key: "Shift+" + actionRegistry.bindingText("send"); label: qsTr("newline") }
+                        KeyHint { theme: root.appTheme; key: actionRegistry.bindingText("focus-search"); label: qsTr("history") }
+                        KeyHint { theme: root.appTheme; key: actionRegistry.bindingText("new-conversation"); label: qsTr("new chat") }
+                        KeyHint { theme: root.appTheme; key: actionRegistry.bindingText("show-palette"); label: qsTr("all shortcuts") }
                     }
                 }
             }

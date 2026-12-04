@@ -17,6 +17,8 @@ fn main() {
             .qml_file("qml/UiMetrics.qml")
             .qml_file("qml/ThemeSurfaces.qml")
             .qml_file("qml/OTheme.qml")
+            .qml_file("qml/TimeFormat.qml")
+            .qml_file("qml/KeyHint.qml")
             .qml_file("qml/OButton.qml")
             .qml_file("qml/OTextField.qml")
             .qml_file("qml/OTextArea.qml")

@@ -488,6 +488,7 @@ pub mod qobject {
         #[qproperty(bool, debug_smoke_test_enabled)]
         #[qproperty(QStringList, conversation_sync_states)]
         #[qproperty(QStringList, conversation_snippets)]
+        #[qproperty(QStringList, conversation_updated_at)]
         #[qproperty(bool, conversation_history_has_more)]
         #[qproperty(bool, conversation_history_loading)]
         #[qproperty(QStringList, local_search_ids)]
@@ -754,6 +755,7 @@ pub struct AppBackendRust {
     debug_smoke_test_enabled: bool,
     conversation_sync_states: QStringList,
     conversation_snippets: QStringList,
+    conversation_updated_at: QStringList,
     conversation_history_has_more: bool,
     conversation_history_loading: bool,
     local_search_ids: QStringList,
@@ -832,6 +834,7 @@ impl Default for AppBackendRust {
             ),
             conversation_sync_states: QStringList::default(),
             conversation_snippets: QStringList::default(),
+            conversation_updated_at: QStringList::default(),
             conversation_history_has_more: false,
             conversation_history_loading: false,
             local_search_ids: QStringList::default(),
@@ -1185,12 +1188,17 @@ impl qobject::AppBackend {
                     .iter()
                     .map(|conversation| conversation_snippet(&app, conversation.id))
                     .collect::<Vec<_>>();
+                let updated_at = conversations
+                    .iter()
+                    .map(|conversation| conversation.updated_at_ms.to_string())
+                    .collect::<Vec<_>>();
                 Ok::<_, String>((
                     app,
                     titles,
                     ids,
                     states,
                     snippets,
+                    updated_at,
                     profiles.into_iter().next(),
                     title_refresh_targets,
                     history_has_more,
@@ -1203,6 +1211,7 @@ impl qobject::AppBackend {
                 ids,
                 states,
                 snippets,
+                updated_at,
                 profile,
                 title_refresh_targets,
                 history_has_more,
@@ -1230,6 +1239,9 @@ impl qobject::AppBackend {
                 backend
                     .as_mut()
                     .set_conversation_snippets(to_qstring_list(snippets));
+                backend.as_mut().set_conversation_updated_at(to_qstring_list(
+                    updated_at,
+                ));
                 backend
                     .as_mut()
                     .set_conversation_history_has_more(history_has_more);
@@ -1400,6 +1412,7 @@ impl qobject::AppBackend {
                             conversation.title.clone(),
                             conversation_sync_status(&app, conversation)?,
                             conversation_snippet(&app, conversation.id),
+                            conversation.updated_at_ms.to_string(),
                         ))
                     })
                     .collect::<Result<Vec<_>, String>>()?;
@@ -2158,6 +2171,10 @@ impl qobject::AppBackend {
                     ids,
                     states,
                     snippets,
+                    summaries
+                        .iter()
+                        .map(|summary| summary.updated_at_ms.to_string())
+                        .collect::<Vec<_>>(),
                     policy.to_owned(),
                     sync_status,
                 ))
@@ -2166,7 +2183,16 @@ impl qobject::AppBackend {
             let _ = qt_thread.queue(move |mut backend| {
                 backend.as_mut().set_busy(false);
                 match result {
-                    Ok((conversation_id, titles, ids, states, snippets, policy, sync_status)) => {
+                    Ok((
+                        conversation_id,
+                        titles,
+                        ids,
+                        states,
+                        snippets,
+                        updated_at,
+                        policy,
+                        sync_status,
+                    )) => {
                         backend
                             .as_mut()
                             .set_conversation_titles(to_qstring_list(titles));
@@ -2177,6 +2203,9 @@ impl qobject::AppBackend {
                         backend
                             .as_mut()
                             .set_conversation_snippets(to_qstring_list(snippets));
+                        backend
+                            .as_mut()
+                            .set_conversation_updated_at(to_qstring_list(updated_at));
                         backend
                             .as_mut()
                             .set_active_conversation_id(QString::from(conversation_id.as_str()));
@@ -2243,13 +2272,20 @@ impl qobject::AppBackend {
                     .iter()
                     .map(|summary| conversation_snippet(&app, summary.id))
                     .collect::<Vec<_>>();
-                Ok::<_, String>((titles, ids, snippets))
+                let updated_at = summaries
+                    .iter()
+                    .map(|summary| summary.updated_at_ms.to_string())
+                    .collect::<Vec<_>>();
+                Ok::<_, String>((titles, ids, snippets, updated_at))
             })();
 
             let _ = qt_thread.queue(move |mut backend| {
                 backend.as_mut().set_busy(false);
                 match result {
-                    Ok((titles, ids, snippets)) => {
+                    Ok((titles, ids, snippets, updated_at)) => {
+                        backend
+                            .as_mut()
+                            .set_conversation_updated_at(to_qstring_list(updated_at));
                         backend
                             .as_mut()
                             .set_conversation_titles(to_qstring_list(titles));
@@ -3715,10 +3751,12 @@ struct ConversationListSnapshot {
     ids: Vec<String>,
     states: Vec<String>,
     snippets: Vec<String>,
+    /// `updated_at_ms` per conversation, for relative timestamps in the list.
+    updated_at: Vec<String>,
     history_has_more: bool,
 }
 
-type ConversationRow = (String, String, String, String);
+type ConversationRow = (String, String, String, String, String);
 
 /// Plain-text preview of a conversation's latest assistant answer on its active branch.
 /// Returns an empty string when the conversation cannot be loaded or has no answer yet.
@@ -3756,7 +3794,11 @@ fn conversation_rows_from_backend(backend: &qobject::AppBackend) -> Vec<Conversa
         .enumerate()
         .map(|(index, ((title, id), state))| {
             let snippet = snippets.get(index).cloned().unwrap_or_default();
-            (id, title, state, snippet)
+            let updated = qstring_list_to_vec(backend.conversation_updated_at())
+                .get(index)
+                .cloned()
+                .unwrap_or_default();
+            (id, title, state, snippet, updated)
         })
         .collect()
 }
@@ -3772,6 +3814,11 @@ fn set_conversation_rows(mut backend: Pin<&mut qobject::AppBackend>, rows: Vec<C
         .as_mut()
         .set_conversation_sync_states(to_qstring_list(
             rows.iter().map(|row| row.2.clone()).collect(),
+        ));
+    backend
+        .as_mut()
+        .set_conversation_updated_at(to_qstring_list(
+            rows.iter().map(|row| row.4.clone()).collect(),
         ));
     backend
         .as_mut()
@@ -3807,11 +3854,16 @@ fn conversation_list_snapshot(app: &AppCore) -> Result<ConversationListSnapshot,
         .iter()
         .map(|conversation| conversation_snippet(app, conversation.id))
         .collect();
+    let updated_at = conversations
+        .iter()
+        .map(|conversation| conversation.updated_at_ms.to_string())
+        .collect();
     Ok(ConversationListSnapshot {
         titles,
         ids,
         states,
         snippets,
+        updated_at,
         history_has_more,
     })
 }
@@ -3828,7 +3880,8 @@ fn apply_conversation_list_snapshot(
         .zip(snapshot.titles)
         .zip(snapshot.states)
         .zip(snapshot.snippets)
-        .map(|(((id, title), state), snippet)| (id, title, state, snippet))
+        .zip(snapshot.updated_at)
+        .map(|((((id, title), state), snippet), updated)| (id, title, state, snippet, updated))
         .collect::<Vec<_>>();
     let merged = merge_conversation_rows(
         incoming,
@@ -4868,79 +4921,51 @@ mod tests {
         assert!(matches!(event, StreamWait::Deadline));
     }
 
+    /// Owned conversation rows from compact literals (id, title, state,
+    /// snippet, updated-at).
+    fn rows(literals: &[[&str; 5]]) -> Vec<super::ConversationRow> {
+        literals
+            .iter()
+            .map(|row| {
+                (
+                    row[0].to_owned(),
+                    row[1].to_owned(),
+                    row[2].to_owned(),
+                    row[3].to_owned(),
+                    row[4].to_owned(),
+                )
+            })
+            .collect()
+    }
+
     #[test]
     fn refreshed_history_rows_update_values_and_precede_preserved_older_rows() {
         let merged = merge_conversation_rows(
-            vec![
-                (
-                    "recent".into(),
-                    "Fresh title".into(),
-                    "Synced".into(),
-                    "Fresh".into(),
-                ),
-                (
-                    "new".into(),
-                    "New chat".into(),
-                    "Local Only".into(),
-                    String::new(),
-                ),
-            ],
-            vec![
-                (
-                    "recent".into(),
-                    "Stale title".into(),
-                    "Pending".into(),
-                    "Stale".into(),
-                ),
-                (
-                    "older".into(),
-                    "Older chat".into(),
-                    "Conflict".into(),
-                    "Old".into(),
-                ),
-            ],
+            rows(&[
+                ["recent", "Fresh title", "Synced", "Fresh", "2"],
+                ["new", "New chat", "Local Only", "", "1"],
+            ]),
+            rows(&[
+                ["recent", "Stale title", "Pending", "Stale", "1"],
+                ["older", "Older chat", "Conflict", "Old", "0"],
+            ]),
             &[],
         );
         assert_eq!(
             merged,
-            vec![
-                (
-                    "recent".into(),
-                    "Fresh title".into(),
-                    "Synced".into(),
-                    "Fresh".into()
-                ),
-                (
-                    "new".into(),
-                    "New chat".into(),
-                    "Local Only".into(),
-                    String::new()
-                ),
-                (
-                    "older".into(),
-                    "Older chat".into(),
-                    "Conflict".into(),
-                    "Old".into()
-                ),
-            ]
+            rows(&[
+                ["recent", "Fresh title", "Synced", "Fresh", "2"],
+                ["new", "New chat", "Local Only", "", "1"],
+                ["older", "Older chat", "Conflict", "Old", "0"],
+            ])
         );
     }
 
     #[test]
     fn refreshed_history_rows_do_not_restore_removed_conversations() {
         let merged = merge_conversation_rows(
-            vec![(
-                "recent".into(),
-                "Recent".into(),
-                "Synced".into(),
-                String::new(),
-            )],
-            vec![(
-                "deleted".into(),
-                "Deleted".into(),
-                "Pending".into(),
-                String::new(),
-            )],
+            rows(&[["recent", "Recent", "Synced", "", "3"]]),
+            rows(&[["deleted", "Deleted", "Pending", "", "2"]]),
             &["deleted".into()],
         );
         assert_eq!(merged.len(), 1);

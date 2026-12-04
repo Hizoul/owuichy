@@ -10,6 +10,9 @@ FocusScope {
     property var conversationIds: []
     property var syncStates: []
     property var snippets: []
+    // Epoch-ms strings parallel to `conversationIds`; shown as relative time.
+    property var updatedAt: []
+    property var timeFormat: null
     property var upShortcuts: ["Up", "k"]
     property var downShortcuts: ["Down", "j"]
     property string activeConversationId: ""
@@ -24,6 +27,7 @@ FocusScope {
     property color selectedFill: Qt.rgba(accent.r, accent.g, accent.b, 0.18)
     property color hoverFill: Qt.rgba(accent.r, accent.g, accent.b, 0.08)
     property color focusBorder: accent
+    property var theme: null
     readonly property alias listView: listView
 
     signal activated(string conversationId)
@@ -101,6 +105,8 @@ FocusScope {
                 root.activeConversationId === root.conversationIds[index]
             readonly property string syncState:
                 root.syncStates.length > index ? root.syncStates[index] : ""
+            readonly property string time: root.timeFormat && root.updatedAt.length > index
+                ? root.timeFormat.relative(root.updatedAt[index]) : ""
             Accessible.role: Accessible.ListItem
             Accessible.name: qsTr("Conversation: %1").arg(modelData)
                 + (syncState.length > 0 ? qsTr(". Sync status: %1").arg(syncState) : "")
@@ -161,12 +167,30 @@ FocusScope {
                             font.weight: delegateRoot.current ? Font.DemiBold : Font.Normal
                         }
                         Label {
-                            // Sync status as a quiet tag, not a trailing word.
+                            // Relative time first (scannable), then the sync
+                            // tag when the conversation is not purely local.
+                            visible: delegateRoot.time.length > 0
+                            text: delegateRoot.time
+                            color: root.muted
+                            font.pixelSize: root.metrics ? 10 : 10
+                        }
+                        Label {
                             visible: delegateRoot.syncState.length > 0
                                    && delegateRoot.syncState !== "Local Only"
                             text: delegateRoot.syncState
                             color: root.muted
                             font.pixelSize: root.metrics ? 10 : 10
+                        }
+                        // Rename is F2 / double-click; the button makes it
+                        // discoverable and only shows on the hovered row.
+                        OIconButton {
+                            visible: delegateRoot.hovered && root.theme !== null
+                            width: visible ? implicitWidth : 0
+                            theme: root.theme
+                            glyph: "\u270F"
+                            label: qsTr("Rename conversation (F2)")
+                            activeFocusOnTab: false
+                            onClicked: root.renameRequested(root.conversationIds[delegateRoot.index])
                         }
                     }
                     Label {
