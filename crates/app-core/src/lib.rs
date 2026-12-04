@@ -1625,6 +1625,64 @@ impl AppCore {
         Ok(conversation)
     }
 
+    /// Deletes a conversation for good.
+    ///
+    /// A synced chat is deleted on Open WebUI first (a chat that is already gone
+    /// counts as deleted). Removing only the local copy would not stick: the next
+    /// reconcile imports every remote chat it does not know. If the remote delete
+    /// fails, the local conversation is left untouched and the error is returned.
+    /// Chats that are local-only, temporary, never uploaded, already confirmed
+    /// deleted remotely, or bound to an instance that no longer exists are
+    /// removed locally without contacting a server.
+    pub async fn delete_conversation(
+        &mut self,
+        conversation_id: ConversationId,
+    ) -> Result<(), AppCoreError> {
+        let conversation = self
+            .load_conversation(conversation_id)?
+            .ok_or(AppCoreError::ConversationNotFound(conversation_id))?;
+        if let Some((instance_key, instance_id)) = conversation
+            .sync_instance_id
+            .as_deref()
+            .filter(|_| conversation.sync_policy == SyncPolicy::Synced)
+            .and_then(|key| Some((key.to_owned(), Uuid::parse_str(key).ok()?)))
+        {
+            let remote_chat_id = conversation.remote_mappings.get(&instance_key).cloned();
+            let already_deleted_remotely = self
+                .repository
+                .load_incoming_remote_deletion(&instance_key, conversation_id)?
+                .is_some();
+            if let (Some(remote_chat_id), false) = (remote_chat_id, already_deleted_remotely) {
+                if let Some(instance) = self.repository.load_openwebui_instance(instance_id)? {
+                    let client = self.openwebui_client_for_instance(&instance)?;
+                    match client.delete_chat(&remote_chat_id).await {
+                        Ok(()) | Err(OpenWebUiError::HttpStatus { status: 404, .. }) => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+            }
+        }
+        self.delete_local_conversation(conversation_id)
+    }
+
+    /// Removes the local copy only, including its sync bookkeeping and any
+    /// in-memory temporary conversation or composer draft.
+    pub fn delete_local_conversation(
+        &mut self,
+        conversation_id: ConversationId,
+    ) -> Result<(), AppCoreError> {
+        self.repository.delete_conversation(conversation_id)?;
+        temporary_conversations()
+            .lock()
+            .expect("temporary conversation mutex poisoned")
+            .remove(&conversation_id);
+        temporary_composer_drafts()
+            .lock()
+            .expect("temporary composer draft mutex poisoned")
+            .remove(&conversation_id);
+        Ok(())
+    }
+
     pub fn remove_remote_deleted_conversation(
         &mut self,
         instance_id: Uuid,

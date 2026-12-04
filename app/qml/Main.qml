@@ -19,6 +19,10 @@ ApplicationWindow {
     property bool settingsVisible: false
     property string pendingRemoteDeletionConversationId: ""
     property string pendingRenameConversationId: ""
+    property string pendingDeleteConversationId: ""
+    property string pendingDeleteTitle: ""
+    // True when deleting also removes the chat from the Open WebUI server.
+    property bool pendingDeleteRemote: false
     property string recordingShortcutActionId: ""
     property bool shortcutSettingsLoaded: false
     ChatDetailMode {
@@ -198,7 +202,7 @@ ApplicationWindow {
             if (definition.id === "new-conversation") {
                 enabled = !backend.busy && backend.openwebui_settings_loaded
                 reason = enabled ? "" : qsTr("Wait for the current operation to finish")
-            } else if (definition.id === "rename") {
+            } else if (definition.id === "rename" || definition.id === "delete-conversation") {
                 enabled = !backend.busy && root.cursorConversationId().length > 0
                 reason = enabled ? "" : qsTr("Select a conversation first")
             } else if (definition.id === "attach") {
@@ -272,6 +276,7 @@ ApplicationWindow {
         case "focus-list": root.focusConversationListOrResults(); break
         case "new-conversation": root.createNewConversation(); break
         case "rename": root.openRenameDialog(root.cursorConversationId()); break
+        case "delete-conversation": root.openDeleteDialog(root.cursorConversationId()); break
         case "attach": textAttachmentDialog.open(); break
         case "edit-message":
             if (paletteActions.find(function(item) { return item.id === actionId }).enabled)
@@ -342,6 +347,18 @@ ApplicationWindow {
         renameConversationDialog.open()
     }
 
+    function openDeleteDialog(conversationId) {
+        if (!conversationId || conversationId.length === 0 || root.backend.busy)
+            return
+        const index = root.backend.conversation_ids.indexOf(conversationId)
+        const state = index >= 0 ? root.backend.conversation_sync_states[index] : ""
+        pendingDeleteConversationId = conversationId
+        pendingDeleteTitle = index >= 0 ? root.backend.conversation_titles[index] : ""
+        // Every state except these means a chat exists on the server too.
+        pendingDeleteRemote = ["", "Local Only", "Temporary", "Remote deleted"].indexOf(state) < 0
+        deleteConversationConfirmation.open()
+    }
+
     function submitComposer() {
         if (root.backend.busy || composer.text.trim().length === 0)
             return
@@ -355,6 +372,8 @@ ApplicationWindow {
             keyboardShortcutHelp.popup.close()
         else if (textAttachmentDialog.visible)
             textAttachmentDialog.close()
+        else if (deleteConversationConfirmation.visible)
+            deleteConversationConfirmation.reject()
         else if (remoteDeletionRemovalConfirmation.visible)
             remoteDeletionRemovalConfirmation.reject()
         else if (conflictRecoveryConfirmation.visible)
@@ -456,6 +475,14 @@ ApplicationWindow {
     }
 
     Shortcut {
+        sequence: actionRegistry.sequencesFor("delete-conversation")[0] || ""
+        context: Qt.WindowShortcut
+        enabled: !keyboardShortcutHelp.popup.visible && !root.settingsVisible
+            && root.backend.active_conversation_id.length > 0
+        onActivated: root.openDeleteDialog(root.cursorConversationId())
+    }
+
+    Shortcut {
         sequence: actionRegistry.sequencesFor("settings")[0] || ""
         context: Qt.WindowShortcut
         // Ctrl+, is never an editing chord, so it stays available while the
@@ -486,7 +513,8 @@ ApplicationWindow {
         overlayOpen: keyboardShortcutHelp.popup.visible || textAttachmentDialog.visible
             || renameConversationDialog.visible || temporaryPolicyConfirmation.visible
             || conflictRecoveryConfirmation.visible
-            || remoteDeletionRemovalConfirmation.visible || chatMode.historyFullScreen
+            || remoteDeletionRemovalConfirmation.visible
+            || deleteConversationConfirmation.visible || chatMode.historyFullScreen
         editorFocused: keyboardShortcutHelp.editorFocused
         busy: root.backend.busy
         canStop: root.backend.can_cancel
@@ -693,11 +721,63 @@ ApplicationWindow {
         border.color: theme.popupBorder
     }
 
+    // OK/Cancel row built from the themed buttons (the stock DialogButtonBox
+    // would bring back Fusion chrome). `destructive` marks irreversible actions.
+    component ThemedDialogFooter: DialogButtonBox {
+        id: footerBox
+        property string acceptText: qsTr("OK")
+        property bool destructive: false
+        background: Item {}
+        spacing: theme.spaceMd
+        padding: theme.spaceLg
+        // `parent` inside a DialogButtonBox child is its content item, and an
+        // unqualified `theme` would bind to the button's own property, so both
+        // go through explicit references.
+        OButton {
+            theme: root.appTheme
+            primary: !footerBox.destructive
+            bordered: footerBox.destructive
+            destructive: footerBox.destructive
+            text: footerBox.acceptText
+            DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+        }
+        OButton {
+            theme: root.appTheme
+            bordered: true
+            text: qsTr("Cancel")
+            DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+        }
+    }
+
+    Dialog {
+        id: deleteConversationConfirmation
+        anchors.centerIn: Overlay.overlay
+        implicitWidth: 440
+        title: qsTr("Delete conversation?")
+        background: ThemedDialogBackground {}
+        modal: true
+        footer: ThemedDialogFooter { acceptText: qsTr("Delete"); destructive: true }
+        onAccepted: {
+            root.backend.deleteConversation(root.pendingDeleteConversationId)
+            root.pendingDeleteConversationId = ""
+        }
+        onRejected: root.pendingDeleteConversationId = ""
+        contentItem: Label {
+            text: (root.pendingDeleteRemote
+                ? qsTr("\u201C%1\u201D will be deleted from this computer and from your Open WebUI server. If the server cannot be reached, nothing is deleted.")
+                : qsTr("\u201C%1\u201D and its messages will be deleted from this computer."))
+                .arg(root.pendingDeleteTitle) + " " + qsTr("This cannot be undone.")
+            wrapMode: Text.Wrap
+            color: root.themeForeground
+        }
+    }
+
     Dialog {
         id: renameConversationDialog
+        anchors.centerIn: Overlay.overlay
         title: qsTr("Rename conversation")
         modal: true
-        standardButtons: Dialog.Save | Dialog.Cancel
+        footer: ThemedDialogFooter { acceptText: qsTr("Save") }
         background: ThemedDialogBackground {}
         onOpened: {
             const index = root.backend.conversation_ids.indexOf(
@@ -722,11 +802,12 @@ ApplicationWindow {
 
     Dialog {
         id: temporaryPolicyConfirmation
+        anchors.centerIn: Overlay.overlay
         implicitWidth: 420
         title: qsTr("Make conversation temporary?")
         background: ThemedDialogBackground {}
         modal: true
-        standardButtons: Dialog.Ok | Dialog.Cancel
+        footer: ThemedDialogFooter {}
         onAccepted: {
             root.backend.setConversationSyncPolicy(
                 root.pendingTemporaryConversationId, "Temporary")
@@ -745,11 +826,12 @@ ApplicationWindow {
 
     Dialog {
         id: conflictRecoveryConfirmation
+        anchors.centerIn: Overlay.overlay
         implicitWidth: 420
         title: qsTr("Upload a new remote copy?")
         background: ThemedDialogBackground {}
         modal: true
-        standardButtons: Dialog.Ok | Dialog.Cancel
+        footer: ThemedDialogFooter {}
         onAccepted: {
             root.backend.uploadConflictAsNewRemote(root.pendingConflictConversationId)
             root.pendingConflictConversationId = ""
@@ -763,11 +845,12 @@ ApplicationWindow {
 
     Dialog {
         id: remoteDeletionRemovalConfirmation
+        anchors.centerIn: Overlay.overlay
         implicitWidth: 420
         title: qsTr("Permanently remove local copy?")
         background: ThemedDialogBackground {}
         modal: true
-        standardButtons: Dialog.Ok | Dialog.Cancel
+        footer: ThemedDialogFooter {}
         onAccepted: {
             root.backend.removeRemoteDeletedConversation(
                 root.pendingRemoteDeletionConversationId)
@@ -1074,6 +1157,9 @@ ApplicationWindow {
                         focusBorder: theme.focusBorder
                         onRenameRequested: function(conversationId) {
                             root.openRenameDialog(conversationId)
+                        }
+                        onDeleteRequested: function(conversationId) {
+                            root.openDeleteDialog(conversationId)
                         }
                         onActivated: function(id) { root.selectConversation(id) }
                     }

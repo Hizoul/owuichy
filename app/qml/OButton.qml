@@ -17,6 +17,8 @@ T.Button {
     property var theme: null
     property bool bordered: false
     property bool primary: false
+    // Irreversible actions (delete): urgent-colored label and border.
+    property bool destructive: false
     property real padX: control.theme ? control.theme.controlPaddingX : 10
     property real padY: control.theme ? control.theme.controlPaddingY : 6
 
@@ -53,6 +55,7 @@ T.Button {
         color: !control.enabled
                ? (control.t ? control.t.alpha(control.t.foreground, 0.5) : "#808080")
                : control.primary ? (control.t ? control.t.background : "#000000")
+               : control.destructive ? (control.t ? control.t.urgent : "#ff8b8b")
                : control.t ? control.t.foreground : "#ffffff"
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
@@ -78,6 +81,7 @@ T.Button {
                         ? control.t.selectedBorderWidth
                       : control.bordered ? (control.t ? control.t.normalBorderWidth : 1) : 0
         border.color: control.ringed ? (control.t ? control.t.focusBorder : "#8ab4ff")
+                      : control.destructive ? (control.t ? control.t.urgent : "#ff8b8b")
                       : control.hovered ? (control.t ? control.t.hoverBorder : "#444444")
                       : control.t ? control.t.normalBorder : "#444444"
     }

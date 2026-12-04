@@ -594,6 +594,12 @@ pub mod qobject {
         #[cxx_name = "removeRemoteDeletedConversation"]
         fn remove_remote_deleted_conversation(self: Pin<&mut AppBackend>, conversation_id: QString);
 
+        /// Deletes a conversation permanently. A synced chat is deleted on
+        /// Open WebUI first; if that fails the local copy is kept.
+        #[qinvokable]
+        #[cxx_name = "deleteConversation"]
+        fn delete_conversation(self: Pin<&mut AppBackend>, conversation_id: QString);
+
         #[qinvokable]
         #[cxx_name = "prepareNewConversation"]
         fn prepare_new_conversation(self: Pin<&mut AppBackend>) -> bool;
@@ -2055,6 +2061,61 @@ impl qobject::AppBackend {
                     Err(error) => {
                         backend.as_mut().set_sync_status(QString::from("Remote deleted"));
                         backend.as_mut().set_status(QString::from(error.as_str()));
+                    }
+                }
+            });
+        });
+    }
+
+    pub fn delete_conversation(mut self: Pin<&mut Self>, conversation_id: QString) {
+        if *self.busy() {
+            return;
+        }
+        let Ok(conversation_uuid) = Uuid::parse_str(&conversation_id.to_string()) else {
+            self.as_mut()
+                .set_status(QString::from("Select a conversation first"));
+            return;
+        };
+        let conversation_id = ConversationId(conversation_uuid);
+        self.as_mut().set_busy(true);
+        self.as_mut()
+            .set_status(QString::from("Deleting conversation…"));
+        let qt_thread = self.qt_thread();
+        thread::spawn(move || {
+            let result = (|| {
+                let mut app = AppCore::open(database_file()?).map_err(|error| error.to_string())?;
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|error| error.to_string())?;
+                runtime
+                    .block_on(app.delete_conversation(conversation_id))
+                    .map_err(|error| error.to_string())?;
+                conversation_list_snapshot(&app)
+            })();
+            let _ = qt_thread.queue(move |mut backend| {
+                backend.as_mut().set_busy(false);
+                match result {
+                    Ok(snapshot) => {
+                        apply_conversation_list_snapshot(
+                            backend.as_mut(),
+                            snapshot,
+                            &[conversation_id],
+                        );
+                        // Deleting the open chat drops back to the empty draft.
+                        if backend.active_conversation_id().to_string()
+                            == conversation_id.to_string()
+                        {
+                            backend.as_mut().start_draft();
+                        }
+                        backend
+                            .as_mut()
+                            .set_status(QString::from("Conversation deleted"));
+                    }
+                    Err(error) => {
+                        backend.as_mut().set_status(QString::from(
+                            format!("Could not delete the conversation: {error}").as_str(),
+                        ));
                     }
                 }
             });

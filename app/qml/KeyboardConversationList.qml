@@ -32,6 +32,7 @@ FocusScope {
 
     signal activated(string conversationId)
     signal renameRequested(string conversationId)
+    signal deleteRequested(string conversationId)
 
     function activate(index, focusComposer) {
         if (index < 0 || index >= conversationIds.length)
@@ -86,6 +87,10 @@ FocusScope {
             } else if (event.key === Qt.Key_F2) {
                 root.renameRequested(root.conversationIds[currentIndex])
                 event.accepted = true
+            } else if (event.key === Qt.Key_Delete && currentIndex >= 0) {
+                // The list is not a text editor, so plain Delete is safe here.
+                root.deleteRequested(root.conversationIds[currentIndex])
+                event.accepted = true
             }
         }
 
@@ -120,6 +125,10 @@ FocusScope {
             topPadding: root.metrics ? root.metrics.spacing(6) : 6
             bottomPadding: root.metrics ? root.metrics.spacing(6) : 6
             hoverEnabled: true
+            // Pointer-over-row state that stays true while the pointer is over
+            // the row's own action buttons (a child button would otherwise
+            // take the delegate's `hovered`).
+            HoverHandler { id: rowHover }
             highlighted: delegateRoot.current || delegateRoot.keyboardCurrent
             onClicked: root.activate(index, false)
             onDoubleClicked: root.renameRequested(root.conversationIds[index])
@@ -184,13 +193,22 @@ FocusScope {
                         // Rename is F2 / double-click; the button makes it
                         // discoverable and only shows on the hovered row.
                         OIconButton {
-                            visible: delegateRoot.hovered && root.theme !== null
+                            visible: (rowHover.hovered || delegateRoot.keyboardCurrent) && root.theme !== null
                             width: visible ? implicitWidth : 0
                             theme: root.theme
-                            glyph: "\u270F"
+                            glyph: "\uF040"
                             label: qsTr("Rename conversation (F2)")
                             activeFocusOnTab: false
                             onClicked: root.renameRequested(root.conversationIds[delegateRoot.index])
+                        }
+                        OIconButton {
+                            visible: (rowHover.hovered || delegateRoot.keyboardCurrent) && root.theme !== null
+                            width: visible ? implicitWidth : 0
+                            theme: root.theme
+                            glyph: "\uF1F8"
+                            label: qsTr("Delete conversation (Delete)")
+                            activeFocusOnTab: false
+                            onClicked: root.deleteRequested(root.conversationIds[delegateRoot.index])
                         }
                     }
                     Label {
