@@ -54,9 +54,70 @@ Item {
         shellJson: "not json"
     }
 
+    OTheme {
+        id: hued
+        syntaxJson: JSON.stringify({ magenta: "#8a4ad7", green: "#4a2fd0", blue: "#3264eb",
+                                     orange: "#026fde", red: "#c900c4", cyan: "#0c67de" })
+        background: "#fafafa"
+        foreground: "#212121"
+        accent: "#3264eb"
+        muted: "#9e9e9e"
+    }
+
+    // Mutated by one test; kept apart because Qt runs tests alphabetically.
+    OTheme {
+        id: mutable
+        syntaxJson: JSON.stringify({ magenta: "#8a4ad7" })
+        foreground: "#212121"
+        accent: "#3264eb"
+    }
+
     TestCase {
         name: "OTheme"
         when: windowShown
+
+        function test_richTextStyleUsesTheThemesHues() {
+            const css = hued.richTextStyle
+            verify(css.indexOf("<style>") === 0 && css.indexOf("</style>") > 0)
+            verify(css.indexOf(".k { color: #8a4ad7; }") >= 0, "keywords use the magenta hue")
+            verify(css.indexOf(".s { color: #4a2fd0; }") >= 0, "strings use the green hue")
+            verify(css.indexOf(".f { color: #3264eb; }") >= 0, "functions use the blue hue")
+            verify(css.indexOf(".n { color: #026fde; }") >= 0, "numbers use the orange hue")
+            verify(css.indexOf(".c { color: #9e9e9e; font-style: italic; }") >= 0, "comments are muted")
+            verify(css.indexOf("a { color: #3264eb; }") >= 0, "links use the accent")
+        }
+
+        function test_codeBoxBorderIsAnOpaqueTintOfTheForeground() {
+            // 25% of #212121 over #fafafa. An alpha-dropping conversion would
+            // give a solid #212121 frame instead.
+            verify(hued.richTextStyle.indexOf("table.code { border-color: #c4c4c4; }") >= 0,
+                   hued.richTextStyle)
+        }
+
+        function test_codeFillPlaceholderBecomesADerivedSurface() {
+            const html = '<table bgcolor="' + hued.codeFillToken + '"><tr><td>x</td></tr></table>'
+            // 6% of #212121 over #fafafa: a faint tint, not a fixed dark box.
+            compare(hued.paintCode(html), '<table bgcolor="#ededed"><tr><td>x</td></tr></table>')
+        }
+
+        function test_htmlWithoutPlaceholdersPassesThroughUntouched() {
+            compare(hued.paintCode("<p>plain</p>"), "<p>plain</p>")
+        }
+
+        function test_themesWithoutHuesStillGetEveryTokenColor() {
+            const css = defaults.richTextStyle
+            for (const token of ["k", "s", "n", "f", "t", "p", "v", "g", "a", "c", "da", "dd", "dh"])
+                verify(css.indexOf("." + token + " { color: #") >= 0, "missing ." + token)
+        }
+
+        function test_changingTheThemeRestylesWithoutRerendering() {
+            const before = mutable.richTextStyle
+            mutable.syntaxJson = JSON.stringify({ magenta: "#112233" })
+            verify(mutable.richTextStyle !== before)
+            verify(mutable.richTextStyle.indexOf(".k { color: #112233; }") >= 0)
+            mutable.syntaxJson = "not json"
+            verify(mutable.richTextStyle.indexOf(".k { color: #") >= 0, "bad JSON falls back")
+        }
 
         function test_missingShellKeepsOmarchyDefaults() {
             compare(defaults.shellJson, "{}")

@@ -179,6 +179,90 @@ QtObject {
         root.stateColor("normal", "color", root.foreground),
         root.number("selectionFillAlpha", 0.35))
 
+    // ---- rich text (messages) ---------------------------------------------
+
+    // Named palette hues as JSON from the backend (`{}` when absent).
+    property string syntaxJson: "{}"
+
+    readonly property var syntaxHues: {
+        try {
+            const parsed = JSON.parse(syntaxJson)
+            return (parsed && typeof parsed === "object") ? parsed : {}
+        } catch (error) {
+            return {}
+        }
+    }
+
+    // A named hue from the theme, else `fallback`.
+    function hue(name, fallback) {
+        return root.parseColor(root.syntaxHues[name], fallback)
+    }
+
+    function hex(c) {
+        return "#" + [c.r, c.g, c.b].map(function(v) {
+            return Math.round(v * 255).toString(16).padStart(2, "0")
+        }).join("")
+    }
+
+    // Stylesheet for the HTML the backend renders from markdown. Qt's rich
+    // text understands tag/class selectors in a leading <style> block, so a
+    // theme change recolors every message (code included) without re-rendering.
+    // Hues missing from a theme are derived from its foreground and accent.
+    readonly property string richTextStyle: {
+        const fg = root.foreground
+        const inlineCode = root.hex(root.mix(root.background, fg, 0.10))
+        const border = root.hex(root.mix(root.background, fg, 0.25))
+        const keyword = root.hue("magenta", root.accent)
+        const string = root.hue("green", root.mix(fg, root.accent, 0.5))
+        const orange = root.hue("orange", root.hue("yellow", root.mix(fg, root.accent, 0.3)))
+        const func = root.hue("blue", root.accent)
+        const type = root.hue("yellow", root.hue("cyan", root.mix(fg, root.accent, 0.7)))
+        const prop = root.hue("cyan", root.accent)
+        const variable = root.hue("red", root.mix(fg, root.accent, 0.2))
+        const attr = root.hue("bright_magenta", keyword)
+        const h = root.hex
+        return "<style>"
+            + "a { color: " + h(root.accent) + "; }"
+            + "code { background-color: " + inlineCode + "; }"
+            + "blockquote { color: " + h(root.muted) + "; }"
+            + "table.md { border-color: " + border + "; }"
+            + "table.code { border-color: " + border + "; }"
+            + "td.head { color: " + h(root.muted) + "; }"
+            + ".k { color: " + h(keyword) + "; }"
+            + ".s { color: " + h(string) + "; }"
+            + ".n { color: " + h(orange) + "; }"
+            + ".f { color: " + h(func) + "; }"
+            + ".t { color: " + h(type) + "; }"
+            + ".p { color: " + h(prop) + "; }"
+            + ".v { color: " + h(variable) + "; }"
+            + ".g { color: " + h(variable) + "; }"
+            + ".a { color: " + h(attr) + "; }"
+            + ".c { color: " + h(root.muted) + "; font-style: italic; }"
+            + ".da { color: " + h(string) + "; }"
+            + ".dd { color: " + h(variable) + "; }"
+            + ".dh { color: " + h(prop) + "; }"
+            + ".chk { color: " + h(root.accent) + "; }"
+            + ".al-note { color: " + h(func) + "; }"
+            + ".al-tip { color: " + h(string) + "; }"
+            + ".al-important { color: " + h(keyword) + "; }"
+            + ".al-warning { color: " + h(orange) + "; }"
+            + ".al-caution { color: " + h(variable) + "; }"
+            + "</style>"
+    }
+
+    // Qt paints CSS `background-color` (and cell `bgcolor`) only behind text
+    // lines, leaving a box's padding unfilled; a table-level `bgcolor` fills the
+    // whole code box. The renderer cannot know the theme, so it emits this fixed
+    // placeholder and `paintCode` swaps in the live surface color.
+    readonly property string codeFillToken: "#c0de01"
+
+    function paintCode(html) {
+        const text = String(html)
+        if (text.indexOf(root.codeFillToken) < 0)
+            return text
+        return text.split(root.codeFillToken).join(root.hex(root.mix(root.background, root.foreground, 0.06)))
+    }
+
     // Composite for the focus > hover > idle chain shared by every field.
     function fill(focused, hot) {
         if (focused) return root.focusFill

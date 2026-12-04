@@ -1,6 +1,7 @@
 #[cfg(debug_assertions)]
 mod smoke_server;
 
+mod highlight;
 mod markdown;
 mod omarchy_ipc;
 pub mod ui_backend;

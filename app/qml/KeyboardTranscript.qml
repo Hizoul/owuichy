@@ -100,6 +100,12 @@ FocusScope {
         })
     }
 
+    // Prefixes the theme's stylesheet (syntax colors, code boxes, links) to
+    // message HTML. Without a theme (unit tests) the HTML passes through.
+    function styled(html) {
+        return root.theme ? root.theme.richTextStyle + root.theme.paintCode(html) : String(html)
+    }
+
     function splitReasoning(html) {
         const value = String(html || "")
         const opening = "<blockquote><p><strong>Reasoning</strong></p>"
@@ -310,7 +316,7 @@ FocusScope {
                     objectName: "messageBody"
                     Layout.fillWidth: true
                     visible: !messageRow.isStreamingMessage
-                    text: messageRow.renderedParts.answer
+                    text: root.styled(messageRow.renderedParts.answer)
                     textFormat: TextEdit.RichText
                     color: root.foreground
                     wrapMode: TextEdit.Wrap
@@ -350,7 +356,7 @@ FocusScope {
                         objectName: "reasoningBody"
                         Layout.fillWidth: true
                         visible: messageRow.reasoningExpanded
-                        text: messageRow.renderedParts.reasoning
+                        text: root.styled(messageRow.renderedParts.reasoning)
                         textFormat: TextEdit.RichText
                         color: root.foreground
                         wrapMode: TextEdit.Wrap
@@ -391,7 +397,7 @@ FocusScope {
                                 TextEdit {
                                     objectName: "sourceLink"
                                     Layout.fillWidth: true
-                                    text: sourceEntry.modelData.link
+                                    text: root.styled(sourceEntry.modelData.link)
                                     textFormat: TextEdit.RichText
                                     color: root.foreground
                                     wrapMode: TextEdit.Wrap
@@ -422,7 +428,7 @@ FocusScope {
                                 objectName: "sourceDetail"
                                 Layout.fillWidth: true
                                 visible: sourceEntry.detailExpanded
-                                text: sourceEntry.modelData.detail
+                                text: root.styled(sourceEntry.modelData.detail)
                                 textFormat: TextEdit.RichText
                                 color: root.foreground
                                 wrapMode: TextEdit.Wrap

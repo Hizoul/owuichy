@@ -56,6 +56,7 @@ ApplicationWindow {
     OTheme {
         id: theme
         shellJson: root.backend.theme_shell
+        syntaxJson: root.backend.theme_syntax
         background: root.themeBackground
         foreground: root.themeForeground
         accent: root.themeAccent

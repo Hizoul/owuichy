@@ -313,7 +313,8 @@ fn parse_omarchy_shell(contents: &str) -> OmarchyShellTokens {
     }
 }
 
-fn parse_omarchy_palette(contents: &str) -> Option<[String; 5]> {
+/// `key = "#rrggbb"` pairs from a colors.toml; anything else is ignored.
+fn omarchy_color_values(contents: &str) -> HashMap<String, String> {
     let mut values = HashMap::<String, String>::new();
     for line in contents.lines() {
         let Some((key, value)) = line.split_once('=') else {
@@ -335,6 +336,49 @@ fn parse_omarchy_palette(contents: &str) -> Option<[String; 5]> {
             values.insert(key, value.to_owned());
         }
     }
+    values
+}
+
+/// Named hues for syntax highlighting as a JSON object, e.g.
+/// `{"red":"#c900c4","green":"#4a2fd0",..}`. Themes that only define the
+/// numbered ANSI slots fall back to them; a theme with neither yields `{}` and
+/// the QML side derives colors from the foreground and accent.
+fn parse_omarchy_syntax(contents: &str) -> String {
+    const HUES: [(&str, &str); 14] = [
+        ("red", "color1"),
+        ("green", "color2"),
+        ("yellow", "color3"),
+        ("blue", "color4"),
+        ("magenta", "color5"),
+        ("cyan", "color6"),
+        ("orange", "color3"),
+        ("brown", "color3"),
+        ("bright_red", "color9"),
+        ("bright_green", "color10"),
+        ("bright_yellow", "color11"),
+        ("bright_blue", "color12"),
+        ("bright_magenta", "color13"),
+        ("bright_cyan", "color14"),
+    ];
+    let values = omarchy_color_values(contents);
+    let mut object = serde_json::Map::new();
+    for (name, ansi) in HUES {
+        // `orange`/`brown` have no ANSI slot of their own; leave them absent
+        // rather than aliasing yellow so QML can pick its own fallback.
+        let fallback = if matches!(name, "orange" | "brown") {
+            None
+        } else {
+            values.get(ansi)
+        };
+        if let Some(color) = values.get(name).or(fallback) {
+            object.insert(name.to_owned(), Value::String(color.clone()));
+        }
+    }
+    Value::Object(object).to_string()
+}
+
+fn parse_omarchy_palette(contents: &str) -> Option<[String; 5]> {
+    let values = omarchy_color_values(contents);
     // Canonical name first, then the legacy short name, then the ANSI slot
     // (same chain as rusty-hermes theme/omarchy.rs).
     let first = |keys: &[&str]| keys.iter().find_map(|key| values.get(*key));
@@ -448,6 +492,7 @@ pub mod qobject {
         #[qproperty(QString, theme_muted)]
         #[qproperty(QString, theme_urgent)]
         #[qproperty(QString, theme_shell)]
+        #[qproperty(QString, theme_syntax)]
         #[qproperty(bool, busy)]
         #[qproperty(bool, can_cancel)]
         #[qproperty(i32, completion_serial)]
@@ -721,6 +766,7 @@ pub struct AppBackendRust {
     theme_muted: QString,
     theme_urgent: QString,
     theme_shell: QString,
+    theme_syntax: QString,
     busy: bool,
     can_cancel: bool,
     completion_serial: i32,
@@ -797,6 +843,7 @@ impl Default for AppBackendRust {
             theme_muted: QString::from("#aeb6c4"),
             theme_urgent: QString::from("#ff8b8b"),
             theme_shell: QString::from("{}"),
+            theme_syntax: QString::from("{}"),
             busy: false,
             can_cancel: false,
             completion_serial: 0,
@@ -993,6 +1040,10 @@ impl qobject::AppBackend {
                 .and_then(|path| fs::read_to_string(path).ok())
                 .and_then(|contents| parse_omarchy_palette(&contents));
             let shell = load_omarchy_shell_tokens();
+            let syntax = omarchy_theme_path()
+                .and_then(|path| fs::read_to_string(path).ok())
+                .map(|contents| parse_omarchy_syntax(&contents))
+                .unwrap_or_else(|| "{}".to_owned());
             let _ = qt_thread.queue(move |mut backend| {
                 if *backend.theme_reload_serial() != serial {
                     return;
@@ -1008,6 +1059,7 @@ impl qobject::AppBackend {
                     backend.as_mut().set_theme_muted(QString::from(muted));
                     backend.as_mut().set_theme_urgent(QString::from(urgent));
                     backend.as_mut().set_theme_shell(QString::from(shell));
+                    backend.as_mut().set_theme_syntax(QString::from(syntax));
                     backend.as_mut().set_omarchy_theme_available(true);
                 } else {
                     backend.as_mut().set_omarchy_theme_available(false);
@@ -4886,8 +4938,8 @@ mod tests {
         current_generation_owner, debug_smoke_test_enabled, generation_owner_is_alive,
         integration_enabled, is_bar_activation, merge_conversation_rows, new_conversation_defaults,
         next_or_cancel_or_deadline, parse_omarchy_palette, parse_omarchy_shell,
-        parse_test_sync_worker_lease_ms, pending_text_attachments, read_text_attachment,
-        recover_startup_generations, render_message, render_sources_block,
+        parse_omarchy_syntax, parse_test_sync_worker_lease_ms, pending_text_attachments,
+        read_text_attachment, recover_startup_generations, render_message, render_sources_block,
         retry_sync_worker_startup, should_discover_remote_chats, stage_text_attachment,
         web_search_capability_state, AppCore, OmarchyShellTokens, StreamUpdateCadence, StreamWait,
         SyncQueueState, MAX_PENDING_TEXT_ATTACHMENTS, MAX_TEXT_ATTACHMENT_BYTES,
@@ -5896,6 +5948,37 @@ red = "#ff4455"
         assert_eq!(
             parse_omarchy_palette("background = \"oops\"\nforeground = \"#eeeeee\"\naccent = \"#3366ff\"\nred = \"#ff4455\"\n"),
             None
+        );
+    }
+
+    #[test]
+    fn omarchy_syntax_hues_come_from_named_colors_then_ansi_slots() {
+        let named = parse_omarchy_syntax(
+            "red = \"#c900c4\"\ngreen = \"#4a2fd0\"\nbright_blue = \"#5482ff\"\norange = \"#026fde\"\ncolor1 = \"#111111\"\n",
+        );
+        let named: Value = serde_json::from_str(&named).expect("valid json");
+        assert_eq!(named["red"], "#c900c4", "a named color beats its ANSI slot");
+        assert_eq!(named["green"], "#4a2fd0");
+        assert_eq!(named["bright_blue"], "#5482ff");
+        assert_eq!(named["orange"], "#026fde");
+        assert!(named.get("yellow").is_none());
+
+        let ansi = parse_omarchy_syntax(
+            "color1 = \"#aa0000\"\ncolor4 = \"#0000aa\"\ncolor12 = \"#5555ff\"\n",
+        );
+        let ansi: Value = serde_json::from_str(&ansi).expect("valid json");
+        assert_eq!(ansi["red"], "#aa0000");
+        assert_eq!(ansi["blue"], "#0000aa");
+        assert_eq!(ansi["bright_blue"], "#5555ff");
+        assert!(ansi.get("orange").is_none(), "orange has no ANSI slot");
+    }
+
+    #[test]
+    fn omarchy_syntax_ignores_malformed_colors_and_empty_themes() {
+        assert_eq!(parse_omarchy_syntax(""), "{}");
+        assert_eq!(
+            parse_omarchy_syntax("red = \"oops\"\nblue = \"#12\"\n"),
+            "{}"
         );
     }
 
