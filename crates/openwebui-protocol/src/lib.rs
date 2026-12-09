@@ -1905,6 +1905,57 @@ fn openwebui_output_matches_content(message: &Value) -> bool {
         || message.get("content").and_then(Value::as_str) == Some(projected.as_str())
 }
 
+/// Import-side tolerance for how Open WebUI itself fills `content` next to
+/// `output`. `output` is authoritative (blocks are built from it); `content`
+/// is the legacy rendering, which legitimately differs when:
+/// - it is empty while `output` holds the answer, or
+/// - it carries `<details>` blocks (reasoning, tool calls) around the answer
+///   text, and joins several answer segments differently.
+/// Anything else still counts as an inconsistency.
+fn openwebui_output_matches_content_on_import(message: &Value) -> bool {
+    let Some(Value::Array(output)) = message.get("output") else {
+        return false;
+    };
+    let mut projected = String::new();
+    for item in output
+        .iter()
+        .filter(|item| item.get("type").and_then(Value::as_str) == Some("message"))
+    {
+        let Some(parts) = item.get("content").and_then(Value::as_array) else {
+            return false;
+        };
+        for part in parts {
+            match part.get("text") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(text)) => projected.push_str(text),
+                Some(_) => return false,
+            }
+        }
+    }
+    let content = message.get("content").and_then(Value::as_str).unwrap_or("");
+    if content.trim().is_empty() {
+        return true;
+    }
+    let without_whitespace =
+        |text: &str| text.split_whitespace().collect::<String>();
+    without_whitespace(&strip_details_blocks(content)) == without_whitespace(&projected)
+}
+
+/// Removes `<details ...>...</details>` blocks (an unterminated one drops the rest).
+fn strip_details_blocks(content: &str) -> String {
+    let mut stripped = String::with_capacity(content.len());
+    let mut rest = content;
+    while let Some(start) = rest.find("<details") {
+        stripped.push_str(&rest[..start]);
+        match rest[start..].find("</details>") {
+            Some(end) => rest = &rest[start + end + "</details>".len()..],
+            None => return stripped,
+        }
+    }
+    stripped.push_str(rest);
+    stripped
+}
+
 fn openwebui_output_has_supported_message_parts(message: &Value) -> bool {
     let output = match message.get("output") {
         None | Some(Value::Null) => return true,
@@ -2100,7 +2151,9 @@ pub fn from_openwebui_chat(
             .and_then(Value::as_str)
             .ok_or_else(|| OpenWebUiError::UnsupportedMessageContent(remote_id.clone()))?;
         if role == MessageRole::Assistant {
-            if !openwebui_output_matches_content(wire) {
+            if !openwebui_output_matches_content(wire)
+                && !openwebui_output_matches_content_on_import(wire)
+            {
                 return Err(OpenWebUiError::InconsistentMessageOutput(remote_id.clone()));
             }
             if !openwebui_output_has_supported_message_parts(wire) {
@@ -2248,6 +2301,21 @@ pub fn from_openwebui_chat(
 
 #[cfg(test)]
 mod search_capability_tests {
+    #[test]
+    fn import_tolerates_openwebui_content_shapes_next_to_output() {
+        use super::openwebui_output_matches_content_on_import as lenient;
+        use serde_json::json;
+        let output = json!([
+            {"type": "reasoning", "content": [{"type": "output_text", "text": "thinking"}]},
+            {"type": "message", "content": [{"type": "output_text", "text": "Answer."}]}
+        ]);
+        let wrapped = "<details type=\"reasoning\" done=\"true\">\n<summary>Thought</summary>\n&gt; thinking\n</details>\nAnswer.";
+        assert!(lenient(&json!({"content": wrapped, "output": output})));
+        assert!(lenient(&json!({"content": "", "output": output})));
+        assert!(!lenient(&json!({"content": "Something else.", "output": output})));
+        assert!(!lenient(&json!({"content": "Answer.", "output": "not-an-array"})));
+    }
+
     use super::resolve_web_search_capability;
 
     #[test]

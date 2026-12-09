@@ -863,7 +863,23 @@ impl AppCore {
         let listed_updated_at = &run.listed_updated_at;
         let mut reconciled = std::mem::take(&mut run.reconciled);
         let mut skipped = 0usize;
+        let known_unimportable = if target_conversation.is_none() {
+            self.repository
+                .load_skipped_remote_chats(&instance_key, IMPORT_RULES_VERSION)?
+        } else {
+            HashMap::new()
+        };
         for remote_chat_id in remote_chat_ids {
+            if let (Some(listed), Some(skipped_at)) = (
+                listed_updated_at.get(&remote_chat_id),
+                known_unimportable.get(&remote_chat_id),
+            ) {
+                if listed == skipped_at {
+                    // Unimportable and unchanged since we last looked: no download.
+                    skipped += 1;
+                    continue;
+                }
+            }
             let existing = self
                 .repository
                 .load_conversation_by_remote_mapping(&instance_key, &remote_chat_id)?;
@@ -1080,6 +1096,14 @@ impl AppCore {
                         Ok(updated) => updated,
                         Err(error) if is_unimportable_remote_chat(&error) => {
                             eprintln!("[sync] skipping {remote_chat_id}: {error}");
+                            if let Some(listed) = listed_updated_at.get(&remote_chat_id) {
+                                self.repository.mark_remote_chat_skipped(
+                                    &instance_key,
+                                    &remote_chat_id,
+                                    *listed,
+                                    IMPORT_RULES_VERSION,
+                                )?;
+                            }
                             continue;
                         }
                         Err(error) => return Err(error.into()),
@@ -1115,9 +1139,21 @@ impl AppCore {
                 reconciled.push(updated);
             } else {
                 match self.import_openwebui_chat(instance_id, &remote_chat_id).await {
-                    Ok(imported) => reconciled.push(imported),
+                    Ok(imported) => {
+                        self.repository
+                            .clear_skipped_remote_chat(&instance_key, &remote_chat_id)?;
+                        reconciled.push(imported);
+                    }
                     Err(AppCoreError::OpenWebUi(error)) if is_unimportable_remote_chat(&error) => {
                         eprintln!("[sync] skipping {remote_chat_id}: {error}");
+                        if let Some(listed) = listed_updated_at.get(&remote_chat_id) {
+                            self.repository.mark_remote_chat_skipped(
+                                &instance_key,
+                                &remote_chat_id,
+                                *listed,
+                                IMPORT_RULES_VERSION,
+                            )?;
+                        }
                     }
                     Err(error) => return Err(error),
                 }
@@ -2340,6 +2376,9 @@ fn sync_retry_delay_ms(attempt_count: i64) -> i64 {
 /// A remote chat whose structure this client cannot represent. It is left
 /// untouched on the server and skipped, so one odd chat never blocks syncing
 /// the rest of the history.
+/// Bump when the importer learns to read chats it used to skip.
+const IMPORT_RULES_VERSION: i64 = 2;
+
 fn is_unimportable_remote_chat(error: &OpenWebUiError) -> bool {
     matches!(
         error,

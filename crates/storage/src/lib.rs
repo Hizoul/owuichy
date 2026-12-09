@@ -265,6 +265,14 @@ impl SqliteRepository {
                 observed_at_ms INTEGER NOT NULL,
                 PRIMARY KEY (backend, conversation_id)
             );
+            DROP TABLE IF EXISTS skipped_remote_chats;
+            CREATE TABLE IF NOT EXISTS skipped_remote_chats_v2 (
+                backend TEXT NOT NULL,
+                remote_chat_id TEXT NOT NULL,
+                remote_updated_at INTEGER NOT NULL,
+                rules_version INTEGER NOT NULL,
+                PRIMARY KEY (backend, remote_chat_id)
+            );
             CREATE TABLE IF NOT EXISTS incoming_remote_deletions (
                 backend TEXT NOT NULL,
                 conversation_id TEXT NOT NULL,
@@ -611,6 +619,53 @@ impl SqliteRepository {
         )?;
         transaction.commit()?;
         Ok(true)
+    }
+
+    /// Remember a remote chat this client cannot import, at the server's
+    /// `updated_at` and the importer `rules_version` (bump it when import gets
+    /// more capable so skipped chats are retried), so it is not downloaded again until it changes.
+    pub fn mark_remote_chat_skipped(
+        &self,
+        backend: &str,
+        remote_chat_id: &str,
+        remote_updated_at: i64,
+        rules_version: i64,
+    ) -> Result<(), StorageError> {
+        self.connection.execute(
+            "INSERT INTO skipped_remote_chats_v2
+                 (backend, remote_chat_id, remote_updated_at, rules_version)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(backend, remote_chat_id)
+             DO UPDATE SET remote_updated_at = excluded.remote_updated_at,
+                           rules_version = excluded.rules_version",
+            params![backend, remote_chat_id, remote_updated_at, rules_version],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_skipped_remote_chat(
+        &self,
+        backend: &str,
+        remote_chat_id: &str,
+    ) -> Result<(), StorageError> {
+        self.connection.execute(
+            "DELETE FROM skipped_remote_chats_v2 WHERE backend = ?1 AND remote_chat_id = ?2",
+            params![backend, remote_chat_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_skipped_remote_chats(
+        &self,
+        backend: &str,
+        rules_version: i64,
+    ) -> Result<std::collections::HashMap<String, i64>, StorageError> {
+        let mut statement = self.connection.prepare(
+            "SELECT remote_chat_id, remote_updated_at FROM skipped_remote_chats_v2
+             WHERE backend = ?1 AND rules_version = ?2",
+        )?;
+        let rows = statement.query_map(params![backend, rules_version], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub fn load_sync_base(
