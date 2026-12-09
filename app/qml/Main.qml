@@ -895,6 +895,64 @@ ApplicationWindow {
         composer.forceActiveFocus()
     }
 
+    // Chat rows only: the number of distinct conversations in the results.
+    readonly property int searchChatCount: {
+        const kinds = root.backend.local_search_kinds
+        let count = 0
+        for (let i = 0; i < kinds.length; ++i)
+            if (kinds[i] === "chat")
+                ++count
+        return count
+    }
+
+    // Excerpt with the query terms emphasised (StyledText, so escape first).
+    function highlightMatches(text, query) {
+        const escape = function(value) {
+            return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        }
+        const terms = query.split(/\s+/).filter(function(term) { return term.length > 0 })
+            .map(function(term) { return escape(term).replace(/[.*+?^${}()|[\]\\]/g, "\\$&") })
+        if (terms.length === 0)
+            return escape(text)
+        const pattern = new RegExp("(" + terms.join("|") + ")", "gi")
+        return escape(text).replace(pattern, "<b>$1</b>")
+    }
+
+    // Opens a search row: the chat, and for a match row also scrolls to and
+    // selects that message once the conversation has loaded.
+    property string pendingJumpConversation: ""
+    property string pendingJumpMessage: ""
+    function openSearchResult(row) {
+        const id = root.backend.local_search_ids[row]
+        const messageId = root.backend.local_search_kinds[row] === "match"
+            ? root.backend.local_search_message_ids[row] : ""
+        pendingJumpConversation = messageId.length > 0 ? id : ""
+        pendingJumpMessage = messageId
+        localSearchField.clear()
+        root.backend.searchConversations("")
+        selectConversation(id)
+    }
+
+    function completePendingJump() {
+        if (pendingJumpMessage.length === 0
+                || root.backend.active_conversation_id !== pendingJumpConversation)
+            return
+        const index = root.backend.messageIndex(pendingJumpConversation, pendingJumpMessage)
+        pendingJumpConversation = ""
+        pendingJumpMessage = ""
+        if (index < 0)
+            return
+        const list = messageTranscript.listView
+        list.currentIndex = index
+        list.positionViewAtIndex(index, ListView.Center)
+    }
+
+    Timer {
+        id: pendingJumpTimer
+        interval: 80
+        onTriggered: root.completePendingJump()
+    }
+
     function selectConversation(conversationId) {
         root.persistActiveComposerDraft()
         chatMode.openConversation()
@@ -1028,7 +1086,7 @@ ApplicationWindow {
                             text: searching
                                 ? qsTr("%1 results").arg(
                                     root.backend.local_search_query === localSearchField.text
-                                        ? root.backend.local_search_titles.length : 0)
+                                        ? root.searchChatCount : 0)
                                 : qsTr("%1 chats").arg(conversationList.listView.count)
                             color: root.themeMuted
                             font.pixelSize: root.fontSmall
@@ -1123,7 +1181,7 @@ ApplicationWindow {
                         Accessible.name: qsTr("Local history search results")
                         visible: localSearchField.text.trim().length > 0
                             && root.backend.local_search_query === localSearchField.text
-                        model: root.backend.local_search_titles
+                        model: root.backend.local_search_kinds
                         Keys.priority: Keys.BeforeItem
                         Keys.onPressed: function(event) {
                             const keyName = event.key === Qt.Key_Up ? "Up"
@@ -1143,10 +1201,8 @@ ApplicationWindow {
                             } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                                 if (currentIndex >= 0
                                         && currentIndex < root.backend.local_search_ids.length) {
-                                    root.selectConversation(
-                                        root.backend.local_search_ids[currentIndex])
+                                    root.openSearchResult(currentIndex)
                                     composer.forceActiveFocus()
-                                    localSearchField.clear()
                                 }
                                 event.accepted = true
                             } else if (event.key === Qt.Key_Escape) {
@@ -1164,16 +1220,24 @@ ApplicationWindow {
                             id: searchResultDelegate
                             required property int index
                             required property string modelData
+                            readonly property string kind: modelData
+                            readonly property bool isChat: kind === "chat"
                             readonly property bool keyboardCurrent:
                                 index === localSearchList.currentIndex
                                 && (localSearchField.activeFocus || localSearchList.activeFocus)
                             width: localSearchList.width
+                            // Matches hang off their chat: indented, with a guide line.
+                            leftPadding: isChat ? theme.controlPaddingX : theme.controlPaddingX + uiMetrics.spacing(20)
+                            topPadding: isChat ? theme.spaceSm : theme.spaceXs
+                            bottomPadding: topPadding
                             highlighted: keyboardCurrent
                             hoverEnabled: true
                             Accessible.role: Accessible.ListItem
-                            Accessible.name: qsTr("Conversation: %1").arg(modelData)
-                            Accessible.description:
-                                root.backend.local_search_excerpts[index]
+                            Accessible.name: isChat
+                                ? qsTr("Conversation: %1").arg(root.backend.local_search_titles[index])
+                                : kind === "more"
+                                    ? qsTr("%1 more matches").arg(root.backend.local_search_counts[index])
+                                    : qsTr("Match: %1").arg(root.backend.local_search_excerpts[index])
                             background: Rectangle {
                                 radius: theme.cornerRadius
                                 color: searchResultDelegate.keyboardCurrent
@@ -1182,30 +1246,56 @@ ApplicationWindow {
                                 border.width: searchResultDelegate.keyboardCurrent
                                              && theme.selectedBorderWidth > 0 ? theme.selectedBorderWidth : 0
                                 border.color: theme.focusBorder
+                                Rectangle {
+                                    visible: !searchResultDelegate.isChat
+                                    x: theme.controlPaddingX + uiMetrics.spacing(6)
+                                    width: 2
+                                    height: parent.height
+                                    color: root.themeMuted
+                                    opacity: 0.35
+                                }
                             }
-                            contentItem: ColumnLayout {
-                                spacing: theme.spaceXs
+                            contentItem: RowLayout {
+                                spacing: theme.spaceSm
                                 Label {
                                     Layout.fillWidth: true
-                                    text: modelData
+                                    visible: searchResultDelegate.isChat
+                                    text: root.backend.local_search_titles[index]
                                     color: root.themeForeground
                                     elide: Text.ElideRight
                                     font.weight: Font.DemiBold
                                 }
                                 Label {
+                                    visible: searchResultDelegate.isChat
+                                        && Number(root.backend.local_search_counts[index]) > 0
+                                    text: Number(root.backend.local_search_counts[index]) === 1
+                                        ? qsTr("1 match")
+                                        : qsTr("%1 matches").arg(root.backend.local_search_counts[index])
+                                    color: root.themeMuted
+                                    font.pixelSize: root.fontSmall
+                                }
+                                Label {
                                     Layout.fillWidth: true
-                                    text: root.backend.local_search_excerpts[index]
+                                    visible: searchResultDelegate.kind === "match"
+                                    textFormat: Text.StyledText
+                                    text: root.highlightMatches(
+                                        root.backend.local_search_excerpts[index],
+                                        root.backend.local_search_query)
                                     elide: Text.ElideRight
                                     maximumLineCount: 2
                                     wrapMode: Text.Wrap
+                                    color: root.themeForeground
+                                    font.pixelSize: root.fontSmall
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    visible: searchResultDelegate.kind === "more"
+                                    text: qsTr("+%1 more in this chat").arg(root.backend.local_search_counts[index])
                                     color: root.themeMuted
                                     font.pixelSize: root.fontSmall
                                 }
                             }
-                            onClicked: {
-                                root.selectConversation(root.backend.local_search_ids[index])
-                                localSearchField.clear()
-                            }
+                            onClicked: root.openSearchResult(index)
                         }
                     }
                     ConversationHistoryLoadMore {
@@ -1258,7 +1348,7 @@ ApplicationWindow {
                         Layout.topMargin: theme.spaceMd
                         visible: localSearchField.text.trim().length > 0
                             && root.backend.local_search_query === localSearchField.text
-                            && root.backend.local_search_titles.length === 0
+                            && root.backend.local_search_kinds.length === 0
                         text: qsTr("No matching conversations")
                         color: root.themeMuted
                     }
@@ -1976,7 +2066,11 @@ ApplicationWindow {
         }
         function onActive_profile_idChanged() { root.completeSmokeWhenReady() }
         function onModel_namesChanged() { root.completeSmokeWhenReady() }
-        function onMessage_linesChanged() { root.completeSmokeWhenReady() }
+        function onMessage_linesChanged() {
+            root.completeSmokeWhenReady()
+            if (root.pendingJumpMessage.length > 0)
+                pendingJumpTimer.restart()
+        }
         function onBusyChanged() {
             root.completeSmokeWhenReady()
             if (!root.backend.busy)

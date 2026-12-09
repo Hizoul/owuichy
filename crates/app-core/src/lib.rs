@@ -1076,7 +1076,14 @@ impl AppCore {
                     continue;
                 }
                 let mut updated =
-                    from_openwebui_chat(&remote_chat, &instance_key, Some(conversation))?;
+                    match from_openwebui_chat(&remote_chat, &instance_key, Some(conversation)) {
+                        Ok(updated) => updated,
+                        Err(error) if is_unimportable_remote_chat(&error) => {
+                            eprintln!("[sync] skipping {remote_chat_id}: {error}");
+                            continue;
+                        }
+                        Err(error) => return Err(error.into()),
+                    };
                 if task_status_inactive {
                     for message in &mut updated.messages {
                         if message.role == MessageRole::Assistant
@@ -1107,10 +1114,13 @@ impl AppCore {
                     .clear_incoming_remote_deletion(&instance_key, updated.id)?;
                 reconciled.push(updated);
             } else {
-                reconciled.push(
-                    self.import_openwebui_chat(instance_id, &remote_chat_id)
-                        .await?,
-                );
+                match self.import_openwebui_chat(instance_id, &remote_chat_id).await {
+                    Ok(imported) => reconciled.push(imported),
+                    Err(AppCoreError::OpenWebUi(error)) if is_unimportable_remote_chat(&error) => {
+                        eprintln!("[sync] skipping {remote_chat_id}: {error}");
+                    }
+                    Err(error) => return Err(error),
+                }
             }
         }
         run.next = end;
@@ -2325,6 +2335,25 @@ fn sync_retry_delay_ms(attempt_count: i64) -> i64 {
     1_000_i64
         .saturating_mul(1_i64 << exponent)
         .min(MAX_SYNC_RETRY_DELAY_MS)
+}
+
+/// A remote chat whose structure this client cannot represent. It is left
+/// untouched on the server and skipped, so one odd chat never blocks syncing
+/// the rest of the history.
+fn is_unimportable_remote_chat(error: &OpenWebUiError) -> bool {
+    matches!(
+        error,
+        OpenWebUiError::InconsistentMessageOutput(_)
+            | OpenWebUiError::UnsupportedMessageContent(_)
+            | OpenWebUiError::UnsupportedMessageOutput(_)
+            | OpenWebUiError::UnsupportedMessageRole(..)
+            | OpenWebUiError::UnknownRemoteParent { .. }
+            | OpenWebUiError::InvalidParentId(_)
+            | OpenWebUiError::CyclicRemoteTree
+            | OpenWebUiError::MissingChatHistory
+            | OpenWebUiError::MissingCurrentMessage
+            | OpenWebUiError::InvalidTimestamp(_)
+    )
 }
 
 fn classify_sync_failure(error: &AppCoreError) -> (SyncFailureKind, String) {

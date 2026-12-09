@@ -13,7 +13,7 @@ use futures_util::StreamExt;
 use owuichy_app_core::{database_path, AppCore};
 use owuichy_openwebui_protocol::OpenWebUiAuth;
 use owuichy_secret_storage::SecretValue;
-use owuichy_storage::{ConversationSummary, SyncQueueState};
+use owuichy_storage::{ConversationSearchResult, ConversationSummary, SyncQueueState};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -517,6 +517,9 @@ pub mod qobject {
         #[qproperty(QStringList, local_search_ids)]
         #[qproperty(QStringList, local_search_titles)]
         #[qproperty(QStringList, local_search_excerpts)]
+        #[qproperty(QStringList, local_search_kinds)]
+        #[qproperty(QStringList, local_search_message_ids)]
+        #[qproperty(QStringList, local_search_counts)]
         #[qproperty(QString, local_search_query)]
         type AppBackend = super::AppBackendRust;
 
@@ -527,6 +530,11 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "loadMoreConversations"]
         fn load_more_conversations(self: Pin<&mut AppBackend>, excluded_ids: QStringList);
+
+        /// Position of a message on the conversation's active branch, or -1.
+        #[qinvokable]
+        #[cxx_name = "messageIndex"]
+        fn message_index(self: Pin<&mut AppBackend>, conversation_id: QString, message_id: QString) -> i32;
 
         #[qinvokable]
         #[cxx_name = "searchConversations"]
@@ -757,6 +765,9 @@ pub struct AppBackendRust {
     local_search_ids: QStringList,
     local_search_titles: QStringList,
     local_search_excerpts: QStringList,
+    local_search_kinds: QStringList,
+    local_search_message_ids: QStringList,
+    local_search_counts: QStringList,
     local_search_query: QString,
 }
 
@@ -830,6 +841,9 @@ impl Default for AppBackendRust {
             local_search_ids: QStringList::default(),
             local_search_titles: QStringList::default(),
             local_search_excerpts: QStringList::default(),
+            local_search_kinds: QStringList::default(),
+            local_search_message_ids: QStringList::default(),
+            local_search_counts: QStringList::default(),
             local_search_query: QString::default(),
         }
     }
@@ -1060,6 +1074,26 @@ impl qobject::AppBackend {
         });
     }
 
+    pub fn message_index(self: Pin<&mut Self>, conversation_id: QString, message_id: QString) -> i32 {
+        let (Ok(conversation), Ok(message)) = (
+            Uuid::parse_str(&conversation_id.to_string()),
+            Uuid::parse_str(&message_id.to_string()),
+        ) else {
+            return -1;
+        };
+        let Some(conversation) = database_file()
+            .ok()
+            .and_then(|path| AppCore::open(path).ok())
+            .and_then(|app| app.load_conversation(ConversationId(conversation)).ok().flatten())
+        else {
+            return -1;
+        };
+        active_branch_messages(&conversation)
+            .iter()
+            .position(|m| m.id.0 == message)
+            .map_or(-1, |index| index as i32)
+    }
+
     pub fn search_conversations(mut self: Pin<&mut Self>, query: QString) {
         let query = query.to_string();
         let qt_thread = self.qt_thread();
@@ -1070,6 +1104,10 @@ impl qobject::AppBackend {
                 .set_local_search_titles(QStringList::default());
             self.as_mut()
                 .set_local_search_excerpts(QStringList::default());
+            self.as_mut().set_local_search_kinds(QStringList::default());
+            self.as_mut()
+                .set_local_search_message_ids(QStringList::default());
+            self.as_mut().set_local_search_counts(QStringList::default());
             return;
         }
 
@@ -1079,7 +1117,7 @@ impl qobject::AppBackend {
                 let path = database_file()?;
                 let app = AppCore::open(path).map_err(|error| error.to_string())?;
                 let mut results = app
-                    .search_conversations(&query, 50)
+                    .search_conversations(&query, 300)
                     .map_err(|error| error.to_string())?;
                 // Also ask the server (it searches message bodies of every chat);
                 // best effort, local results stand if it is unreachable.
@@ -1108,32 +1146,32 @@ impl qobject::AppBackend {
                         Err(error) => eprintln!("[search] Open WebUI search failed: {error}"),
                     }
                 }
-                Ok::<_, String>((
-                    query,
-                    results
-                        .iter()
-                        .map(|result| result.conversation_id.to_string())
-                        .collect::<Vec<_>>(),
-                    results
-                        .iter()
-                        .map(|result| result.title.clone())
-                        .collect::<Vec<_>>(),
-                    results
-                        .iter()
-                        .map(|result| result.excerpt.clone())
-                        .collect::<Vec<_>>(),
-                ))
+                Ok::<_, String>((query, group_search_results(&results, SEARCH_MATCHES_PER_CHAT)))
             })();
 
             let _ = qt_thread.queue(move |mut backend| match result {
-                Ok((query, ids, titles, excerpts)) => {
-                    backend.as_mut().set_local_search_ids(to_qstring_list(ids));
+                Ok((query, rows)) => {
+                    let column = |f: fn(&SearchRow) -> String| {
+                        to_qstring_list(rows.iter().map(f).collect::<Vec<_>>())
+                    };
                     backend
                         .as_mut()
-                        .set_local_search_titles(to_qstring_list(titles));
+                        .set_local_search_ids(column(|r| r.conversation_id.clone()));
                     backend
                         .as_mut()
-                        .set_local_search_excerpts(to_qstring_list(excerpts));
+                        .set_local_search_titles(column(|r| r.title.clone()));
+                    backend
+                        .as_mut()
+                        .set_local_search_excerpts(column(|r| r.excerpt.clone()));
+                    backend
+                        .as_mut()
+                        .set_local_search_kinds(column(|r| r.kind.to_owned()));
+                    backend
+                        .as_mut()
+                        .set_local_search_message_ids(column(|r| r.message_id.clone()));
+                    backend
+                        .as_mut()
+                        .set_local_search_counts(column(|r| r.count.to_string()));
                     backend
                         .as_mut()
                         .set_local_search_query(QString::from(query.as_str()));
@@ -3267,6 +3305,73 @@ fn apply_conversation_list_snapshot(
     backend.as_mut().set_conversation_history_has_more(has_more);
 }
 
+const SEARCH_MATCHES_PER_CHAT: usize = 3;
+
+/// One row of the grouped search list.
+#[derive(Debug, PartialEq, Eq)]
+struct SearchRow {
+    /// "chat" (one per conversation), "match" (a message hit, shown indented
+    /// under its chat) or "more" (how many further hits were left out).
+    kind: &'static str,
+    conversation_id: String,
+    title: String,
+    excerpt: String,
+    message_id: String,
+    /// chat: number of message hits; more: number hidden.
+    count: usize,
+}
+
+/// Groups flat hits into one chat row per conversation (in order of first
+/// appearance) followed by up to `per_chat` message matches and a "more" row.
+fn group_search_results(results: &[ConversationSearchResult], per_chat: usize) -> Vec<SearchRow> {
+    let mut order: Vec<ConversationId> = Vec::new();
+    let mut groups: HashMap<ConversationId, Vec<&ConversationSearchResult>> = HashMap::new();
+    for result in results {
+        let entry = groups.entry(result.conversation_id).or_default();
+        if entry.is_empty() {
+            order.push(result.conversation_id);
+        }
+        entry.push(result);
+    }
+    let mut rows = Vec::new();
+    for id in order {
+        let hits = &groups[&id];
+        let matches = hits
+            .iter()
+            .filter(|hit| hit.message_id.is_some())
+            .collect::<Vec<_>>();
+        rows.push(SearchRow {
+            kind: "chat",
+            conversation_id: id.to_string(),
+            title: hits[0].title.clone(),
+            excerpt: String::new(),
+            message_id: String::new(),
+            count: matches.len(),
+        });
+        for hit in matches.iter().take(per_chat) {
+            rows.push(SearchRow {
+                kind: "match",
+                conversation_id: id.to_string(),
+                title: hit.title.clone(),
+                excerpt: hit.excerpt.clone(),
+                message_id: hit.message_id.map(|m| m.to_string()).unwrap_or_default(),
+                count: 0,
+            });
+        }
+        if matches.len() > per_chat {
+            rows.push(SearchRow {
+                kind: "more",
+                conversation_id: id.to_string(),
+                title: hits[0].title.clone(),
+                excerpt: String::new(),
+                message_id: String::new(),
+                count: matches.len() - per_chat,
+            });
+        }
+    }
+    rows
+}
+
 /// Keeps the current choice if still offered, else the server default, else the first model.
 fn pick_model(models: &[String], previous: &str, default: Option<&str>) -> String {
     if models.iter().any(|model| model == previous) {
@@ -4167,7 +4272,7 @@ fn render_message(message: &Message) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        capability_refresh_matches_selection, clear_pending_text_attachments,
+        group_search_results, ConversationSearchResult, capability_refresh_matches_selection, clear_pending_text_attachments,
         current_generation_owner, debug_smoke_test_enabled, generation_owner_is_alive,
         integration_enabled, is_bar_activation, merge_conversation_rows,
         new_conversation_search_default, next_or_cancel_or_deadline, parse_omarchy_palette,
@@ -5072,6 +5177,34 @@ mod tests {
         assert!(!integration_enabled(Some("native"), true, true));
         assert!(integration_enabled(None, false, true));
         assert!(!integration_enabled(None, false, false));
+    }
+
+    #[test]
+    fn groups_search_hits_into_one_chat_row_with_capped_matches() {
+        fn hit(chat: ConversationId, message: bool, excerpt: &str) -> ConversationSearchResult {
+            ConversationSearchResult {
+                conversation_id: chat,
+                title: "T".into(),
+                updated_at_ms: 0,
+                message_id: message.then(|| super::MessageId(Uuid::new_v4())),
+                excerpt: excerpt.into(),
+            }
+        }
+        let (a, b) = (ConversationId(Uuid::new_v4()), ConversationId(Uuid::new_v4()));
+        let hits = vec![
+            hit(a, true, "one"),
+            hit(b, false, "title"),
+            hit(a, true, "two"),
+            hit(a, true, "three"),
+            hit(a, true, "four"),
+        ];
+        let rows = group_search_results(&hits, 2);
+        let kinds = rows.iter().map(|row| row.kind).collect::<Vec<_>>();
+        assert_eq!(kinds, ["chat", "match", "match", "more", "chat"]);
+        assert_eq!(rows[0].count, 4);
+        assert_eq!(rows[3].count, 2);
+        assert_eq!(rows[4].count, 0);
+        assert_eq!(rows[1].excerpt, "one");
     }
 
     #[test]
