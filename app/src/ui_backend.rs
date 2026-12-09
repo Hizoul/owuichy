@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -39,6 +40,10 @@ const MAX_PENDING_TEXT_ATTACHMENT_BYTES: usize = 1024 * 1024;
 
 /// Whether a new chat starts with the Search toggle on: only when a server is
 /// configured and reports web search.
+/// Bumped by every "new chat" so a slower conversation load cannot undo it.
+static DRAFT_EPOCH: AtomicU64 = AtomicU64::new(0);
+static SELECTION_LOADS_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+
 fn new_conversation_search_default(openwebui_configured: bool, web_search_available: bool) -> bool {
     openwebui_configured && web_search_available
 }
@@ -608,7 +613,9 @@ pub mod qobject {
         #[cxx_name = "prepareNewConversation"]
         fn prepare_new_conversation(self: Pin<&mut AppBackend>) -> bool;
 
-        fn start_draft(self: Pin<&mut AppBackend>);
+        #[qinvokable]
+        #[cxx_name = "startDraft"]
+        fn start_draft(self: Pin<&mut AppBackend>) -> bool;
 
         #[qinvokable]
         #[cxx_name = "renameConversation"]
@@ -1066,13 +1073,41 @@ impl qobject::AppBackend {
             return;
         }
 
+        let instance_id = Uuid::parse_str(&self.active_openwebui_instance_id().to_string()).ok();
         thread::spawn(move || {
             let result = (|| {
                 let path = database_file()?;
                 let app = AppCore::open(path).map_err(|error| error.to_string())?;
-                let results = app
+                let mut results = app
                     .search_conversations(&query, 50)
                     .map_err(|error| error.to_string())?;
+                // Also ask the server (it searches message bodies of every chat);
+                // best effort, local results stand if it is unreachable.
+                if let Some(instance_id) = instance_id {
+                    let remote = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|error| error.to_string())
+                        .and_then(|runtime| {
+                            runtime
+                                .block_on(app.search_openwebui_conversations(instance_id, &query))
+                                .map_err(|error| error.to_string())
+                        });
+                    match remote {
+                        Ok(remote) => {
+                            let seen = results
+                                .iter()
+                                .map(|result| result.conversation_id)
+                                .collect::<HashSet<_>>();
+                            results.extend(
+                                remote
+                                    .into_iter()
+                                    .filter(|result| !seen.contains(&result.conversation_id)),
+                            );
+                        }
+                        Err(error) => eprintln!("[search] Open WebUI search failed: {error}"),
+                    }
+                }
                 Ok::<_, String>((
                     query,
                     results
@@ -1447,12 +1482,12 @@ impl qobject::AppBackend {
                                     &conversation_id,
                                     &state,
                                 );
-                                if conversation_id == "__remote_discovery__"
-                                    && state == "Discovery unavailable"
-                                {
-                                    backend.as_mut().set_status(QString::from(
-                                        "Open WebUI discovery unavailable; local history remains available",
-                                    ));
+                                if conversation_id == "__remote_discovery__" {
+                                    apply_discovery_status(backend.as_mut(), &state);
+                                    return;
+                                }
+                                if conversation_id.is_empty() {
+                                    return;
                                 }
                                 if backend.active_conversation_id().to_string() == conversation_id {
                                     backend
@@ -1476,6 +1511,17 @@ impl qobject::AppBackend {
         let previous_model = self.selected_openwebui_model().to_string();
         let qt_thread = self.qt_thread();
         thread::spawn(move || {
+            let default_model = Uuid::parse_str(&instance_id).ok().and_then(|id| {
+                let app = AppCore::open(database_file().ok()?).ok()?;
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .ok()?;
+                runtime
+                    .block_on(app.openwebui_default_model(id))
+                    .ok()
+                    .flatten()
+            });
             let (search_available, search_capability_known, model_names) =
                 Uuid::parse_str(&instance_id)
                     .ok()
@@ -1496,11 +1542,7 @@ impl qobject::AppBackend {
                             })
                     })
                     .unwrap_or_default();
-            let selected_model = if model_names.contains(&previous_model) {
-                previous_model
-            } else {
-                model_names.first().cloned().unwrap_or_default()
-            };
+            let selected_model = pick_model(&model_names, &previous_model, default_model.as_deref());
             let _ = qt_thread.queue(move |mut backend| {
                 let active_instance_id = backend.active_openwebui_instance_id().to_string();
                 if !capability_refresh_matches_selection(
@@ -1655,12 +1697,9 @@ impl qobject::AppBackend {
                             apply_conversation_list_snapshot(backend.as_mut(), snapshot, &[]);
                         }
                         apply_conversation_sync_state(backend.as_mut(), &conversation_id, &state);
-                        if conversation_id == "__remote_discovery__"
-                            && state == "Discovery unavailable"
-                        {
-                            backend.as_mut().set_status(QString::from(
-                                "Open WebUI discovery unavailable; local history remains available",
-                            ));
+                        if conversation_id == "__remote_discovery__" {
+                            apply_discovery_status(backend.as_mut(), &state);
+                            return;
                         }
                         if backend.active_conversation_id().to_string() == conversation_id {
                             backend
@@ -1918,10 +1957,15 @@ impl qobject::AppBackend {
     /// transcript is cleared and the route defaults for a new conversation are
     /// applied. Nothing is written to the database; the first send creates
     /// the conversation (see `create_draft_conversation`).
-    pub fn start_draft(mut self: Pin<&mut Self>) {
-        if *self.busy() {
-            return;
+    pub fn start_draft(mut self: Pin<&mut Self>) -> bool {
+        // A conversation load in flight (e.g. the background re-select after a
+        // sync) must not block "new chat", and must not land afterwards.
+        let loading_selection = SELECTION_LOADS_IN_FLIGHT.load(Ordering::SeqCst) > 0;
+        if *self.busy() && !loading_selection {
+            return false;
         }
+        DRAFT_EPOCH.fetch_add(1, Ordering::SeqCst);
+        self.as_mut().set_busy(false);
         self.as_mut().prepare_new_conversation();
         self.as_mut().set_active_conversation_id(QString::default());
         self.as_mut().set_message_lines(QStringList::default());
@@ -1942,6 +1986,7 @@ impl qobject::AppBackend {
         self.as_mut().set_status(QString::from(
             "Ready. Your first message starts a new conversation.",
         ));
+        true
     }
 
     pub fn rename_conversation(mut self: Pin<&mut Self>, conversation_id: QString, title: QString) {
@@ -2017,6 +2062,8 @@ impl qobject::AppBackend {
             .set_status(QString::from("Loading conversation…"));
         let qt_thread = self.qt_thread();
         let conversation_id = conversation_id.to_string();
+        let epoch = DRAFT_EPOCH.load(Ordering::SeqCst);
+        SELECTION_LOADS_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
 
         thread::spawn(move || {
             let result = (|| {
@@ -2050,6 +2097,11 @@ impl qobject::AppBackend {
             })();
 
             let _ = qt_thread.queue(move |mut backend| {
+                SELECTION_LOADS_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+                if DRAFT_EPOCH.load(Ordering::SeqCst) != epoch {
+                    // A new chat was started while this loaded; keep the draft.
+                    return;
+                }
                 backend.as_mut().set_busy(false);
                 match result {
                     Ok((
@@ -3215,6 +3267,29 @@ fn apply_conversation_list_snapshot(
     backend.as_mut().set_conversation_history_has_more(has_more);
 }
 
+/// Keeps the current choice if still offered, else the server default, else the first model.
+fn pick_model(models: &[String], previous: &str, default: Option<&str>) -> String {
+    if models.iter().any(|model| model == previous) {
+        return previous.to_owned();
+    }
+    default
+        .filter(|default| models.iter().any(|model| model == default))
+        .map(str::to_owned)
+        .or_else(|| models.first().cloned())
+        .unwrap_or_default()
+}
+
+/// Shows or clears the sticky "discovery unavailable" warning.
+fn apply_discovery_status(mut backend: Pin<&mut qobject::AppBackend>, state: &str) {
+    const PREFIX: &str = "Open WebUI discovery unavailable";
+    if let Some(detail) = state.strip_prefix("Discovery unavailable") {
+        let text = format!("{PREFIX}{detail}; local history remains available");
+        backend.as_mut().set_status(QString::from(text.as_str()));
+    } else if backend.status().to_string().starts_with(PREFIX) {
+        backend.as_mut().set_status(QString::default());
+    }
+}
+
 fn merge_conversation_rows(
     incoming: Vec<ConversationRow>,
     existing: Vec<ConversationRow>,
@@ -3513,12 +3588,15 @@ where
                             conversation_list_snapshot(&app).ok(),
                         );
                     }
-                    Ok(_) => {}
-                    Err(_) => notify(
-                        "__remote_discovery__".into(),
-                        "Discovery unavailable".into(),
-                        conversation_list_snapshot(&app).ok(),
-                    ),
+                    Ok(_) => notify("__remote_discovery__".into(), "Discovery ok".into(), None),
+                    Err(error) => {
+                        eprintln!("[sync] discovery failed: {error:?}");
+                        notify(
+                            "__remote_discovery__".into(),
+                            format!("Discovery unavailable: {error}"),
+                            conversation_list_snapshot(&app).ok(),
+                        )
+                    }
                 }
             }
             match runtime.block_on(app.process_next_openwebui_sync(instance_id, lease_duration_ms))

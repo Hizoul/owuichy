@@ -276,6 +276,58 @@ impl OpenWebUiClient {
         self.get_json("api/config").await
     }
 
+    /// The server's default model id: the admin `default_models` setting from
+    /// `/api/config` (comma separated; first entry wins), falling back to the
+    /// user's own first pinned model in their UI settings.
+    pub async fn default_model(&self) -> Result<Option<String>, OpenWebUiError> {
+        let config = self.get_config().await?;
+        let from_config = config
+            .get("default_models")
+            .and_then(|value| match value {
+                Value::String(text) => text
+                    .split(',')
+                    .map(str::trim)
+                    .find(|id| !id.is_empty())
+                    .map(str::to_owned),
+                Value::Array(items) => items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .find(|id| !id.trim().is_empty())
+                    .map(str::to_owned),
+                _ => None,
+            });
+        if from_config.is_some() {
+            return Ok(from_config);
+        }
+        let settings = self.get_json("api/v1/users/user/settings").await?;
+        Ok(settings
+            .pointer("/ui/models")
+            .and_then(Value::as_array)
+            .and_then(|models| models.iter().find_map(Value::as_str))
+            .map(str::to_owned))
+    }
+
+    /// Server-side chat search (`/api/v1/chats/search`): matches titles and
+    /// message content. Returns the matching chats' JSON (`id`, `title`, ...).
+    pub async fn search_chats(&self, text: &str) -> Result<Vec<Value>, OpenWebUiError> {
+        let token = self.bearer_token().await?;
+        let endpoint = self.base_url.join("api/v1/chats/search")?;
+        let response = self
+            .client
+            .get(endpoint)
+            .bearer_auth(token.expose_secret())
+            .query(&[("text", text), ("page", "1")])
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(OpenWebUiError::HttpStatus {
+                endpoint: "api/v1/chats/search",
+                status: response.status().as_u16(),
+            });
+        }
+        Ok(response.json().await?)
+    }
+
     pub async fn list_models(&self) -> Result<Vec<OpenWebUiModel>, OpenWebUiError> {
         let response = self.get_json("api/models").await?;
         let entries = if let Some(entries) = response.as_array() {
@@ -654,6 +706,13 @@ impl OpenWebUiClient {
                 Ok(SecretValue::new(api_key.expose_secret().to_owned()))
             }
             OpenWebUiAuth::Password { email, password } => {
+                // Clients are short-lived (one per sync batch, search, ...); share
+                // sign-in sessions so we do not trip the server's signin rate limit.
+                let cache_key = shared_session_key(self.base_url.as_str(), email, password);
+                if let Some(token) = shared_session_token(&cache_key) {
+                    *cached = Some(SecretValue::new(token.clone()));
+                    return Ok(SecretValue::new(token));
+                }
                 let response = self
                     .client
                     .post(self.base_url.join("api/v1/auths/signin")?)
@@ -677,10 +736,41 @@ impl OpenWebUiClient {
                     .ok_or(OpenWebUiError::MissingToken)?;
                 let token = SecretValue::new(token);
                 let result = SecretValue::new(token.expose_secret().to_owned());
+                store_shared_session_token(cache_key, token.expose_secret().to_owned());
                 *cached = Some(token);
                 Ok(result)
             }
         }
+    }
+}
+
+const SHARED_SESSION_TTL: Duration = Duration::from_secs(15 * 60);
+
+type SharedSessions = std::sync::Mutex<HashMap<String, (std::time::Instant, String)>>;
+
+fn shared_sessions() -> &'static SharedSessions {
+    static SESSIONS: std::sync::OnceLock<SharedSessions> = std::sync::OnceLock::new();
+    SESSIONS.get_or_init(Default::default)
+}
+
+fn shared_session_key(base_url: &str, email: &str, password: &SecretValue) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    password.expose_secret().hash(&mut hasher);
+    format!("{base_url}\n{email}\n{:x}", hasher.finish())
+}
+
+fn shared_session_token(key: &str) -> Option<String> {
+    let sessions = shared_sessions().lock().ok()?;
+    sessions
+        .get(key)
+        .filter(|(stored_at, _)| stored_at.elapsed() < SHARED_SESSION_TTL)
+        .map(|(_, token)| token.clone())
+}
+
+fn store_shared_session_token(key: String, token: String) {
+    if let Ok(mut sessions) = shared_sessions().lock() {
+        sessions.insert(key, (std::time::Instant::now(), token));
     }
 }
 

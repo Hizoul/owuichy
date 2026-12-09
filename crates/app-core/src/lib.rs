@@ -2250,6 +2250,55 @@ impl AppCore {
         Ok(OpenWebUiClient::new(&instance.base_url, auth)?)
     }
 
+    /// The server's default model id, if it advertises one.
+    pub async fn openwebui_default_model(
+        &self,
+        instance_id: Uuid,
+    ) -> Result<Option<String>, AppCoreError> {
+        let instance = self
+            .repository
+            .load_openwebui_instance(instance_id)?
+            .ok_or(AppCoreError::OpenWebUiInstanceNotFound(instance_id))?;
+        let client = self.openwebui_client_for_instance(&instance)?;
+        Ok(client.default_model().await?)
+    }
+
+    /// Searches the Open WebUI server and returns the hits as local search
+    /// results (matched through the remote-chat mapping). Chats not yet
+    /// imported locally are skipped; reconcile brings them in.
+    pub async fn search_openwebui_conversations(
+        &self,
+        instance_id: Uuid,
+        query: &str,
+    ) -> Result<Vec<ConversationSearchResult>, AppCoreError> {
+        let instance = self
+            .repository
+            .load_openwebui_instance(instance_id)?
+            .ok_or(AppCoreError::OpenWebUiInstanceNotFound(instance_id))?;
+        let client = self.openwebui_client_for_instance(&instance)?;
+        let hits = client.search_chats(query).await?;
+        let mut results = Vec::new();
+        for hit in hits {
+            let Some(remote_id) = hit.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(conversation) = self
+                .repository
+                .load_conversation_by_remote_mapping(&instance_id.to_string(), remote_id)?
+            else {
+                continue;
+            };
+            results.push(ConversationSearchResult {
+                conversation_id: conversation.id,
+                title: conversation.title.clone(),
+                updated_at_ms: conversation.updated_at_ms,
+                message_id: None,
+                excerpt: String::new(),
+            });
+        }
+        Ok(results)
+    }
+
     pub fn credential_store(&self) -> &KeyringSecretStore {
         &self.secret_store
     }

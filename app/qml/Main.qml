@@ -82,6 +82,8 @@ ApplicationWindow {
         property string shortcutOverrides: "{}"
         property string uiDensity: "comfortable"
         property bool expandReasoningByDefault: false
+        // Last model the user picked; the server default is used until then.
+        property string lastModel: ""
     }
 
     UiMetrics {
@@ -884,7 +886,10 @@ ApplicationWindow {
     // empty "New conversation" rows.
     function createNewConversation() {
         root.persistActiveComposerDraft()
-        root.backend.startDraft()
+        if (!root.backend.startDraft())
+            return
+        root.settingsVisible = false
+        chatMode.openConversation()
         searchToggle.checked = root.backend.prepareNewConversation()
         composer.clear()
         composer.forceActiveFocus()
@@ -963,7 +968,7 @@ ApplicationWindow {
                     theme: root.appTheme
                     glyph: "+"
                     label: qsTr("New conversation (%1)").arg(actionRegistry.bindingText("new-conversation"))
-                    enabled: !root.backend.busy && root.backend.openwebui_settings_loaded
+                    enabled: root.backend.openwebui_settings_loaded
                     onClicked: root.createNewConversation()
                 }
                 OButton {
@@ -1018,10 +1023,16 @@ ApplicationWindow {
                             font.weight: Font.DemiBold
                         }
                         Label {
-                            text: qsTr("%1 chats").arg(conversationList.listView.count)
+                            readonly property bool searching:
+                                localSearchField.text.trim().length > 0
+                            text: searching
+                                ? qsTr("%1 results").arg(
+                                    root.backend.local_search_query === localSearchField.text
+                                        ? root.backend.local_search_titles.length : 0)
+                                : qsTr("%1 chats").arg(conversationList.listView.count)
                             color: root.themeMuted
                             font.pixelSize: root.fontSmall
-                            visible: conversationList.listView.count > 0
+                            visible: searching || conversationList.listView.count > 0
                         }
                         Item { Layout.fillWidth: true }
                         OTextField {
@@ -1029,7 +1040,7 @@ ApplicationWindow {
                             Layout.preferredWidth: Math.min(420, Math.max(240, parent.width * 0.4))
                             theme: root.appTheme
                             Accessible.name: qsTr("Search local history")
-                            placeholderText: qsTr("Search local history")
+                            placeholderText: qsTr("Search conversations")
                             onTextEdited: localSearchDebounce.restart()
                             Keys.onPressed: function(event) {
                                 if (event.key === Qt.Key_Escape) {
@@ -1047,9 +1058,19 @@ ApplicationWindow {
                         OIconButton {
                             theme: root.appTheme
                             glyph: "\u2715"
-                            label: qsTr("Close history")
-                            Accessible.name: qsTr("Close full-screen history")
-                            onClicked: root.closeHistory()
+                            label: localSearchField.text.length > 0
+                                ? qsTr("Clear search") : qsTr("Close history")
+                            Accessible.name: localSearchField.text.length > 0
+                                ? qsTr("Clear search") : qsTr("Close full-screen history")
+                            onClicked: {
+                                if (localSearchField.text.length > 0) {
+                                    localSearchField.clear()
+                                    root.backend.searchConversations("")
+                                    localSearchField.forceActiveFocus()
+                                } else {
+                                    root.closeHistory()
+                                }
+                            }
                         }
                     }
 
@@ -1238,7 +1259,7 @@ ApplicationWindow {
                         visible: localSearchField.text.trim().length > 0
                             && root.backend.local_search_query === localSearchField.text
                             && root.backend.local_search_titles.length === 0
-                        text: qsTr("No matching local history")
+                        text: qsTr("No matching conversations")
                         color: root.themeMuted
                     }
                 }
@@ -1416,7 +1437,10 @@ ApplicationWindow {
                                     model: root.backend.openwebui_model_names
                                     currentIndex: root.backend.openwebui_model_names.indexOf(
                                         root.backend.selected_openwebui_model)
-                                    onActivated: root.backend.selected_openwebui_model = currentText
+                                    onActivated: {
+                                        root.backend.selected_openwebui_model = currentText
+                                        savedSettings.lastModel = currentText
+                                    }
                                 }
                                 // Fills the free width and shrinks (elides) before it can
                                 // widen the composer. It explains a disabled Send; the
@@ -1938,6 +1962,17 @@ ApplicationWindow {
             root.backend.failed_draft = ""
             root.backend.regeneration_source_message_id = ""
             root.completeSmokeWhenReady()
+        }
+        function onOpenwebui_model_namesChanged() {
+            // Prefer the model the user last picked; otherwise the backend has
+            // already selected the server default.
+            // Deferred: the backend assigns its own pick right after the list.
+            Qt.callLater(function() {
+                const names = root.backend.openwebui_model_names
+                if (savedSettings.lastModel.length > 0
+                        && names.indexOf(savedSettings.lastModel) >= 0)
+                    root.backend.selected_openwebui_model = savedSettings.lastModel
+            })
         }
         function onActive_profile_idChanged() { root.completeSmokeWhenReady() }
         function onModel_namesChanged() { root.completeSmokeWhenReady() }

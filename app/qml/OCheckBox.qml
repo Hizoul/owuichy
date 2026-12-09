@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Shapes
 import QtQuick.Templates as T
 
 // Themed CheckBox on the unstyled template: a square indicator with the
@@ -44,30 +45,22 @@ T.CheckBox {
                       ? (control.t ? control.t.focusBorder : "#8ab4ff")
                       : (control.t ? control.t.borderColor(false, control.hovered) : "#444444")
 
-        // Checkmark drawn as two strokes so no icon font is required.
-        Rectangle {
+        // Checkmark: one polyline, centred in the box.
+        Shape {
             visible: control.checked
-            width: control.boxSide * 0.42
-            height: Math.max(2, Math.round(control.boxSide * 0.14))
-            radius: height / 2
-            color: control.t ? control.t.background : "#000000"
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.verticalCenterOffset: control.boxSide * 0.08
-            x: parent.width * 0.20
-            rotation: 45
-            transformOrigin: Item.Left
-        }
-        Rectangle {
-            visible: control.checked
-            width: control.boxSide * 0.70
-            height: Math.max(2, Math.round(control.boxSide * 0.14))
-            radius: height / 2
-            color: control.t ? control.t.background : "#000000"
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.verticalCenterOffset: -control.boxSide * 0.10
-            x: parent.width * 0.38
-            rotation: -45
-            transformOrigin: Item.Left
+            anchors.fill: parent
+            preferredRendererType: Shape.CurveRenderer
+            ShapePath {
+                strokeColor: control.t ? control.t.background : "#000000"
+                strokeWidth: Math.max(2, Math.round(control.boxSide * 0.12))
+                fillColor: "transparent"
+                capStyle: ShapePath.RoundCap
+                joinStyle: ShapePath.RoundJoin
+                startX: control.boxSide * 0.24
+                startY: control.boxSide * 0.52
+                PathLine { x: control.boxSide * 0.43; y: control.boxSide * 0.70 }
+                PathLine { x: control.boxSide * 0.76; y: control.boxSide * 0.32 }
+            }
         }
     }
 

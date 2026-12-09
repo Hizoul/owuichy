@@ -27,11 +27,6 @@ printf '%s\n' "${recipe//@SOURCE_SHA256@/$source_sha}" > "$work/PKGBUILD"
 bash -n "$work/PKGBUILD"
 desktop-file-validate packaging/owuichy.desktop
 
-# The old omarchy-owui package ships the same D-Bus service file; remove it first.
-if pacman -Q omarchy-owui >/dev/null 2>&1; then
-    sudo pacman -R --noconfirm omarchy-owui
-fi
-
 check_flag="--nocheck"
 [[ "${CHECK:-0}" == 1 ]] && check_flag=""
 cd "$work"
