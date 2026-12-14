@@ -1805,7 +1805,17 @@ impl AppCore {
             None => {
                 // The server does not serve the task API, so the chat record's
                 // per-message `done` flag is the only completion signal.
-                let chat = client.get_chat(&remote_chat_id).await?;
+                let chat = match client.get_chat(&remote_chat_id).await {
+                    Ok(chat) => chat,
+                    // The chat was deleted on the server. Open WebUI 0.14 answers 401
+                    // "not found" here; leave this conversation as it is so the rest of
+                    // the sync pass still runs.
+                    Err(OpenWebUiError::HttpStatus {
+                        status: 401 | 404 | 410,
+                        ..
+                    }) => return Ok(conversation),
+                    Err(error) => return Err(error.into()),
+                };
                 if remote_generations_settled(&chat) {
                     "inactive"
                 } else {
