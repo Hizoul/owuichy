@@ -57,7 +57,7 @@ async fn task_ack_streams_incremental_chat_record_updates_until_tasks_finish() {
                 json!({"status":true,"task_ids":["task-1"],"chat_id":"remote-chat"}).to_string(),
             ),
             (
-                "GET /api/tasks/chat/remote-chat",
+                "GET /api/v1/chats/remote-chat/runs",
                 json!({"task_ids":["task-1"]}).to_string(),
             ),
             (
@@ -65,7 +65,7 @@ async fn task_ack_streams_incremental_chat_record_updates_until_tasks_finish() {
                 chat_response("Hello").to_string(),
             ),
             (
-                "GET /api/tasks/chat/remote-chat",
+                "GET /api/v1/chats/remote-chat/runs",
                 json!({"task_ids":["task-1"]}).to_string(),
             ),
             (
@@ -73,7 +73,7 @@ async fn task_ack_streams_incremental_chat_record_updates_until_tasks_finish() {
                 chat_response("Search answer").to_string(),
             ),
             (
-                "GET /api/tasks/chat/remote-chat",
+                "GET /api/v1/chats/remote-chat/runs",
                 json!({"task_ids":[]}).to_string(),
             ),
             (
@@ -155,9 +155,9 @@ async fn completes_from_message_done_flag_when_task_api_is_not_served() {
                 "application/json",
                 json!({"status":true,"run_ids":["run-1"],"chat_id":"remote-chat"}).to_string(),
             ),
-            ("GET /api/tasks/chat/remote-chat", "text/html; charset=utf-8", html.to_owned()),
+            ("GET /api/v1/chats/remote-chat/runs", "text/html; charset=utf-8", html.to_owned()),
             ("GET /api/v1/chats/remote-chat", "application/json", chat("Hel", false)),
-            ("GET /api/tasks/chat/remote-chat", "text/html; charset=utf-8", html.to_owned()),
+            ("GET /api/v1/chats/remote-chat/runs", "text/html; charset=utf-8", html.to_owned()),
             ("GET /api/v1/chats/remote-chat", "application/json", chat("Hello", true)),
         ];
         for (prefix, content_type, body) in steps {

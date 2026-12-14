@@ -582,13 +582,13 @@ impl OpenWebUiClient {
         let token = self.bearer_token().await?;
         let response = self
             .client
-            .post(self.chat_tasks_url(chat_id, true)?)
+            .post(self.chat_runs_url(chat_id, true)?)
             .bearer_auth(token.expose_secret())
             .send()
             .await?;
         if !response.status().is_success() {
             return Err(OpenWebUiError::HttpStatus {
-                endpoint: "api/tasks/chat/{chat_id}/stop",
+                endpoint: "api/v1/chats/{id}/runs/cancel",
                 status: response.status().as_u16(),
             });
         }
@@ -617,20 +617,24 @@ impl OpenWebUiClient {
         let token = self.bearer_token().await?;
         let response = self
             .client
-            .get(self.chat_tasks_url(chat_id, false)?)
+            .get(self.chat_runs_url(chat_id, false)?)
             .bearer_auth(token.expose_secret())
             .send()
             .await?;
         if !response.status().is_success() {
             return Err(OpenWebUiError::HttpStatus {
-                endpoint: "api/tasks/chat/{chat_id}",
+                endpoint: "api/v1/chats/{id}/runs",
                 status: response.status().as_u16(),
             });
         }
         let Ok(body) = serde_json::from_str::<Value>(&response.text().await?) else {
             return Ok(None);
         };
-        let Some(task_ids) = body.get("task_ids").and_then(Value::as_array) else {
+        let Some(task_ids) = body
+            .get("run_ids")
+            .or_else(|| body.get("task_ids"))
+            .and_then(Value::as_array)
+        else {
             return Ok(None);
         };
         Ok(Some(
@@ -642,15 +646,18 @@ impl OpenWebUiClient {
         ))
     }
 
-    fn chat_tasks_url(&self, chat_id: &str, stop: bool) -> Result<Url, OpenWebUiError> {
-        let mut url = self.base_url.join("api/tasks/chat")?;
+    /// Open WebUI 0.14 exposes a chat's background runs at
+    /// `/api/v1/chats/{id}/runs` and cancels them at `.../runs/cancel`.
+    fn chat_runs_url(&self, chat_id: &str, cancel: bool) -> Result<Url, OpenWebUiError> {
+        let mut url = self.base_url.join("api/v1/chats")?;
         {
             let mut segments = url
                 .path_segments_mut()
                 .map_err(|_| OpenWebUiError::InvalidBaseUrl)?;
             segments.push(chat_id);
-            if stop {
-                segments.push("stop");
+            segments.push("runs");
+            if cancel {
+                segments.push("cancel");
             }
         }
         Ok(url)
@@ -1613,11 +1620,12 @@ fn task_completion_stream(
             if tokio::time::Instant::now() >= deadline {
                 Err(OpenWebUiError::SearchTaskTimeout)?;
             }
-            let mut tasks_url = base_url.join("api/tasks/chat")?;
+            let mut tasks_url = base_url.join("api/v1/chats")?;
             tasks_url
                 .path_segments_mut()
                 .map_err(|_| OpenWebUiError::InvalidBaseUrl)?
-                .push(&chat_id);
+                .push(&chat_id)
+                .push("runs");
             let tasks_response = client
                 .get(tasks_url)
                 .bearer_auth(&token)
@@ -1625,7 +1633,7 @@ fn task_completion_stream(
                 .await?;
             if !tasks_response.status().is_success() {
                 Err(OpenWebUiError::HttpStatus {
-                    endpoint: "api/tasks/chat/{chat_id}",
+                    endpoint: "api/v1/chats/{id}/runs",
                     status: tasks_response.status().as_u16(),
                 })?;
             }
@@ -1636,7 +1644,8 @@ fn task_completion_stream(
                     .ok()
                     .and_then(|tasks| {
                         tasks
-                            .get("task_ids")
+                            .get("run_ids")
+                            .or_else(|| tasks.get("task_ids"))
                             .or_else(|| tasks.get("data").and_then(|data| data.get("task_ids")))
                             .and_then(Value::as_array)
                             .map(|task_ids| !task_ids.is_empty())

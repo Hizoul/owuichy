@@ -371,7 +371,7 @@ fn handle(
             );
             json(200, Value::Null)
         }
-        ("GET", p) if p == format!("/api/tasks/chat/{REMOTE_CHAT_ID}") => {
+        ("GET", p) if p == format!("/api/v1/chats/{REMOTE_CHAT_ID}/runs") => {
             json(200, json!({"task_ids": []}))
         }
         ("POST", "/api/chat/completions") => {

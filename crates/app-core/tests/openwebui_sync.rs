@@ -363,11 +363,11 @@ fn start_task_reconciliation_server() -> (String, JoinHandle<Vec<String>>) {
         let responses = [
             ("GET /api/v1/chats/remote-chat-reconcile", initial),
             (
-                "GET /api/tasks/chat/remote-chat-reconcile",
+                "GET /api/v1/chats/remote-chat-reconcile/runs",
                 r#"{"task_ids":["remote-task-1"]}"#,
             ),
             (
-                "GET /api/tasks/chat/remote-chat-reconcile",
+                "GET /api/v1/chats/remote-chat-reconcile/runs",
                 r#"{"task_ids":["remote-task-1"]}"#,
             ),
         ];
@@ -405,7 +405,7 @@ fn start_completed_task_reconciliation_server(
         }
         responses.extend([
             (
-                "GET /api/tasks/chat/remote-chat-reconcile",
+                "GET /api/v1/chats/remote-chat-reconcile/runs",
                 r#"{"task_ids":[]}"#,
             ),
             ("GET /api/v1/chats/remote-chat-reconcile", completed),
@@ -442,7 +442,7 @@ fn start_missing_exact_chat_server() -> (String, JoinHandle<Vec<String>>) {
                 initial.to_owned(),
             ),
             (
-                "GET /api/tasks/chat/remote-chat-missing",
+                "GET /api/v1/chats/remote-chat-missing/runs",
                 200,
                 r#"{"task_ids":[]}"#.to_owned(),
             ),
@@ -488,7 +488,7 @@ fn start_delayed_task_lookup_server(
 
         let (mut stream, _) = listener.accept().unwrap();
         let task_request = read_request(&mut stream);
-        assert!(task_request.starts_with("GET /api/tasks/chat/remote-chat-reconcile "));
+        assert!(task_request.starts_with("GET /api/v1/chats/remote-chat-reconcile/runs "));
         request_seen.send(()).unwrap();
         resume.recv().unwrap();
         let body = r#"{"task_ids":[]}"#;
@@ -1552,8 +1552,8 @@ async fn reconciliation_marks_recovered_openwebui_generation_active_on_remote() 
         vec![ContentBlock::Text("partial remote answer".into())]
     );
     assert_eq!(queued.state, SyncQueueState::Pending);
-    assert!(server_requests[1].starts_with("GET /api/tasks/chat/remote-chat-reconcile "));
-    assert!(server_requests[2].starts_with("GET /api/tasks/chat/remote-chat-reconcile "));
+    assert!(server_requests[1].starts_with("GET /api/v1/chats/remote-chat-reconcile/runs "));
+    assert!(server_requests[2].starts_with("GET /api/v1/chats/remote-chat-reconcile/runs "));
     assert!(server_requests
         .iter()
         .all(|request| !request.starts_with("POST ")));
@@ -1619,7 +1619,7 @@ async fn reconciliation_imports_remote_completion_after_task_stops() {
         assistant.generation_state(),
         Some(GenerationState::Completed)
     );
-    assert!(requests[2].starts_with("GET /api/tasks/chat/remote-chat-reconcile "));
+    assert!(requests[2].starts_with("GET /api/v1/chats/remote-chat-reconcile/runs "));
     assert!(requests.iter().all(|request| !request.starts_with("POST ")));
 }
 
@@ -1686,7 +1686,7 @@ async fn reconcile_one_chat_imports_remote_completion_without_listing_other_chat
         assistant.generation_state(),
         Some(GenerationState::Completed)
     );
-    assert!(requests[1].starts_with("GET /api/tasks/chat/remote-chat-reconcile "));
+    assert!(requests[1].starts_with("GET /api/v1/chats/remote-chat-reconcile/runs "));
     assert!(requests[2].starts_with("GET /api/v1/chats/remote-chat-reconcile "));
     assert!(requests
         .iter()
@@ -1801,7 +1801,7 @@ async fn reconcile_openwebui_chat_propagates_missing_remote_without_recording_de
     );
     let requests = server.join().unwrap();
     assert_eq!(requests.len(), 3);
-    assert!(requests[1].starts_with("GET /api/tasks/chat/remote-chat-missing "));
+    assert!(requests[1].starts_with("GET /api/v1/chats/remote-chat-missing/runs "));
     assert!(requests[2].starts_with("GET /api/v1/chats/remote-chat-missing "));
     assert!(requests
         .iter()

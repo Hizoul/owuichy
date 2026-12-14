@@ -224,7 +224,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let task_phase_start = server.event_count();
 
     let mut active_task = NativeApp::spawn(&binary, &profile)?;
-    let active_task_path = format!("/api/tasks/chat/{REMOTE_ID}");
+    let active_task_path = format!("/api/v1/chats/{REMOTE_ID}/runs");
     let active_task_request = server.wait_for_request(
         task_phase_start,
         "GET",
@@ -449,7 +449,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let active_restart_start = server.event_count();
     let mut active_restart = NativeApp::spawn(&binary, &profile)?;
-    let active_task_path = format!("/api/tasks/chat/{REMOTE_ID}");
+    let active_task_path = format!("/api/v1/chats/{REMOTE_ID}/runs");
     let active_restart_task = server.wait_for_request(
         active_restart_start,
         "GET",
@@ -1274,7 +1274,7 @@ impl MockServer {
                     (200, json!([{"id": REMOTE_ID}]).to_string(), false)
                 } else if method == "GET" && path == format!("/api/v1/chats/{REMOTE_ID}") {
                     (200, server_current_chat.lock().unwrap().to_string(), false)
-                } else if method == "GET" && path == format!("/api/tasks/chat/{REMOTE_ID}") {
+                } else if method == "GET" && path == format!("/api/v1/chats/{REMOTE_ID}/runs") {
                     let task_ids = if server_task_active.load(Ordering::Acquire) {
                         json!(["synthetic-openwebui-task"])
                     } else {
@@ -1355,7 +1355,7 @@ impl MockServer {
                 let event = {
                     let mut recorded = recorded.lock().unwrap();
                     let task_active_at_request = (method == "GET"
-                        && path == format!("/api/tasks/chat/{REMOTE_ID}"))
+                        && path == format!("/api/v1/chats/{REMOTE_ID}/runs"))
                     .then(|| server_task_active.load(Ordering::Acquire));
                     let event = Event {
                         sequence: recorded.len(),

@@ -37,11 +37,11 @@ async fn stops_only_the_scoped_chat_task_and_reads_back_empty_task_list() {
     let server = tokio::spawn(async move {
         let responses = [
             (
-                "POST /api/tasks/chat/chat-a/stop",
+                "POST /api/v1/chats/chat-a/runs/cancel",
                 json!({"status": true, "message": "stopped"}).to_string(),
             ),
             (
-                "GET /api/tasks/chat/chat-a",
+                "GET /api/v1/chats/chat-a/runs",
                 json!({"task_ids": []}).to_string(),
             ),
         ];
