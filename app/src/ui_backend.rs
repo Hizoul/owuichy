@@ -3048,6 +3048,7 @@ impl qobject::AppBackend {
                         }
                     }
                     Err(error) => {
+                        eprintln!("[send] Open WebUI generation failed: {error}");
                         if error_snapshot.is_some() {
                             backend.as_mut().set_streaming_text(QString::default());
                         }
