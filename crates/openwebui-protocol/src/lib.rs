@@ -1909,6 +1909,7 @@ fn openwebui_output_matches_content(message: &Value) -> bool {
 /// - it is empty while `output` holds the answer, or
 /// - it carries `<details>` blocks (reasoning, tool calls) around the answer
 ///   text, and joins several answer segments differently.
+///
 /// Anything else still counts as an inconsistency.
 fn openwebui_output_matches_content_on_import(message: &Value) -> bool {
     let Some(Value::Array(output)) = message.get("output") else {
