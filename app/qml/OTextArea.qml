@@ -12,6 +12,10 @@ T.TextArea {
 
     hoverEnabled: true
     selectByMouse: true
+    // Break long lines at word boundaries (falling back to any character for
+    // unbroken runs) so the whole message stays readable without horizontal
+    // scrolling; the composer grows vertically to fit the wrapped lines.
+    wrapMode: TextEdit.Wrap
     font.family: control.theme ? control.theme.fontFamily : "monospace"
     font.pixelSize: control.theme ? control.theme.fontBody : 12
     color: control.theme ? control.theme.foreground : "#ffffff"
