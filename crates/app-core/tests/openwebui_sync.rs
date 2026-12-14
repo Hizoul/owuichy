@@ -1152,7 +1152,7 @@ async fn incoming_remote_deletion_is_recoverable_and_blocks_queued_upload() {
 
 #[tokio::test]
 #[ignore = "requires an unlocked session Secret Service"]
-async fn complete_listing_with_detail_401_does_not_confirm_remote_deletion() {
+async fn complete_listing_with_detail_401_confirms_remote_deletion() {
     let (base_url, server) = start_remote_deletion_server(401);
     let (mut app, _database_cleanup, _credential_cleanup, instance_id) =
         app_with_instance(&base_url);
@@ -1163,20 +1163,15 @@ async fn complete_listing_with_detail_401_does_not_confirm_remote_deletion() {
     app.attach_conversation_to_instance(imported.id, instance_id)
         .unwrap();
 
-    let error = app
-        .reconcile_openwebui_chats(instance_id)
-        .await
-        .unwrap_err();
+    app.reconcile_openwebui_chats(instance_id).await.unwrap();
     let requests = server.join().unwrap();
 
-    assert!(matches!(
-        error,
-        AppCoreError::OpenWebUi(OpenWebUiError::HttpStatus { status: 401, .. })
-    ));
+    // Open WebUI 0.14 answers a deleted chat with 401 "not found"; with the chat
+    // absent from the complete listing that is a confirmed remote deletion.
     assert!(app
         .incoming_remote_deletion(instance_id, imported.id)
         .unwrap()
-        .is_none());
+        .is_some());
     assert_eq!(
         app.load_conversation(imported.id).unwrap().unwrap().title,
         "Remote title"

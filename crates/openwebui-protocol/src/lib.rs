@@ -467,11 +467,14 @@ impl OpenWebUiClient {
         Ok(response.json().await?)
     }
 
+    /// Returns `None` when the chat no longer exists. Open WebUI 0.14 answers a
+    /// deleted chat with 401 ("not found") rather than 404, so 401 counts too.
     pub async fn get_chat_if_exists(&self, chat_id: &str) -> Result<Option<Value>, OpenWebUiError> {
         match self.get_chat(chat_id).await {
             Ok(chat) => Ok(Some(chat)),
             Err(OpenWebUiError::HttpStatus {
-                status: 404 | 410, ..
+                status: 401 | 404 | 410,
+                ..
             }) => Ok(None),
             Err(error) => Err(error),
         }
