@@ -3949,6 +3949,7 @@ fn format_generation_failure_status(
 }
 
 fn format_openwebui_turn_error(error: &str) -> String {
+    let detail: String = error.chars().take(300).collect();
     let error = error.to_ascii_lowercase();
     let guidance = if error.contains("http 401")
         || error.contains("http 403")
@@ -3975,7 +3976,7 @@ fn format_openwebui_turn_error(error: &str) -> String {
         "the request failed. Check the selected model and local history"
     };
     format!(
-        "Error: {guidance}. Open WebUI task status may be unknown. Check Open WebUI history before retrying."
+        "Error: {guidance}. Open WebUI task status may be unknown. Check Open WebUI history before retrying. Detail: {detail}"
     )
 }
 

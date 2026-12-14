@@ -743,6 +743,7 @@ impl OpenWebUiClient {
 }
 
 const SHARED_SESSION_TTL: Duration = Duration::from_secs(15 * 60);
+const TASK_SETTLE_WINDOW: Duration = Duration::from_secs(15);
 
 type SharedSessions = std::sync::Mutex<HashMap<String, (std::time::Instant, String)>>;
 
@@ -1577,6 +1578,9 @@ fn task_completion_stream(
 ) -> OpenWebUiCompletionStream {
     let stream = async_stream::try_stream! {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
+        // A task can be acknowledged before Open WebUI registers it or writes
+        // the assistant content, so a briefly empty first poll is not a failure.
+        let settle_deadline = tokio::time::Instant::now() + TASK_SETTLE_WINDOW;
         let mut previous_content = String::new();
         loop {
             if tokio::time::Instant::now() >= deadline {
@@ -1647,11 +1651,11 @@ fn task_completion_stream(
                     };
                 }
             }
-            if !running {
-                if previous_content.is_empty() {
-                    Err(OpenWebUiError::MissingAssistantContent)?;
-                }
+            if !running && !previous_content.is_empty() {
                 break;
+            }
+            if !running && tokio::time::Instant::now() >= settle_deadline {
+                Err(OpenWebUiError::MissingAssistantContent)?;
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
