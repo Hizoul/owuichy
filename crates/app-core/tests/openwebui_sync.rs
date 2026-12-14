@@ -2013,7 +2013,7 @@ async fn remote_create_recovery_after_restart_conflicts_without_posting_again() 
         .unwrap()
         .as_millis() as i64;
     let claimed = repository
-        .claim_next_sync(&instance.id.to_string(), now_ms - 10, 1)
+        .claim_next_sync(&instance.id.to_string(), now_ms, 1)
         .unwrap()
         .unwrap();
     assert_eq!(claimed.id, queued.id);
@@ -2029,6 +2029,8 @@ async fn remote_create_recovery_after_restart_conflicts_without_posting_again() 
     assert_eq!(reenqueued.id, queued.id);
     assert!(repository.remote_create_started(queued.id).unwrap());
     drop(repository);
+    // Let the 1ms lease from the crashed worker expire before the restart.
+    thread::sleep(Duration::from_millis(5));
 
     let mut restarted_app = AppCore::open(&database_path).unwrap();
     let recovered = restarted_app
