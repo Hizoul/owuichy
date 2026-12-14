@@ -153,7 +153,7 @@ async fn completes_from_message_done_flag_when_task_api_is_not_served() {
             (
                 "POST /api/chat/completions",
                 "application/json",
-                json!({"status":true,"task_ids":["task-1"],"chat_id":"remote-chat"}).to_string(),
+                json!({"status":true,"run_ids":["run-1"],"chat_id":"remote-chat"}).to_string(),
             ),
             ("GET /api/tasks/chat/remote-chat", "text/html; charset=utf-8", html.to_owned()),
             ("GET /api/v1/chats/remote-chat", "application/json", chat("Hel", false)),

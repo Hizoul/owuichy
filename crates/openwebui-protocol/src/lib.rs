@@ -399,7 +399,11 @@ impl OpenWebUiClient {
                 .map(|object| object.keys().cloned().collect())
                 .unwrap_or_default();
             let ack_chat_id = body.get("chat_id").and_then(Value::as_str);
-            let task_ids = body.get("task_ids").and_then(Value::as_array);
+            // Open WebUI 0.14 acknowledges with `run_ids`; 0.11 used `task_ids`.
+            let task_ids = body
+                .get("task_ids")
+                .or_else(|| body.get("run_ids"))
+                .and_then(Value::as_array);
             if ack_chat_id != Some(request.chat_id)
                 || task_ids.is_none()
                 || body.get("error").is_some()
