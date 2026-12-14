@@ -4,7 +4,7 @@
 
 ## Scope change
 
-Owuichy is now a pure Open WebUI client (see `PROJECT_GOAL.md`, `ROADMAP.md`). Removed: the `provider-openai` crate, provider profiles in storage and app-core, the Direct generation route, the route selector/Direct model picker/provider settings, the loopback OpenAI-style smoke server, and the Direct-based native scenarios (`--smoke-test`, `--smoke-draft-send`, `scripts/test-native-generation-recovery.sh`). Evidence in the old log that depended on those is void.
+Owuichy is now a pure Open WebUI client (see the README). Removed: the `provider-openai` crate, provider profiles in storage and app-core, the Direct generation route, the route selector/Direct model picker/provider settings, the loopback OpenAI-style smoke server, and the Direct-based native scenarios (`--smoke-test`, `--smoke-draft-send`, `scripts/test-native-generation-recovery.sh`). Evidence in the old log that depended on those is void.
 
 ## Verified on 2026-12-04 (host, debug build, local mocks)
 
@@ -23,11 +23,11 @@ None is supported. The Local Only/Temporary policies, the historical-schema and 
 
 ## Open gates
 
-Unchanged by the scope change unless noted. See `ROADMAP.md` for detail.
+Unchanged by the scope change unless noted.
 
 - Remote deletion recognition when the exact-chat GET returns 401; undiagnosed live rename `Conflict`; server create idempotency/adoption; genuine outage and live Qt-worker recovery.
 - Hosted CI and repository creation (deferred to user-approved publication; do not push).
 - Third-party notices: regenerate the bundle after dropping the provider crate; linux-keyutils attribution still blocked on upstream.
 - Re-run the Arch package build/verify and the Qt 6.8 container gate: the last artifacts contain the Direct code and are stale. Broader Wayland/HiDPI/theme acceptance.
-- Stale docs listed in `ROADMAP.md`.
+- Stale docs under `docs/`.
 - Out of scope: packaged/rendered performance measurement, small-display behavior.
