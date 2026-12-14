@@ -408,6 +408,23 @@ impl SqliteRepository {
         Ok(item)
     }
 
+    /// Clears conflicted queue items for a conversation after its local copy was
+    /// replaced with the server's copy, so the server version is the one kept.
+    pub fn resolve_sync_conflicts_with_remote(
+        &mut self,
+        backend: &str,
+        conversation_id: ConversationId,
+    ) -> Result<usize, StorageError> {
+        let changed = self.connection.execute(
+            "UPDATE sync_queue SET state = 'completed', last_error = NULL,
+                remote_create_started = 0
+             WHERE backend = ?1 AND object_type = 'conversation' AND object_id = ?2
+                AND state = 'conflict'",
+            params![backend, conversation_id.to_string()],
+        )?;
+        Ok(changed)
+    }
+
     pub fn claim_next_sync(
         &mut self,
         backend: &str,
