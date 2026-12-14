@@ -585,11 +585,28 @@ impl OpenWebUiClient {
                 status: response.status().as_u16(),
             });
         }
-        let body: Value = response.json().await?;
+        // Servers that do not expose the task API answer with the web app's HTML;
+        // there is no remote stop to confirm in that case.
+        let Ok(body) = serde_json::from_str::<Value>(&response.text().await?) else {
+            return Ok(false);
+        };
         Ok(body.get("status").and_then(Value::as_bool).unwrap_or(false))
     }
 
     pub async fn list_chat_task_ids(&self, chat_id: &str) -> Result<Vec<String>, OpenWebUiError> {
+        Ok(self
+            .chat_task_ids_if_served(chat_id)
+            .await?
+            .unwrap_or_default())
+    }
+
+    /// Returns `None` when the server does not serve the task API (for example
+    /// Open WebUI 0.14, where the route falls through to the web app's HTML).
+    /// Callers must then decide completion from the chat record instead.
+    pub async fn chat_task_ids_if_served(
+        &self,
+        chat_id: &str,
+    ) -> Result<Option<Vec<String>>, OpenWebUiError> {
         let token = self.bearer_token().await?;
         let response = self
             .client
@@ -603,16 +620,19 @@ impl OpenWebUiClient {
                 status: response.status().as_u16(),
             });
         }
-        let body: Value = response.json().await?;
-        let task_ids = body
-            .get("task_ids")
-            .and_then(Value::as_array)
-            .ok_or(OpenWebUiError::MissingSearchTaskIds)?;
-        Ok(task_ids
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect())
+        let Ok(body) = serde_json::from_str::<Value>(&response.text().await?) else {
+            return Ok(None);
+        };
+        let Some(task_ids) = body.get("task_ids").and_then(Value::as_array) else {
+            return Ok(None);
+        };
+        Ok(Some(
+            task_ids
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+        ))
     }
 
     fn chat_tasks_url(&self, chat_id: &str, stop: bool) -> Result<Url, OpenWebUiError> {
@@ -1602,13 +1622,20 @@ fn task_completion_stream(
                     status: tasks_response.status().as_u16(),
                 })?;
             }
-            let tasks: Value = tasks_response.json().await?;
-            let task_ids = tasks
-                .get("task_ids")
-                .or_else(|| tasks.get("data").and_then(|data| data.get("task_ids")))
-                .and_then(Value::as_array)
-                .ok_or(OpenWebUiError::MissingSearchTaskIds)?;
-            let running = !task_ids.is_empty();
+            // None when the task API is not served; completion then comes from the
+            // assistant message's `done` flag below.
+            let tasks_running = match tasks_response.text().await {
+                Ok(text) => serde_json::from_str::<Value>(&text)
+                    .ok()
+                    .and_then(|tasks| {
+                        tasks
+                            .get("task_ids")
+                            .or_else(|| tasks.get("data").and_then(|data| data.get("task_ids")))
+                            .and_then(Value::as_array)
+                            .map(|task_ids| !task_ids.is_empty())
+                    }),
+                Err(_) => None,
+            };
 
             let mut chat_url = base_url.join("api/v1/chats")?;
             chat_url
@@ -1627,14 +1654,20 @@ fn task_completion_stream(
                 })?;
             }
             let chat: Value = chat_response.json().await?;
-            let current_content = chat
+            let assistant_message = chat
                 .get("chat")
                 .and_then(|chat| chat.get("history"))
                 .and_then(|history| history.get("messages"))
-                .and_then(|messages| messages.get(&assistant_id))
+                .and_then(|messages| messages.get(&assistant_id));
+            let current_content = assistant_message
                 .and_then(|message| message.get("content"))
                 .and_then(Value::as_str)
                 .unwrap_or_default();
+            let message_done = assistant_message
+                .and_then(|message| message.get("done"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let running = tasks_running.unwrap_or(!message_done);
             if current_content != previous_content {
                 let replace = !current_content.starts_with(&previous_content);
                 let content = if replace {

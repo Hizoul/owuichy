@@ -1799,10 +1799,19 @@ impl AppCore {
             .load_openwebui_instance(instance_id)?
             .ok_or(AppCoreError::OpenWebUiInstanceNotFound(instance_id))?;
         let client = self.openwebui_client_for_instance(&instance)?;
-        let task_status = if client.list_chat_task_ids(&remote_chat_id).await?.is_empty() {
-            "inactive"
-        } else {
-            "active"
+        let task_status = match client.chat_task_ids_if_served(&remote_chat_id).await? {
+            Some(task_ids) if task_ids.is_empty() => "inactive",
+            Some(_) => "active",
+            None => {
+                // The server does not serve the task API, so the chat record's
+                // per-message `done` flag is the only completion signal.
+                let chat = client.get_chat(&remote_chat_id).await?;
+                if remote_generations_settled(&chat) {
+                    "inactive"
+                } else {
+                    "active"
+                }
+            }
         };
         let mut latest = self
             .repository
@@ -2450,6 +2459,25 @@ fn classify_sync_failure(error: &AppCoreError) -> (SyncFailureKind, String) {
     }
 }
 
+/// True when the remote chat has at least one assistant message and every
+/// assistant message reports `done: true`.
+fn remote_generations_settled(chat: &Value) -> bool {
+    let Some(messages) = chat
+        .get("chat")
+        .and_then(|chat| chat.get("history"))
+        .and_then(|history| history.get("messages"))
+        .and_then(Value::as_object)
+    else {
+        return false;
+    };
+    let mut assistants = messages
+        .values()
+        .filter(|message| message.get("role").and_then(Value::as_str) == Some("assistant"))
+        .peekable();
+    assistants.peek().is_some()
+        && assistants.all(|message| message.get("done").and_then(Value::as_bool) == Some(true))
+}
+
 #[cfg(test)]
 mod sync_failure_tests {
     use super::*;
@@ -2516,3 +2544,4 @@ mod sync_failure_tests {
         assert!(matches!(kind, SyncFailureKind::Permanent));
     }
 }
+

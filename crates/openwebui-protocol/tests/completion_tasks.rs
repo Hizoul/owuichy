@@ -128,3 +128,76 @@ async fn task_ack_streams_incremental_chat_record_updates_until_tasks_finish() {
     assert!(saw_replacement);
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn completes_from_message_done_flag_when_task_api_is_not_served() {
+    // Open WebUI 0.14 answers the legacy task route with the web app's HTML, so
+    // completion must come from the assistant message's `done` flag.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let html = "<!doctype html><html><body>app</body></html>";
+        let chat = |content: &str, done: bool| {
+            json!({
+                "id": "remote-chat",
+                "chat": {"history": {"messages": {"assistant-id": {
+                    "id": "assistant-id",
+                    "role": "assistant",
+                    "content": content,
+                    "done": done
+                }}}}
+            })
+            .to_string()
+        };
+        let steps = [
+            (
+                "POST /api/chat/completions",
+                "application/json",
+                json!({"status":true,"task_ids":["task-1"],"chat_id":"remote-chat"}).to_string(),
+            ),
+            ("GET /api/tasks/chat/remote-chat", "text/html; charset=utf-8", html.to_owned()),
+            ("GET /api/v1/chats/remote-chat", "application/json", chat("Hel", false)),
+            ("GET /api/tasks/chat/remote-chat", "text/html; charset=utf-8", html.to_owned()),
+            ("GET /api/v1/chats/remote-chat", "application/json", chat("Hello", true)),
+        ];
+        for (prefix, content_type, body) in steps {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_request(&mut socket).await;
+            assert!(request.starts_with(prefix), "unexpected request route");
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(), body
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+
+    let client = OpenWebUiClient::new(
+        &base_url,
+        OpenWebUiAuth::ApiKey(SecretValue::new("test-api-key")),
+    )
+    .unwrap();
+    let messages = [json!({"role":"user","content":"Search the web"})];
+    let request = OpenWebUiCompletionRequest::web_search(
+        "search-model",
+        "remote-chat",
+        "assistant-id",
+        "session-id",
+        &messages,
+        &messages[0],
+    );
+    let mut stream = client.stream_web_search_completion(request).await.unwrap();
+    let mut content = String::new();
+    while let Some(delta) = stream.next().await {
+        let delta = delta.expect("HTML task responses must not fail the stream");
+        if let Some(text) = delta.content {
+            if delta.replace {
+                content = text;
+            } else {
+                content.push_str(&text);
+            }
+        }
+    }
+    assert_eq!(content, "Hello");
+    server.await.unwrap();
+}
