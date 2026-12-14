@@ -4,6 +4,14 @@ A native, keyboard-first [Open WebUI](https://openwebui.com/) client for Linux, 
 
 Owuichy is written Rust and Qt 6/QML (via cxx-qt). No Electron, no webview, no browser.
 
+## Screenshots
+
+![Chat detail with markdown, a table and highlighted code](docs/images/chat.png)
+
+| History | Keyboard shortcuts |
+| --- | --- |
+| ![Conversation history](docs/images/history.png) | ![Keyboard shortcuts](docs/images/shortcuts.png) |
+
 ## Features
 
 - Full-screen history instead of a persistent sidebar; launches on an empty draft, and the first send creates the conversation.
