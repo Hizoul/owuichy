@@ -182,7 +182,7 @@
   {
     "name": "conversation-model",
     "version": "0.2.0",
-    "declared_license": "MIT",
+    "declared_license": "GPL-3.0-only",
     "source": null
   },
   {
@@ -734,31 +734,31 @@
   {
     "name": "owuichy",
     "version": "0.2.0",
-    "declared_license": "MIT",
+    "declared_license": "GPL-3.0-only",
     "source": null
   },
   {
     "name": "owuichy-app-core",
     "version": "0.2.0",
-    "declared_license": "MIT",
+    "declared_license": "GPL-3.0-only",
     "source": null
   },
   {
     "name": "owuichy-openwebui-protocol",
     "version": "0.2.0",
-    "declared_license": "MIT",
+    "declared_license": "GPL-3.0-only",
     "source": null
   },
   {
     "name": "owuichy-secret-storage",
     "version": "0.2.0",
-    "declared_license": "MIT",
+    "declared_license": "GPL-3.0-only",
     "source": null
   },
   {
     "name": "owuichy-storage",
     "version": "0.2.0",
-    "declared_license": "MIT",
+    "declared_license": "GPL-3.0-only",
     "source": null
   },
   {

@@ -17,7 +17,7 @@ No advisory IDs or license violations are ignored. Local workspace path
 requirements are allowed because they belong to the exact source snapshot;
 all workspace crates have `publish = false` and still undergo license checks.
 This blocks accidental crates.io publication, not a later explicitly approved
-Git repository release. Project crates inherit the user-selected MIT license.
+Git repository release. Project crates inherit the user-selected GPL-3.0-only license.
 
 Duplicate transitive crate versions produce warnings. The current lockfile
 contains parallel versions required by existing upstream dependency families;

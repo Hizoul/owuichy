@@ -21,7 +21,7 @@ a public/AUR package. Rootless Podman runs non-root makepkg, release compilation
 workspace tests and QML tests; a separate runtime container verifies installed
 standalone startup, settings reopen, private-bus cold activation, package-revision
 upgrade and uninstall with synthetic data/config preservation. The package owns
-only its executable, desktop entry/icon, system D-Bus descriptor, MIT license and
+only its executable, desktop entry/icon, system D-Bus descriptor, GPL-3.0-only license and
 an optional shell-plugin template. It does not enable plugins, modify Hyprland,
 or touch existing user profiles. See `install-arch.md`. Historical schema migration,
 live compositor/optional-plugin acceptance, third-party notices and publication

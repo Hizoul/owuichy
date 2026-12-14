@@ -35,7 +35,7 @@ while IFS=$'\t' read -r file expected; do
     [[ "${actual%% *}" == "$expected" ]]
 done <<< "$supplement_rows"
 "$tool" "${args[@]}" --output-file "$work/notices.txt" packaging/notices.hbs
-printf '\nProject-owned code: original MIT license\n\n%s\n' "$(< LICENSE)" >> "$work/notices.txt"
+printf '\nProject-owned code: original GPL-3.0-only license\n\n%s\n' "$(< LICENSE)" >> "$work/notices.txt"
 if [[ "$mode" == --check ]]; then
     cmp "$work/notices.txt" licenses/THIRD_PARTY_NOTICES.txt
 else

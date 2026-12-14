@@ -121,12 +121,12 @@
     "codespan-reporting has two locked versions; its 0.11.1 original license is a supplement, not a name-wide cargo-about override."
   ],
   "bundle": {
-    "notice_sha256": "983442c8791d0e2116ca5dd753ac8b8a58d71ef15cf31d38b6edf6d81d433c15",
-    "inventory_sha256": "541a62086e81787ad35cc72fbba182908cf961c6f034b307ded11ededd11f5f0",
+    "notice_sha256": "9dcd8fe593ae36682914e86e513fc17a6f405e144221334ad322c3951111d65d",
+    "inventory_sha256": "b9726c4a687128857ea1528beedc283acc9ce2f655b6b58cb9f0d41b159aa5e6",
     "source_files": [
       {
         "file": "LICENSE",
-        "sha256": "e6e8667f13f2eef5e3f5fdae9448312291055a016569e241afd0a5c2711b9037"
+        "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
       },
       {
         "file": "Cargo.lock",
@@ -134,7 +134,7 @@
       },
       {
         "file": "Cargo.toml",
-        "sha256": "0d0aa7f5d858b491f116911c9562b94087faf7d8fd3072cec29056997f6c7837"
+        "sha256": "d0c4a483685aef88097f21da53fda4049f0051270e350943a1876bdb91f083a4"
       },
       {
         "file": "app/Cargo.toml",
@@ -166,7 +166,7 @@
       },
       {
         "file": "about.toml",
-        "sha256": "f3dd7b6c31d4997a618a2f7e5c43f5c93f5bd3b3e9281f04648b926534f9892a"
+        "sha256": "e372d2586b5540fff03fde6dcfaa34cc206a80f1ad607251aff684a4307f06b7"
       },
       {
         "file": "packaging/notices.hbs",

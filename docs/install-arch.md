@@ -51,7 +51,7 @@ can likewise omit guides intentionally without changing the native executable.
 | `/usr/share/applications/owuichy.desktop` | Standalone launcher |
 | `/usr/share/icons/hicolor/scalable/apps/owuichy.svg` | Launcher icon |
 | `/usr/share/dbus-1/services/org.omarchy.OmarchyChat.service` | Absolute-path cold activation |
-| `/usr/share/licenses/owuichy/LICENSE` | MIT license |
+| `/usr/share/licenses/owuichy/LICENSE` | GPL-3.0-only license |
 | `/usr/share/licenses/owuichy/THIRD_PARTY_NOTICES.txt` | Locked-graph license inventory |
 | `/usr/share/licenses/owuichy/third-party/` | Pinned original attribution/provenance supplements |
 | `/usr/share/owuichy/omarchy-plugin/` | Optional plugin template, not enabled |

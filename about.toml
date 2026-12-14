@@ -1,5 +1,5 @@
-# Accepted dependency licenses mirror deny.toml; no copyleft license is selected.
-accepted = ["MIT", "Apache-2.0", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "CDLA-Permissive-2.0"]
+# Accepted dependency licenses mirror deny.toml.
+accepted = ["MIT", "Apache-2.0", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "CDLA-Permissive-2.0", "GPL-3.0-only"]
 
 # Hash-pinned original files; tool output is verified separately.
 [cxx-qt.clarify]
