@@ -664,7 +664,9 @@ impl SqliteRepository {
             "SELECT remote_chat_id, remote_updated_at FROM skipped_remote_chats_v2
              WHERE backend = ?1 AND rules_version = ?2",
         )?;
-        let rows = statement.query_map(params![backend, rules_version], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let rows = statement.query_map(params![backend, rules_version], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 

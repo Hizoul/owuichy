@@ -1138,7 +1138,10 @@ impl AppCore {
                     .clear_incoming_remote_deletion(&instance_key, updated.id)?;
                 reconciled.push(updated);
             } else {
-                match self.import_openwebui_chat(instance_id, &remote_chat_id).await {
+                match self
+                    .import_openwebui_chat(instance_id, &remote_chat_id)
+                    .await
+                {
                     Ok(imported) => {
                         self.repository
                             .clear_skipped_remote_chat(&instance_key, &remote_chat_id)?;

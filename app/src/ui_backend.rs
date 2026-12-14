@@ -534,7 +534,11 @@ pub mod qobject {
         /// Position of a message on the conversation's active branch, or -1.
         #[qinvokable]
         #[cxx_name = "messageIndex"]
-        fn message_index(self: Pin<&mut AppBackend>, conversation_id: QString, message_id: QString) -> i32;
+        fn message_index(
+            self: Pin<&mut AppBackend>,
+            conversation_id: QString,
+            message_id: QString,
+        ) -> i32;
 
         #[qinvokable]
         #[cxx_name = "searchConversations"]
@@ -1074,7 +1078,11 @@ impl qobject::AppBackend {
         });
     }
 
-    pub fn message_index(self: Pin<&mut Self>, conversation_id: QString, message_id: QString) -> i32 {
+    pub fn message_index(
+        self: Pin<&mut Self>,
+        conversation_id: QString,
+        message_id: QString,
+    ) -> i32 {
         let (Ok(conversation), Ok(message)) = (
             Uuid::parse_str(&conversation_id.to_string()),
             Uuid::parse_str(&message_id.to_string()),
@@ -1084,7 +1092,11 @@ impl qobject::AppBackend {
         let Some(conversation) = database_file()
             .ok()
             .and_then(|path| AppCore::open(path).ok())
-            .and_then(|app| app.load_conversation(ConversationId(conversation)).ok().flatten())
+            .and_then(|app| {
+                app.load_conversation(ConversationId(conversation))
+                    .ok()
+                    .flatten()
+            })
         else {
             return -1;
         };
@@ -1107,7 +1119,8 @@ impl qobject::AppBackend {
             self.as_mut().set_local_search_kinds(QStringList::default());
             self.as_mut()
                 .set_local_search_message_ids(QStringList::default());
-            self.as_mut().set_local_search_counts(QStringList::default());
+            self.as_mut()
+                .set_local_search_counts(QStringList::default());
             return;
         }
 
@@ -1146,7 +1159,10 @@ impl qobject::AppBackend {
                         Err(error) => eprintln!("[search] Open WebUI search failed: {error}"),
                     }
                 }
-                Ok::<_, String>((query, group_search_results(&results, SEARCH_MATCHES_PER_CHAT)))
+                Ok::<_, String>((
+                    query,
+                    group_search_results(&results, SEARCH_MATCHES_PER_CHAT),
+                ))
             })();
 
             let _ = qt_thread.queue(move |mut backend| match result {
@@ -1513,7 +1529,11 @@ impl qobject::AppBackend {
                                     return;
                                 }
                                 if let Some(snapshot) = snapshot {
-                                    apply_conversation_list_snapshot(backend.as_mut(), snapshot, &[]);
+                                    apply_conversation_list_snapshot(
+                                        backend.as_mut(),
+                                        snapshot,
+                                        &[],
+                                    );
                                 }
                                 apply_conversation_sync_state(
                                     backend.as_mut(),
@@ -1580,7 +1600,8 @@ impl qobject::AppBackend {
                             })
                     })
                     .unwrap_or_default();
-            let selected_model = pick_model(&model_names, &previous_model, default_model.as_deref());
+            let selected_model =
+                pick_model(&model_names, &previous_model, default_model.as_deref());
             let _ = qt_thread.queue(move |mut backend| {
                 let active_instance_id = backend.active_openwebui_instance_id().to_string();
                 if !capability_refresh_matches_selection(
@@ -4272,17 +4293,17 @@ fn render_message(message: &Message) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        group_search_results, ConversationSearchResult, capability_refresh_matches_selection, clear_pending_text_attachments,
+        capability_refresh_matches_selection, clear_pending_text_attachments,
         current_generation_owner, debug_smoke_test_enabled, generation_owner_is_alive,
-        integration_enabled, is_bar_activation, merge_conversation_rows,
+        group_search_results, integration_enabled, is_bar_activation, merge_conversation_rows,
         new_conversation_search_default, next_or_cancel_or_deadline, parse_omarchy_palette,
         parse_omarchy_shell, parse_omarchy_syntax, parse_test_sync_worker_lease_ms,
         pending_text_attachments, read_text_attachment, recover_startup_generations,
         render_message, render_sources_block, retry_sync_worker_startup,
         should_discover_remote_chats, stage_text_attachment, web_search_capability_state, AppCore,
-        OmarchyShellTokens, StreamUpdateCadence, StreamWait, SyncQueueState,
-        MAX_PENDING_TEXT_ATTACHMENTS, MAX_TEXT_ATTACHMENT_BYTES, SOURCE_DETAIL_MARKER,
-        SOURCE_ITEM_MARKER,
+        ConversationSearchResult, OmarchyShellTokens, StreamUpdateCadence, StreamWait,
+        SyncQueueState, MAX_PENDING_TEXT_ATTACHMENTS, MAX_TEXT_ATTACHMENT_BYTES,
+        SOURCE_DETAIL_MARKER, SOURCE_ITEM_MARKER,
     };
     use conversation_model::{
         ContentBlock, Conversation, ConversationId, GenerationRoute, GenerationState, Message,
@@ -5190,7 +5211,10 @@ mod tests {
                 excerpt: excerpt.into(),
             }
         }
-        let (a, b) = (ConversationId(Uuid::new_v4()), ConversationId(Uuid::new_v4()));
+        let (a, b) = (
+            ConversationId(Uuid::new_v4()),
+            ConversationId(Uuid::new_v4()),
+        );
         let hits = vec![
             hit(a, true, "one"),
             hit(b, false, "title"),

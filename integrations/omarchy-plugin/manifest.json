@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "owuichy.chat",
   "name": "Owuichy",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "Owuichy contributors",
   "description": "Thin Omarchy bar control for the native Owuichy app.",
   "kinds": ["bar-widget"],

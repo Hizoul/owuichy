@@ -2,7 +2,7 @@
 # archive checksum; public source fetching is deliberately deferred.
 # Maintainer: Owuichy contributors
 pkgname=owuichy
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='Native local-first AI chat with optional Open WebUI synchronization'
 arch=('x86_64')

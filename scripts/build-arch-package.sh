@@ -6,11 +6,11 @@ mkdir -p "$output"
 output="$(cd "$output" && pwd)"
 case "$output/" in "$repo_root/"*) printf 'Package output must be outside the repository\n' >&2; exit 1 ;; esac
 cd "$repo_root"
-archive="$output/owuichy-0.1.0.tar.gz"
+archive="$output/owuichy-0.2.0.tar.gz"
 # Explicit source allowlist: no .env, personal state, Git metadata or build trees.
 tar --exclude='.env' --exclude='.env.*' --exclude='target' --exclude='.git' \
     --exclude='*.sqlite*' --exclude='*.db' \
-    --transform='s,^,owuichy-0.1.0/,' -czf "$archive" \
+    --transform='s,^,owuichy-0.2.0/,' -czf "$archive" \
     Cargo.toml Cargo.lock LICENSE .gitattributes about.toml deny.toml licenses app crates spike \
     scripts packaging integrations docs/install-arch.md docs/dependency-policy.md
 source_sha="$(sha256sum "$archive")"

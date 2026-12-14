@@ -76,7 +76,7 @@ Dynamic/native runtime license/source obligations remain separate.
 ## Manual installation and upgrade (when explicitly approved)
 
 ```sh
-sudo pacman -U /path/to/owuichy-0.1.0-1-x86_64.pkg.tar.zst
+sudo pacman -U /path/to/owuichy-0.2.0-1-x86_64.pkg.tar.zst
 owuichy
 ```
 

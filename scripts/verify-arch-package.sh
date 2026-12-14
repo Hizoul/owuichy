@@ -4,10 +4,10 @@ repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 output="${1:?Pass the absolute artifact directory from build-arch-package.sh}"
 output="$(cd "$output" && pwd)"
 cd "$repo_root"
-[[ -f "$output/owuichy-0.1.0-1-x86_64.pkg.tar.zst" ]]
+[[ -f "$output/owuichy-0.2.0-1-x86_64.pkg.tar.zst" ]]
 podman build --tag localhost/owuichy-arch-build --file packaging/arch/Containerfile .
 # Refresh recipe metadata against the existing checked source archive.
-source_sha="$(sha256sum "$output/owuichy-0.1.0.tar.gz")"
+source_sha="$(sha256sum "$output/owuichy-0.2.0.tar.gz")"
 source_sha="${source_sha%% *}"
 recipe="$(< packaging/arch/PKGBUILD.in)"
 printf '%s\n' "${recipe//@SOURCE_SHA256@/$source_sha}" > "$output/PKGBUILD"
@@ -22,7 +22,7 @@ podman run --rm --userns=keep-id --user "$(id -u):$(id -g)" \
         printf "%s\n" "${recipe/pkgrel=1/pkgrel=2}" > PKGBUILD
         makepkg --repackage --force --noconfirm
         recipe_report="$(namcap PKGBUILD)"
-        package_report="$(namcap owuichy-0.1.0-2-x86_64.pkg.tar.zst)"
+        package_report="$(namcap owuichy-0.2.0-2-x86_64.pkg.tar.zst)"
         printf "%s\n%s\n" "$recipe_report" "$package_report"
         [[ "$recipe_report" != *" E: "* && "$package_report" != *" E: "* ]]
         makepkg --printsrcinfo > .SRCINFO

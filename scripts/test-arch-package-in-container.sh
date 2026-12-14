@@ -4,7 +4,7 @@ trap 'printf "Arch lifecycle assertion failed at line %s (status %s)\n" "$LINENO
 # Run only inside the disposable package-test container, never on the host.
 [[ -f /run/.containerenv ]] || { printf 'Refusing package lifecycle test outside Podman\n' >&2; exit 1; }
 package_dir="${1:?package artifact directory required}"
-package="$package_dir/owuichy-0.1.0-1-x86_64.pkg.tar.zst"
+package="$package_dir/owuichy-0.2.0-1-x86_64.pkg.tar.zst"
 [[ -f "$package" ]]
 profile="$(mktemp -d)"
 trap 'rm -rf "$profile"' EXIT
@@ -81,11 +81,11 @@ dbus-run-session -- bash -c '
 '
 
 # Upgrade to a second package revision using the same tested source build.
-upgrade="$package_dir/owuichy-0.1.0-2-x86_64.pkg.tar.zst"
+upgrade="$package_dir/owuichy-0.2.0-2-x86_64.pkg.tar.zst"
 [[ -f "$upgrade" ]]
 before_db="$(sqlite3 "$XDG_DATA_HOME/owuichy/client.sqlite3" '.dump')"
 pacman --config "$profile/pacman.conf" -U --noconfirm "$upgrade"
-[[ "$(pacman -Q owuichy)" == 'owuichy 0.1.0-2' ]]
+[[ "$(pacman -Q owuichy)" == 'owuichy 0.2.0-2' ]]
 [[ "$(sqlite3 "$XDG_DATA_HOME/owuichy/client.sqlite3" '.dump')" == "$before_db" ]]
 [[ "$(sha256sum "$XDG_CONFIG_HOME/user-sentinel")" == "$config_hash" ]]
 [[ "$(sha256sum "$XDG_DATA_HOME/owuichy/user-sentinel")" == "$data_hash" ]]

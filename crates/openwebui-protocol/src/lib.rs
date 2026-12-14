@@ -281,21 +281,19 @@ impl OpenWebUiClient {
     /// user's own first pinned model in their UI settings.
     pub async fn default_model(&self) -> Result<Option<String>, OpenWebUiError> {
         let config = self.get_config().await?;
-        let from_config = config
-            .get("default_models")
-            .and_then(|value| match value {
-                Value::String(text) => text
-                    .split(',')
-                    .map(str::trim)
-                    .find(|id| !id.is_empty())
-                    .map(str::to_owned),
-                Value::Array(items) => items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .find(|id| !id.trim().is_empty())
-                    .map(str::to_owned),
-                _ => None,
-            });
+        let from_config = config.get("default_models").and_then(|value| match value {
+            Value::String(text) => text
+                .split(',')
+                .map(str::trim)
+                .find(|id| !id.is_empty())
+                .map(str::to_owned),
+            Value::Array(items) => items
+                .iter()
+                .filter_map(Value::as_str)
+                .find(|id| !id.trim().is_empty())
+                .map(str::to_owned),
+            _ => None,
+        });
         if from_config.is_some() {
             return Ok(from_config);
         }
@@ -1936,8 +1934,7 @@ fn openwebui_output_matches_content_on_import(message: &Value) -> bool {
     if content.trim().is_empty() {
         return true;
     }
-    let without_whitespace =
-        |text: &str| text.split_whitespace().collect::<String>();
+    let without_whitespace = |text: &str| text.split_whitespace().collect::<String>();
     without_whitespace(&strip_details_blocks(content)) == without_whitespace(&projected)
 }
 
@@ -2312,8 +2309,12 @@ mod search_capability_tests {
         let wrapped = "<details type=\"reasoning\" done=\"true\">\n<summary>Thought</summary>\n&gt; thinking\n</details>\nAnswer.";
         assert!(lenient(&json!({"content": wrapped, "output": output})));
         assert!(lenient(&json!({"content": "", "output": output})));
-        assert!(!lenient(&json!({"content": "Something else.", "output": output})));
-        assert!(!lenient(&json!({"content": "Answer.", "output": "not-an-array"})));
+        assert!(!lenient(
+            &json!({"content": "Something else.", "output": output})
+        ));
+        assert!(!lenient(
+            &json!({"content": "Answer.", "output": "not-an-array"})
+        ));
     }
 
     use super::resolve_web_search_capability;

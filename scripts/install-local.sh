@@ -6,7 +6,7 @@ set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
-pkgver=0.1.0
+pkgver=0.2.0
 # Reuse one Cargo target dir across runs so rebuilds stay incremental.
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$repo_root/target}"
 

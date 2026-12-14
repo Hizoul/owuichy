@@ -383,7 +383,7 @@ dependencies = [
 
 [[package]]
 name = "conversation-model"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1388,7 +1388,7 @@ dependencies = [
 
 [[package]]
 name = "owuichy"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "conversation-model",
  "cxx",
@@ -1410,7 +1410,7 @@ dependencies = [
 
 [[package]]
 name = "owuichy-app-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "conversation-model",
  "futures-util",
@@ -1427,7 +1427,7 @@ dependencies = [
 
 [[package]]
 name = "owuichy-openwebui-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-stream",
  "conversation-model",
@@ -1444,7 +1444,7 @@ dependencies = [
 
 [[package]]
 name = "owuichy-secret-storage"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "keyring",
  "thiserror 2.0.21",
@@ -1454,7 +1454,7 @@ dependencies = [
 
 [[package]]
 name = "owuichy-storage"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "conversation-model",
  "owuichy-secret-storage",

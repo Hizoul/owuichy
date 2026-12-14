@@ -4095,13 +4095,12 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 MIT License (MIT)
 Canonical/synthesized text; see provenance supplements.
 Used by:
-- owuichy 0.1.0
-- owuichy-app-core 0.1.0
-- conversation-model 0.1.0
-- owuichy-openwebui-protocol 0.1.0
-- owuichy-provider-openai 0.1.0
-- owuichy-secret-storage 0.1.0
-- owuichy-storage 0.1.0
+- owuichy 0.2.0
+- owuichy-app-core 0.2.0
+- conversation-model 0.2.0
+- owuichy-openwebui-protocol 0.2.0
+- owuichy-secret-storage 0.2.0
+- owuichy-storage 0.2.0
 - linux-keyutils 0.2.5
 MIT License
 
