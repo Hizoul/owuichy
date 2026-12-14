@@ -1224,20 +1224,8 @@ impl AppCore {
                 }
                 continue;
             }
-            let existing_deletion = self
-                .repository
-                .load_incoming_remote_deletion(&instance_key, conversation_id)?;
-            if existing_deletion
-                .as_ref()
-                .is_none_or(|deletion| deletion.remote_chat_id != *remote_chat_id)
-            {
-                self.repository.record_incoming_remote_deletion(
-                    &instance_key,
-                    conversation_id,
-                    remote_chat_id,
-                    now_ms(),
-                )?;
-            }
+            // Default policy: a chat deleted on the server is removed locally too.
+            self.repository.delete_conversation(conversation_id)?;
             reconciled.push(current);
         }
         Ok(reconciled)
@@ -1540,13 +1528,8 @@ impl AppCore {
             let current_remote = match client.get_chat(remote_chat_id).await {
                 Ok(chat) => chat,
                 Err(error) if remote_chat_is_gone(&error) => {
-                    // Surface the deletion (restore/remove) instead of a generic failure.
-                    self.repository.record_incoming_remote_deletion(
-                        &instance_key,
-                        conversation_id,
-                        remote_chat_id,
-                        now_ms(),
-                    )?;
+                    // Deleted on the server: the local copy goes too (default policy).
+                    self.repository.delete_conversation(conversation_id)?;
                     return Err(AppCoreError::RemoteChatDeleted);
                 }
                 Err(error) => return Err(error.into()),
@@ -2158,6 +2141,49 @@ impl AppCore {
         Ok(())
     }
 
+    /// Replaces a conflicted conversation with the server's copy. The server is the
+    /// source of truth, so the local edits that lost the conflict are discarded.
+    pub async fn adopt_remote_conflict(
+        &mut self,
+        instance_id: Uuid,
+        conversation_id: ConversationId,
+    ) -> Result<(), AppCoreError> {
+        let instance_key = instance_id.to_string();
+        let conversation = self
+            .repository
+            .load_conversation(conversation_id)?
+            .ok_or(AppCoreError::ConversationNotFound(conversation_id))?;
+        if conversation.sync_instance_id.as_deref() != Some(instance_key.as_str()) {
+            return Err(AppCoreError::ConversationNotSynced);
+        }
+        let remote_chat_id = conversation
+            .remote_mappings
+            .get(&instance_key)
+            .cloned()
+            .ok_or(AppCoreError::OpenWebUiChatNotSynchronized)?;
+        let status = self
+            .openwebui_sync_status(instance_id, conversation_id)?
+            .ok_or(AppCoreError::SyncConflictNotFound)?;
+        if status.state != SyncQueueState::Conflict {
+            return Err(AppCoreError::SyncConflictNotFound);
+        }
+        let instance = self
+            .repository
+            .load_openwebui_instance(instance_id)?
+            .ok_or(AppCoreError::OpenWebUiInstanceNotFound(instance_id))?;
+        let client = self.openwebui_client_for_instance(&instance)?;
+        if client.get_chat_if_exists(&remote_chat_id).await?.is_none() {
+            // Deleted on the server while the conflict was open.
+            self.repository.delete_conversation(conversation_id)?;
+            return Ok(());
+        }
+        self.import_openwebui_chat(instance_id, &remote_chat_id)
+            .await?;
+        self.repository
+            .resolve_sync_conflicts_with_remote(&instance_key, conversation_id)?;
+        Ok(())
+    }
+
     pub fn upload_conflict_as_new_remote(
         &mut self,
         instance_id: Uuid,
@@ -2284,6 +2310,20 @@ impl AppCore {
                 match kind {
                     SyncFailureKind::Conflict => {
                         self.repository.mark_sync_conflict(&item, &safe_error)?;
+                        // The server is the source of truth: take its copy.
+                        if let Ok(conversation_id) =
+                            Uuid::parse_str(&item.object_id).map(ConversationId)
+                        {
+                            if let Err(error) = self
+                                .adopt_remote_conflict(instance_id, conversation_id)
+                                .await
+                            {
+                                eprintln!(
+                                    "[sync] could not take the server copy for {}: {error}",
+                                    item.object_id
+                                );
+                            }
+                        }
                     }
                     SyncFailureKind::Retry if item.attempt_count < MAX_SYNC_ATTEMPTS => {
                         let delay = sync_retry_delay_ms(item.attempt_count);

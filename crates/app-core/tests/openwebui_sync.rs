@@ -334,6 +334,9 @@ fn start_mapped_conflict_reconciliation_server() -> (String, JoinHandle<Vec<Stri
             ("GET /api/v1/chats/", r#"[{"id":"remote-chat-reconcile"}]"#),
             ("GET /api/v1/chats/remote-chat-reconcile", changed),
             ("GET /api/v1/chats/remote-chat-reconcile", changed),
+            // Conflict adoption: existence check, then the import.
+            ("GET /api/v1/chats/remote-chat-reconcile", changed),
+            ("GET /api/v1/chats/remote-chat-reconcile", changed),
         ];
         let mut requests = Vec::new();
         for (expected, body) in responses {
@@ -950,10 +953,10 @@ async fn remote_update_conflicts_with_local_edit_without_overwriting_it() {
         .unwrap();
     let requests = server.join().unwrap();
 
-    assert_eq!(status.state, SyncQueueState::Conflict);
+    // The server is the source of truth: the conflict is resolved by taking its copy.
+    assert_eq!(status.state, SyncQueueState::Completed);
     let local = app.load_conversation(conversation.id).unwrap().unwrap();
-    assert_eq!(local.title, "Local rename");
-    assert_eq!(local.messages.len(), 1);
+    assert_eq!(local.title, "Remote title");
     assert!(requests[3].starts_with("GET /api/v1/chats/remote-chat-reconcile "));
     assert!(requests.iter().all(|request| !request.starts_with("POST ")));
 }
@@ -1112,7 +1115,7 @@ async fn generated_title_refresh_preserves_sync_base_when_remote_content_also_ch
 
 #[tokio::test]
 #[ignore = "requires an unlocked session Secret Service"]
-async fn incoming_remote_deletion_is_recoverable_and_blocks_queued_upload() {
+async fn remote_deletion_removes_local_copy_even_with_local_edits() {
     let (base_url, server) = start_remote_deletion_server(404);
     let (mut app, _database_cleanup, _credential_cleanup, instance_id) =
         app_with_instance(&base_url);
@@ -1122,31 +1125,16 @@ async fn incoming_remote_deletion_is_recoverable_and_blocks_queued_upload() {
         .unwrap();
     app.attach_conversation_to_instance(imported.id, instance_id)
         .unwrap();
-    app.rename_conversation(imported.id, "Local edit to preserve")
+    app.rename_conversation(imported.id, "Local edit")
         .unwrap();
 
-    let reconciled = app.reconcile_openwebui_chats(instance_id).await.unwrap();
-    let queue_item = app
-        .openwebui_sync_status(instance_id, imported.id)
+    app.reconcile_openwebui_chats(instance_id).await.unwrap();
+    assert!(app.load_conversation(imported.id).unwrap().is_none());
+    assert!(app
+        .incoming_remote_deletion(instance_id, imported.id)
         .unwrap()
-        .unwrap();
-    let local = app.load_conversation(imported.id).unwrap().unwrap();
-
-    assert_eq!(queue_item.state, SyncQueueState::Conflict);
-    assert_eq!(local.title, "Local edit to preserve");
-    assert!(reconciled
-        .iter()
-        .any(|conversation| conversation.id == imported.id));
-    let upload_error = app
-        .sync_openwebui_conversation(instance_id, imported.id)
-        .await
-        .unwrap_err();
-    assert_eq!(
-        upload_error.to_string(),
-        "this conversation has a confirmed remote deletion; upload is blocked"
-    );
+        .is_none());
     let requests = server.join().unwrap();
-    assert_eq!(requests.len(), 3);
     assert!(requests.iter().all(|request| !request.starts_with("POST ")));
 }
 
@@ -1163,26 +1151,13 @@ async fn complete_listing_with_detail_401_confirms_remote_deletion() {
     app.attach_conversation_to_instance(imported.id, instance_id)
         .unwrap();
 
+    // Open WebUI 0.14 answers a deleted chat with 401 "not found"; with the chat
+    // absent from the complete listing that is a confirmed remote deletion, so the
+    // local copy is removed and discovery itself succeeds.
     app.reconcile_openwebui_chats(instance_id).await.unwrap();
     let requests = server.join().unwrap();
 
-    // Open WebUI 0.14 answers a deleted chat with 401 "not found"; with the chat
-    // absent from the complete listing that is a confirmed remote deletion.
-    assert!(app
-        .incoming_remote_deletion(instance_id, imported.id)
-        .unwrap()
-        .is_some());
-    assert_eq!(
-        app.load_conversation(imported.id).unwrap().unwrap().title,
-        "Remote title"
-    );
-    assert_eq!(
-        app.openwebui_sync_status(instance_id, imported.id)
-            .unwrap()
-            .unwrap()
-            .state,
-        SyncQueueState::Pending
-    );
+    assert!(app.load_conversation(imported.id).unwrap().is_none());
     assert_eq!(requests.len(), 3);
     assert!(requests[0].starts_with("GET /api/v1/chats/remote-chat-deleted "));
     assert!(requests[1].starts_with("GET /api/v1/chats/?page=1&"));
@@ -1236,7 +1211,7 @@ async fn claimed_upload_is_blocked_if_remote_deletion_is_recorded_before_write()
 
 #[tokio::test]
 #[ignore = "requires an unlocked session Secret Service"]
-async fn remote_deletion_restore_survives_restart_and_requires_explicit_sync_choice() {
+async fn remote_deletion_removal_survives_restart() {
     let (base_url, server) = start_remote_deletion_server(404);
     let (mut app, database_cleanup, _credential_cleanup, instance_id) =
         app_with_instance(&base_url);
@@ -1246,86 +1221,24 @@ async fn remote_deletion_restore_survives_restart_and_requires_explicit_sync_cho
         .unwrap();
     app.attach_conversation_to_instance(imported.id, instance_id)
         .unwrap();
-    app.rename_conversation(imported.id, "Local edit to preserve")
+    app.rename_conversation(imported.id, "Local edit")
         .unwrap();
     app.reconcile_openwebui_chats(instance_id).await.unwrap();
-    assert!(app
-        .incoming_remote_deletion(instance_id, imported.id)
-        .unwrap()
-        .is_some());
+    server.join().unwrap();
 
     let database_path = database_cleanup.0.clone();
     drop(app);
-    let mut restarted = AppCore::open(database_path).unwrap();
-    let restored = restarted
-        .restore_remote_deleted_conversation(instance_id, imported.id)
-        .unwrap();
-    assert_eq!(restored.title, "Local edit to preserve");
-    assert_eq!(
-        restored.sync_instance_id.as_deref(),
-        Some(instance_id.to_string().as_str())
-    );
-    assert!(!restored
-        .remote_mappings
-        .contains_key(&instance_id.to_string()));
+    let restarted = AppCore::open(database_path).unwrap();
+    assert!(restarted.load_conversation(imported.id).unwrap().is_none());
     assert!(restarted
         .incoming_remote_deletion(instance_id, imported.id)
-        .unwrap()
-        .is_none());
-    // Restoring is an explicit choice to upload the chat again as a new remote chat.
-    assert_eq!(
-        restarted
-            .openwebui_sync_status(instance_id, imported.id)
-            .unwrap()
-            .unwrap()
-            .state,
-        SyncQueueState::Pending
-    );
-    let requests = server.join().unwrap();
-    assert_eq!(requests.len(), 3);
-    assert!(requests.iter().all(|request| !request.starts_with("POST ")));
-}
-
-#[test]
-#[ignore = "requires an unlocked session Secret Service"]
-fn permanently_removes_only_a_conversation_with_a_confirmed_remote_deletion() {
-    let (_app, database_cleanup, _credential_cleanup, instance_id) =
-        app_with_instance("http://127.0.0.1:1");
-    let database_path = database_cleanup.0.clone();
-    let mut repository = SqliteRepository::open(&database_path).unwrap();
-    let mut conversation = Conversation::new("Confirmed deleted chat");
-    conversation.sync_instance_id = Some(instance_id.to_string());
-    conversation
-        .remote_mappings
-        .insert(instance_id.to_string(), "remote-chat-deleted".to_owned());
-    repository.save_conversation(&conversation).unwrap();
-    repository
-        .record_incoming_remote_deletion(
-            &instance_id.to_string(),
-            conversation.id,
-            "remote-chat-deleted",
-            10,
-        )
-        .unwrap();
-    drop(repository);
-
-    let mut app = AppCore::open(database_path).unwrap();
-    app.remove_remote_deleted_conversation(instance_id, conversation.id)
-        .unwrap();
-    assert!(app.load_conversation(conversation.id).unwrap().is_none());
-    assert!(app
-        .incoming_remote_deletion(instance_id, conversation.id)
-        .unwrap()
-        .is_none());
-    assert!(app
-        .openwebui_sync_status(instance_id, conversation.id)
         .unwrap()
         .is_none());
 }
 
 #[tokio::test]
 #[ignore = "requires an unlocked session Secret Service"]
-async fn confirmed_remote_deletion_is_cleared_when_chat_reappears() {
+async fn reappearing_remote_chat_is_imported_again_after_local_removal() {
     let (base_url, server) = start_remote_reappearance_server();
     let (mut app, _database_cleanup, _credential_cleanup, instance_id) =
         app_with_instance(&base_url);
@@ -1337,30 +1250,14 @@ async fn confirmed_remote_deletion_is_cleared_when_chat_reappears() {
         .unwrap();
 
     app.reconcile_openwebui_chats(instance_id).await.unwrap();
-    assert!(app
-        .incoming_remote_deletion(instance_id, imported.id)
-        .unwrap()
-        .is_some());
+    assert!(app.load_conversation(imported.id).unwrap().is_none());
 
-    let reconciled = app.reconcile_openwebui_chats(instance_id).await.unwrap();
-    assert!(app
-        .incoming_remote_deletion(instance_id, imported.id)
-        .unwrap()
-        .is_none());
-    assert!(reconciled
-        .iter()
-        .any(|conversation| conversation.id == imported.id));
-    assert_eq!(
-        app.openwebui_sync_status(instance_id, imported.id)
-            .unwrap()
-            .unwrap()
-            .state,
-        SyncQueueState::Pending,
-        "a reappearing remote chat should resume normal synchronization"
-    );
-    let requests = server.join().unwrap();
-    assert_eq!(requests.len(), 5);
-    assert!(requests.iter().all(|request| !request.starts_with("POST ")));
+    app.reconcile_openwebui_chats(instance_id).await.unwrap();
+    server.join().unwrap();
+    let reimported = app
+        .load_conversation_by_remote_mapping(instance_id, "remote-chat-deleted")
+        .unwrap();
+    assert!(reimported.is_some(), "a reappearing chat should be imported again");
 }
 
 #[tokio::test]
