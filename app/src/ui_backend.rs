@@ -3949,6 +3949,9 @@ fn format_generation_failure_status(
 }
 
 fn format_openwebui_turn_error(error: &str) -> String {
+    if error.contains("deleted on the server") {
+        return "Error: this chat was deleted on the server, so nothing was sent. Restore it from the sidebar or start a new chat.".to_owned();
+    }
     let detail: String = error.chars().take(300).collect();
     let error = error.to_ascii_lowercase();
     let guidance = if error.contains("http 401")

@@ -75,6 +75,8 @@ pub enum AppCoreError {
     RemoteDeletionNotFound,
     #[error("this conversation has a confirmed remote deletion; upload is blocked")]
     IncomingRemoteDeletionBlocksUpload,
+    #[error("this chat was deleted on the server")]
+    RemoteChatDeleted,
     #[error("the selected Open WebUI instance does not advertise Web Search")]
     WebSearchUnavailable,
     #[error("the conversation has no synchronized Open WebUI chat mapping")]
@@ -1535,7 +1537,20 @@ impl AppCore {
                 return Err(AppCoreError::RemoteChatDiverged);
             };
             let base: Value = serde_json::from_str(&base_json)?;
-            let current_remote = client.get_chat(remote_chat_id).await?;
+            let current_remote = match client.get_chat(remote_chat_id).await {
+                Ok(chat) => chat,
+                Err(error) if remote_chat_is_gone(&error) => {
+                    // Surface the deletion (restore/remove) instead of a generic failure.
+                    self.repository.record_incoming_remote_deletion(
+                        &instance_key,
+                        conversation_id,
+                        remote_chat_id,
+                        now_ms(),
+                    )?;
+                    return Err(AppCoreError::RemoteChatDeleted);
+                }
+                Err(error) => return Err(error.into()),
+            };
             if current_remote != base {
                 return Err(AppCoreError::RemoteChatDiverged);
             }
@@ -1810,10 +1825,7 @@ impl AppCore {
                     // The chat was deleted on the server. Open WebUI 0.14 answers 401
                     // "not found" here; leave this conversation as it is so the rest of
                     // the sync pass still runs.
-                    Err(OpenWebUiError::HttpStatus {
-                        status: 401 | 404 | 410,
-                        ..
-                    }) => return Ok(conversation),
+                    Err(error) if remote_chat_is_gone(&error) => return Ok(conversation),
                     Err(error) => return Err(error.into()),
                 };
                 if remote_generations_settled(&chat) {
@@ -2488,6 +2500,17 @@ fn remote_generations_settled(chat: &Value) -> bool {
         && assistants.all(|message| message.get("done").and_then(Value::as_bool) == Some(true))
 }
 
+/// Open WebUI reports a deleted chat as 404/410, or as 401 "not found" on 0.14.
+fn remote_chat_is_gone(error: &OpenWebUiError) -> bool {
+    matches!(
+        error,
+        OpenWebUiError::HttpStatus {
+            status: 401 | 404 | 410,
+            ..
+        }
+    )
+}
+
 #[cfg(test)]
 mod sync_failure_tests {
     use super::*;
@@ -2554,4 +2577,3 @@ mod sync_failure_tests {
         assert!(matches!(kind, SyncFailureKind::Permanent));
     }
 }
-
