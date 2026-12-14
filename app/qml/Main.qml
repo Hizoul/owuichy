@@ -1605,23 +1605,33 @@ ApplicationWindow {
                                         && root.backend.active_conversation_id.length > 0
                                     onClicked: textAttachmentDialog.open()
                                 }
-                                OTextArea {
-                                    id: composer
+                                // Grow with the text up to a cap, then scroll. The
+                                // field is as tall as its wrapped content and the
+                                // ScrollView scrolls it, so long messages stay
+                                // reachable. The preferred height comes from text
+                                // metrics rather than contentHeight, which would loop
+                                // while the width is still being laid out.
+                                ScrollView {
+                                    id: composerScroll
                                     Layout.fillWidth: true
                                     Layout.minimumWidth: 120
                                     Layout.preferredWidth: 400
+                                    Layout.preferredHeight: Math.min(
+                                        220, Math.max(theme.controlHeight,
+                                            Math.max(1, composer.lineCount) * (composer.font.pixelSize + 4)
+                                            + composer.topPadding + composer.bottomPadding))
+                                    clip: true
+                                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                                OTextArea {
+                                    id: composer
+                                    width: composerScroll.availableWidth
+                                    // The ScrollView scrolls by the child's implicit size.
+                                    implicitHeight: contentHeight + topPadding + bottomPadding
+                                    height: Math.max(composerScroll.availableHeight, implicitHeight)
                                     theme: root.appTheme
                                     // The card is the field: no second frame inside it.
                                     padX: theme.spaceSm
                                     padY: theme.spaceSm
-                                    // Grow with the text up to a cap, then scroll.
-                                    // Sized from the text metrics rather than
-                                    // contentHeight, which would loop while the
-                                    // width is still being laid out.
-                                    Layout.preferredHeight: Math.min(
-                                        220, Math.max(theme.controlHeight,
-                                            Math.max(1, lineCount) * (font.pixelSize + 4)
-                                            + topPadding + bottomPadding))
                                     enabled: !root.backend.busy
                                     placeholderText: qsTr("Ask anything\u2026")
                                     background: Item {}
@@ -1654,6 +1664,7 @@ ApplicationWindow {
                                             event.accepted = false
                                         }
                                     }
+                                }
                                 }
                                 OButton {
                                     theme: root.appTheme
