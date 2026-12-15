@@ -164,6 +164,9 @@ impl Drop for RemoteChatCleanup {
 #[tokio::test]
 #[ignore = "requires OWUI_API_KEY or OWUI_USER/OWUI_PW, live network, and unlocked Secret Service"]
 async fn live_upload_reads_back_exact_chat_then_deletes_only_its_probe() {
+    if live_tests_disabled() {
+        return;
+    }
     let base_url =
         std::env::var("OWUI_BASE_URL").unwrap_or_else(|_| "https://chat.mmb2.click".to_owned());
     let api_key = std::env::var("OWUI_API_KEY")
@@ -800,6 +803,9 @@ async fn live_upload_reads_back_exact_chat_then_deletes_only_its_probe() {
 #[tokio::test]
 #[ignore = "requires OWUI_API_KEY, live network, and unlocked Secret Service; creates/deletes one disposable chat"]
 async fn live_recovered_openwebui_task_tracks_remote_activity() {
+    if live_tests_disabled() {
+        return;
+    }
     let base_url =
         std::env::var("OWUI_BASE_URL").unwrap_or_else(|_| "https://chat.mmb2.click".to_owned());
     let api_key = std::env::var("OWUI_API_KEY")
@@ -1067,6 +1073,9 @@ async fn live_recovered_openwebui_task_tracks_remote_activity() {
 #[tokio::test]
 #[ignore = "requires OWUI_API_KEY and live network; creates and deletes one disposable chat"]
 async fn live_chat_listing_and_deletion_readback_match_server_behavior() {
+    if live_tests_disabled() {
+        return;
+    }
     let base_url =
         std::env::var("OWUI_BASE_URL").unwrap_or_else(|_| "https://chat.mmb2.click".to_owned());
     let api_key = std::env::var("OWUI_API_KEY").expect("OWUI_API_KEY is required");
@@ -1125,6 +1134,9 @@ async fn live_chat_listing_and_deletion_readback_match_server_behavior() {
 #[tokio::test]
 #[ignore = "requires OWUI_API_KEY, live network, and unlocked Secret Service; creates and deletes one disposable chat"]
 async fn live_mapped_chat_remote_edit_is_pulled_by_periodic_reconciliation() {
+    if live_tests_disabled() {
+        return;
+    }
     let base_url =
         std::env::var("OWUI_BASE_URL").unwrap_or_else(|_| "https://chat.mmb2.click".to_owned());
     let api_key = std::env::var("OWUI_API_KEY").expect("OWUI_API_KEY is required");
@@ -1276,4 +1288,14 @@ fn read_request_head(stream: &mut TcpStream) -> String {
         bytes.extend_from_slice(&chunk[..count]);
     }
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Live Open WebUI tests call a real server and can incur inference cost, so they
+/// run only when OWUI_LIVE_TESTS=1 is set explicitly.
+fn live_tests_disabled() -> bool {
+    if std::env::var("OWUI_LIVE_TESTS").as_deref() == Ok("1") {
+        return false;
+    }
+    eprintln!("skipped live Open WebUI test: set OWUI_LIVE_TESTS=1 to run it (incurs inference cost)");
+    true
 }

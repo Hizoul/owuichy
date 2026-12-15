@@ -4297,6 +4297,16 @@ fn render_message(message: &Message) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Live Open WebUI tests call a real server and can incur inference cost, so they
+    /// run only when OWUI_LIVE_TESTS=1 is set explicitly.
+    fn live_tests_disabled() -> bool {
+        if std::env::var("OWUI_LIVE_TESTS").as_deref() == Ok("1") {
+            return false;
+        }
+        eprintln!("skipped live Open WebUI test: set OWUI_LIVE_TESTS=1 to run it (incurs inference cost)");
+        true
+    }
+
     use super::{
         capability_refresh_matches_selection, clear_pending_text_attachments,
         current_generation_owner, debug_smoke_test_enabled, generation_owner_is_alive,
@@ -4731,16 +4741,25 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires OWUI_API_KEY, live network, and unlocked Secret Service; creates/deletes one disposable chat"]
     async fn live_task_recovery_reconciles_after_generation_owner_process_is_killed() {
+    if live_tests_disabled() {
+        return;
+    }
         run_live_task_process_probe(false).await;
     }
 
     #[tokio::test]
     #[ignore = "requires OWUI_API_KEY, live network, and unlocked Secret Service; creates/deletes one disposable chat"]
     async fn live_completed_task_reconciliation_after_generation_owner_process_is_killed() {
+    if live_tests_disabled() {
+        return;
+    }
         run_live_task_process_probe(true).await;
     }
 
     async fn run_live_task_process_probe(import_completed_remote_answer: bool) {
+    if live_tests_disabled() {
+        return;
+    }
         const MODEL: &str = "nemotron-3-nano:30b";
         const TEST_NAME: &str = "ui_backend::tests::live_task_generation_child_process";
         let base_url =
@@ -5029,12 +5048,18 @@ mod tests {
     #[tokio::test]
     #[ignore = "child process helper for the ignored live OpenWebUI task probes"]
     async fn live_task_generation_child_process() {
+    if live_tests_disabled() {
+        return;
+    }
         if std::env::var_os(LIVE_TASK_CHILD_DB_ENV).is_some() {
             run_live_task_generation_child().await;
         }
     }
 
     async fn run_live_task_generation_child() {
+    if live_tests_disabled() {
+        return;
+    }
         const MODEL: &str = "nemotron-3-nano:30b";
         let database = std::env::var(LIVE_TASK_CHILD_DB_ENV).unwrap();
         let wait_for_remote_completion =

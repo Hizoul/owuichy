@@ -96,6 +96,9 @@ impl Drop for RemoteProbe {
 #[tokio::test]
 #[ignore = "requires OWUI_API_KEY, live network, and unlocked Secret Service"]
 async fn live_mapped_update_preserves_pin_folder_tags_and_branch_metadata() {
+    if live_tests_disabled() {
+        return;
+    }
     let base_url = std::env::var("OWUI_BASE_URL").expect("OWUI_BASE_URL required");
     let key = std::env::var("OWUI_API_KEY").expect("OWUI_API_KEY required");
     let client =
@@ -399,4 +402,14 @@ async fn live_mapped_update_preserves_pin_folder_tags_and_branch_metadata() {
         .any(|folder| folder["id"] == folder_id));
     probe.folder_id = None;
     eprintln!("metadata preservation and exact owned-resource cleanup verified");
+}
+
+/// Live Open WebUI tests call a real server and can incur inference cost, so they
+/// run only when OWUI_LIVE_TESTS=1 is set explicitly.
+fn live_tests_disabled() -> bool {
+    if std::env::var("OWUI_LIVE_TESTS").as_deref() == Ok("1") {
+        return false;
+    }
+    eprintln!("skipped live Open WebUI test: set OWUI_LIVE_TESTS=1 to run it (incurs inference cost)");
+    true
 }

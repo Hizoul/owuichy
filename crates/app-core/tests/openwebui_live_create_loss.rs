@@ -768,6 +768,9 @@ fn write_response(stream: &mut TcpStream, status: u16, body: &[u8]) -> std::io::
 #[tokio::test]
 #[ignore = "requires OWUI_API_KEY, live network, and unlocked Secret Service; creates and deletes one disposable chat"]
 async fn live_create_response_loss_conflicts_after_server_acceptance_without_retry() {
+    if live_tests_disabled() {
+        return;
+    }
     let api_key = std::env::var("OWUI_API_KEY").expect("OWUI_API_KEY is required");
     let upstream_base_url =
         std::env::var("OWUI_BASE_URL").unwrap_or_else(|_| DEFAULT_BASE_URL.to_owned());
@@ -961,16 +964,25 @@ async fn live_create_response_loss_conflicts_after_server_acceptance_without_ret
 #[tokio::test]
 #[ignore = "requires OWUI_API_KEY, live network, and unlocked Secret Service; creates and deletes one disposable chat"]
 async fn live_mapped_update_retries_after_injected_503_and_appcore_restart() {
+    if live_tests_disabled() {
+        return;
+    }
     run_live_mapped_update_retry(ProxyMode::InjectMappedUpdate503).await;
 }
 
 #[tokio::test]
 #[ignore = "requires OWUI_API_KEY, live network, and unlocked Secret Service; creates and deletes one disposable chat"]
 async fn live_mapped_update_retries_after_connection_drop_and_appcore_restart() {
+    if live_tests_disabled() {
+        return;
+    }
     run_live_mapped_update_retry(ProxyMode::InjectMappedUpdateDisconnect).await;
 }
 
 async fn run_live_mapped_update_retry(mode: ProxyMode) {
+    if live_tests_disabled() {
+        return;
+    }
     let api_key = std::env::var("OWUI_API_KEY").expect("OWUI_API_KEY is required");
     let upstream_base_url =
         std::env::var("OWUI_BASE_URL").unwrap_or_else(|_| DEFAULT_BASE_URL.to_owned());
@@ -1155,4 +1167,14 @@ async fn run_live_mapped_update_retry(mode: ProxyMode) {
         .cleanup_now()
         .await
         .expect("delete and verify absence of only the disposable remote chat");
+}
+
+/// Live Open WebUI tests call a real server and can incur inference cost, so they
+/// run only when OWUI_LIVE_TESTS=1 is set explicitly.
+fn live_tests_disabled() -> bool {
+    if std::env::var("OWUI_LIVE_TESTS").as_deref() == Ok("1") {
+        return false;
+    }
+    eprintln!("skipped live Open WebUI test: set OWUI_LIVE_TESTS=1 to run it (incurs inference cost)");
+    true
 }
