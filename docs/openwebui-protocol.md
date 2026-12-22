@@ -65,6 +65,11 @@ The native client persists a local generation route, state and owner identity on
 - A deleted chat answers `GET /api/v1/chats/{id}` with 401 "not found", not 404. The adapter treats 401, 404 and 410 as absent.
 - Endpoints still in use and unchanged: `/api/config`, `/api/models`, `/api/v1/auths/signin`, `/api/v1/auths/`, `/api/v1/users/user/settings`, `/api/v1/chats/` (list, `page`, `include_folders`, `include_pinned`), `/api/v1/chats/search` (`text`, `page`), `/api/v1/chats/new`, `/api/v1/chats/{id}` (GET, POST, DELETE).
 
+A reproducible 0.14.3 test stack (pinned Open WebUI container plus a scripted
+OpenAI-compatible provider, no inference cost) is documented in
+`docs/test-instance.md`; it drives the run lifecycle and the built-in `ask_user`
+tool deterministically.
+
 The verified Search request is `POST /api/chat/completions` with `model`, active-branch `messages`, `stream:true`, `chat_id`, assistant `id`, `session_id`, `user_message` (the synced, mapped user node), and `features: {"web_search":true}`. Before POST, the native app uploads and reads back the updated tree with the mapped assistant placeholder as `history.currentId`, including `done:false`, `model`, `modelName`, and `modelIdx`. Open WebUI 0.11.4 returns `{"status":true,"task_ids":[...],"chat_id":"..."}` instead of SSE for this task-enabled flow. The adapter polls `GET /api/tasks/chat/{chat_id}` and `GET /api/v1/chats/{id}`; growing chat-record content becomes incremental deltas, and a non-prefix server revision becomes a replacement delta. When tasks finish, a final GET imports content, `output`, and sources back into the same local assistant ID. The live disposable test received multiple deltas and structured sources. SSE remains supported as a fallback for deployments returning an event stream.
 
 ## Streaming / socket observations

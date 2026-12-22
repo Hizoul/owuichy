@@ -2,4 +2,6 @@
 /target/
 **/target/
 *.sqlite3
+__pycache__/
 /app/.qmlls.ini
+/.owui-test/
