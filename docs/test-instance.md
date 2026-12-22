@@ -149,6 +149,47 @@ podman run --rm \
 
 `OWUI_LIVE_TESTS=1` gates the opt-in live tests; without it they stay ignored.
 
+## Scenario tests (regression coverage against the running instance)
+
+`crates/openwebui-protocol/tests/owui_test_instance.rs` drives the production
+client against the running instance on an existing (multi-turn) chat:
+
+| Test | Scenario |
+| --- | --- |
+| `slow_stream_on_an_old_chat_persists_the_whole_reply` | `scenario/slow-stream` on a two-turn chat; asserts every delta arrives and the streamed text equals the persisted reply (`done:true`) |
+| `ask_user_pause_is_visible_in_the_chat_record_and_runs` | `scenario/ask-user`; asserts the client reports `AwaitingUserInput { tool: "ask_user" }`, the run listing stays empty and the stored assistant keeps the pending `function_call` |
+| `rest_chat_update_cannot_answer_a_paused_question` | documents that a non-browser client cannot answer: the chat update accepts the write but drops the assistant `output` change |
+
+Run them the same way as the other live tests:
+
+```sh
+podman run --rm \
+  --env-file .owui-test/env.sh \
+  --env OWUI_LIVE_TESTS=1 \
+  -v "$PWD":/workspace -v /dev/null:/workspace/.cargo/config.toml:ro \
+  -w /workspace localhost/owuichy-ci \
+  cargo test -p owuichy-openwebui-protocol --test owui_test_instance -- --ignored
+```
+
+(`/dev/null` over `.cargo/config.toml` neutralizes the host's clang/mold linker
+configuration; the image builds with the default toolchain.) The tests configure
+the scripted provider through `/__control/config`, so they need
+`OWUI_TEST_PROVIDER_URL` from the env file.
+
+Pre-fix behaviour of the same wire shapes, recorded by running the two protocol
+scenarios against the tree before the fix:
+
+```
+pre-fix ask_user outcome: Open WebUI completion response did not contain assistant content
+pre-fix slow-stream content after the stream ended: "Scripted test "
+```
+
+i.e. the paused turn was reported as a local end of the stream (rendered as
+"response ended locally … the remote task may still be running") and a still
+writing turn was cut off after its first chunk. Both are now covered by
+`crates/openwebui-protocol/tests/completion_pause.rs`, which fails on the
+pre-fix code and passes after it.
+
 ## Open WebUI 0.14.3 behaviour observed with this harness
 
 Recorded on 2026-12-22 against the pinned image (single uvicorn worker, no

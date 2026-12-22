@@ -3,9 +3,11 @@ use conversation_model::{
     GenerationState, MessageId, MessageRole, ModelError, TextAttachment,
 };
 use owuichy_openwebui_protocol::{
-    from_openwebui_chat, openwebui_chat_title, preserve_openwebui_chat_metadata, to_openwebui_chat,
+    classify_openwebui_generation, from_openwebui_chat, observe_openwebui_generation,
+    openwebui_chat_title, preserve_openwebui_chat_metadata, to_openwebui_chat,
     validate_openwebui_chat_readback, OpenWebUiAuth, OpenWebUiCapabilities, OpenWebUiClient,
     OpenWebUiCompletionRequest, OpenWebUiCompletionStream, OpenWebUiError,
+    OpenWebUiGenerationStatus,
 };
 use owuichy_secret_storage::{CredentialId, KeyringSecretStore, SecretStorageError, SecretValue};
 use owuichy_storage::{
@@ -22,6 +24,30 @@ use uuid::Uuid;
 
 mod paths;
 pub use paths::{database_path, DataDirectoryError};
+
+/// `generation.remote_task_status`: Open WebUI's run listing contains a run for
+/// this chat, so the remote generation is definitely running.
+pub const REMOTE_TASK_ACTIVE: &str = "active";
+/// `generation.remote_task_status`: Open WebUI paused the run until the user
+/// answers its `ask_user` question, or approves a tool call, in the Open WebUI
+/// web UI. The run listing is empty while paused.
+pub const REMOTE_TASK_AWAITING_INPUT: &str = "awaiting_input";
+/// `generation.remote_task_status`: the mapped chat record reports the assistant
+/// message finished, so no remote work remains for it.
+pub const REMOTE_TASK_INACTIVE: &str = "inactive";
+/// `generation.remote_task_status`: no run is listed and the message is not
+/// finished. The server has not registered (or has lost) the run, so the remote
+/// state is not knowable and must not be described as active.
+pub const REMOTE_TASK_UNCONFIRMED: &str = "unconfirmed";
+
+/// True when a remote generation has not settled and the mapped chat must not be
+/// uploaded over it.
+fn remote_generation_is_unsettled(status: Option<&str>) -> bool {
+    matches!(
+        status,
+        Some(REMOTE_TASK_ACTIVE | REMOTE_TASK_AWAITING_INPUT | REMOTE_TASK_UNCONFIRMED)
+    )
+}
 
 #[derive(Debug, Error)]
 pub enum AppCoreError {
@@ -945,8 +971,11 @@ impl AppCore {
                             .metadata
                             .get("generation.remote_task_status")
                             .map(String::as_str)
-                            == Some("inactive")
+                            == Some(REMOTE_TASK_INACTIVE)
                     });
+                    // A running, paused (ask_user / approval) or unconfirmed remote
+                    // generation must not be replaced by a local upload, so the chat
+                    // is left untouched until it settles.
                     if conversation.messages.iter().any(|message| {
                         message.role == MessageRole::Assistant
                             && message.generation_route() == Some(GenerationRoute::OpenWebUi)
@@ -954,11 +983,12 @@ impl AppCore {
                                 message.generation_state(),
                                 Some(GenerationState::Interrupted | GenerationState::Failed)
                             )
-                            && message
-                                .metadata
-                                .get("generation.remote_task_status")
-                                .map(String::as_str)
-                                == Some("active")
+                            && remote_generation_is_unsettled(
+                                message
+                                    .metadata
+                                    .get("generation.remote_task_status")
+                                    .map(String::as_str),
+                            )
                     }) {
                         reconciled.push(conversation);
                         continue;
@@ -1764,6 +1794,120 @@ impl AppCore {
         Ok(client.list_chat_task_ids(remote_chat_id).await?)
     }
 
+    /// Reads the remote generation state of every interrupted Open WebUI
+    /// assistant in `conversation`, keyed by local message id.
+    ///
+    /// Open WebUI pauses a run for its built-in `ask_user` tool and for tool
+    /// approvals. While paused the run listing is empty and the assistant
+    /// message stays `done:false`, so an empty listing alone must not be read as
+    /// "no task": the chat record's `output` items carry the pause.
+    async fn observe_remote_generation(
+        &self,
+        client: &OpenWebUiClient,
+        remote_chat_id: &str,
+        conversation: &Conversation,
+        instance_key: &str,
+    ) -> Result<HashMap<MessageId, &'static str>, OpenWebUiError> {
+        let remote_targets = conversation
+            .messages
+            .iter()
+            .filter(|message| {
+                message.role == MessageRole::Assistant
+                    && message.generation_route() == Some(GenerationRoute::OpenWebUi)
+                    && matches!(
+                        message.generation_state(),
+                        Some(GenerationState::Interrupted | GenerationState::Failed)
+                    )
+            })
+            .map(|message| {
+                (
+                    message.id,
+                    message.remote_mappings.get(instance_key).cloned(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let statuses = |status: &'static str| {
+            remote_targets
+                .iter()
+                .map(|(message_id, _)| (*message_id, status))
+                .collect::<HashMap<_, _>>()
+        };
+        let runs = client.chat_task_ids_if_served(remote_chat_id).await?;
+        let runs_served = runs.is_some();
+        if runs.as_ref().is_some_and(|run_ids| !run_ids.is_empty()) {
+            return Ok(statuses(REMOTE_TASK_ACTIVE));
+        }
+        // The persisted chat record is only needed to tell a paused run from a
+        // finished one. Without a remote message id the record cannot describe
+        // the local assistant, and a served, empty run listing already proves
+        // nothing is running for this chat.
+        let needs_record = remote_targets
+            .iter()
+            .any(|(_, remote_message_id)| remote_message_id.is_some());
+        if runs_served && !needs_record {
+            return Ok(statuses(REMOTE_TASK_INACTIVE));
+        }
+        let chat = match client.get_chat(remote_chat_id).await {
+            Ok(chat) => chat,
+            // The chat is gone: no remote generation remains. Leave the deletion
+            // decision to the caller's own fetch of the chat.
+            Err(error) if remote_chat_is_gone(&error) => {
+                return Ok(statuses(REMOTE_TASK_INACTIVE));
+            }
+            Err(error) => return Err(error),
+        };
+        let settled = remote_generations_settled(&chat);
+        let mut observed = HashMap::new();
+        for (message_id, remote_message_id) in remote_targets {
+            let status = match remote_message_id {
+                Some(remote_message_id) => {
+                    let observation = observe_openwebui_generation(&chat, &remote_message_id);
+                    match classify_openwebui_generation(None, &observation) {
+                        OpenWebUiGenerationStatus::AwaitingInput { .. } => {
+                            REMOTE_TASK_AWAITING_INPUT
+                        }
+                        OpenWebUiGenerationStatus::Completed => REMOTE_TASK_INACTIVE,
+                        OpenWebUiGenerationStatus::Running => REMOTE_TASK_ACTIVE,
+                        // An empty run listing from a server that serves the runs
+                        // API is definitive: no run remains for this chat.
+                        OpenWebUiGenerationStatus::Unconfirmed if runs_served => {
+                            REMOTE_TASK_INACTIVE
+                        }
+                        OpenWebUiGenerationStatus::Unconfirmed if settled => REMOTE_TASK_INACTIVE,
+                        OpenWebUiGenerationStatus::Unconfirmed => REMOTE_TASK_UNCONFIRMED,
+                    }
+                }
+                None if runs_served || settled => REMOTE_TASK_INACTIVE,
+                None => REMOTE_TASK_UNCONFIRMED,
+            };
+            observed.insert(message_id, status);
+        }
+        Ok(observed)
+    }
+
+    /// True while any interrupted Open WebUI assistant of this chat still has an
+    /// unsettled remote generation (running, paused for browser input, or
+    /// unconfirmed).
+    async fn openwebui_generation_unsettled(
+        &self,
+        instance_id: Uuid,
+        conversation: &Conversation,
+        remote_chat_id: &str,
+    ) -> Result<bool, AppCoreError> {
+        let instance_key = instance_id.to_string();
+        let instance = self
+            .repository
+            .load_openwebui_instance(instance_id)?
+            .ok_or(AppCoreError::OpenWebUiInstanceNotFound(instance_id))?;
+        let client = self.openwebui_client_for_instance(&instance)?;
+        let statuses = self
+            .observe_remote_generation(&client, remote_chat_id, conversation, &instance_key)
+            .await?;
+        Ok(statuses
+            .values()
+            .any(|status| remote_generation_is_unsettled(Some(status))))
+    }
+
     pub async fn reconcile_openwebui_generation_tasks(
         &mut self,
         instance_id: Uuid,
@@ -1797,26 +1941,16 @@ impl AppCore {
             .load_openwebui_instance(instance_id)?
             .ok_or(AppCoreError::OpenWebUiInstanceNotFound(instance_id))?;
         let client = self.openwebui_client_for_instance(&instance)?;
-        let task_status = match client.chat_task_ids_if_served(&remote_chat_id).await? {
-            Some(task_ids) if task_ids.is_empty() => "inactive",
-            Some(_) => "active",
-            None => {
-                // The server does not serve the task API, so the chat record's
-                // per-message `done` flag is the only completion signal.
-                let chat = match client.get_chat(&remote_chat_id).await {
-                    Ok(chat) => chat,
-                    // The chat was deleted on the server. Open WebUI 0.14 answers 401
-                    // "not found" here; leave this conversation as it is so the rest of
-                    // the sync pass still runs.
-                    Err(error) if remote_chat_is_gone(&error) => return Ok(conversation),
-                    Err(error) => return Err(error.into()),
-                };
-                if remote_generations_settled(&chat) {
-                    "inactive"
-                } else {
-                    "active"
-                }
-            }
+        let statuses = match self
+            .observe_remote_generation(&client, &remote_chat_id, &conversation, &instance_key)
+            .await
+        {
+            Ok(statuses) => statuses,
+            // The chat was deleted on the server. Open WebUI 0.14 answers 401
+            // "not found" here; leave this conversation as it is so the rest of
+            // the sync pass still runs.
+            Err(error) if remote_chat_is_gone(&error) => return Ok(conversation),
+            Err(error) => return Err(error.into()),
         };
         let mut latest = self
             .repository
@@ -1833,21 +1967,18 @@ impl AppCore {
         }
         let mut changed = false;
         for message in &mut latest.messages {
-            if message.role == MessageRole::Assistant
-                && message.generation_route() == Some(GenerationRoute::OpenWebUi)
-                && matches!(
-                    message.generation_state(),
-                    Some(GenerationState::Interrupted | GenerationState::Failed)
-                )
-                && message
-                    .metadata
-                    .get("generation.remote_task_status")
-                    .map(String::as_str)
-                    != Some(task_status)
+            let Some(status) = statuses.get(&message.id).copied() else {
+                continue;
+            };
+            if message
+                .metadata
+                .get("generation.remote_task_status")
+                .map(String::as_str)
+                != Some(status)
             {
                 message
                     .metadata
-                    .insert("generation.remote_task_status".into(), task_status.into());
+                    .insert("generation.remote_task_status".into(), status.into());
                 changed = true;
             }
         }
@@ -1855,6 +1986,26 @@ impl AppCore {
             self.repository.save_conversation(&latest)?;
         }
         Ok(latest)
+    }
+
+    /// Records the remote task state of one assistant message without touching
+    /// its content, so the transcript can describe a pause accurately.
+    pub fn record_openwebui_remote_task_status(
+        &mut self,
+        conversation: &mut Conversation,
+        message_id: MessageId,
+        status: &str,
+    ) -> Result<(), AppCoreError> {
+        let message = conversation
+            .messages
+            .iter_mut()
+            .find(|message| message.id == message_id)
+            .ok_or(AppCoreError::OpenWebUiAssistantNotFound)?;
+        message
+            .metadata
+            .insert("generation.remote_task_status".into(), status.into());
+        self.repository.save_conversation(conversation)?;
+        Ok(())
     }
 
     pub async fn start_openwebui_search(
@@ -2264,12 +2415,39 @@ impl AppCore {
                         })
                     });
                 if has_recovered_openwebui_generation {
-                    match self.openwebui_chat_task_ids(instance_id, local_id).await {
-                        Ok(task_ids) if !task_ids.is_empty() => {
+                    // A running, paused or unconfirmed remote generation must not
+                    // be overwritten by this upload.
+                    let instance_key = instance_id.to_string();
+                    let observed = match conversation.as_ref().and_then(|conversation| {
+                        conversation
+                            .remote_mappings
+                            .get(&instance_key)
+                            .cloned()
+                            .map(|remote_chat_id| {
+                                (Conversation::clone(conversation), remote_chat_id)
+                            })
+                    }) {
+                        Some((conversation, remote_chat_id)) => {
+                            self.openwebui_generation_unsettled(
+                                instance_id,
+                                &conversation,
+                                &remote_chat_id,
+                            )
+                            .await
+                        }
+                        // No mapping yet: keep the previous behaviour of failing
+                        // this pass instead of guessing.
+                        None => self
+                            .openwebui_chat_task_ids(instance_id, local_id)
+                            .await
+                            .map(|task_ids| !task_ids.is_empty()),
+                    };
+                    match observed {
+                        Ok(true) => {
                             self.repository.schedule_sync_retry(
                                 &item,
                                 now.saturating_add(60_000),
-                                "Open WebUI task remains active; postponing chat upload",
+                                "Open WebUI generation has not settled; postponing chat upload",
                             )?;
                             return self.load_processed_sync_item(item.id);
                         }

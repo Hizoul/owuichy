@@ -10,8 +10,10 @@ use core::pin::Pin;
 use cxx_qt::Threading;
 use cxx_qt_lib::{QString, QStringList};
 use futures_util::StreamExt;
-use owuichy_app_core::{database_path, AppCore};
-use owuichy_openwebui_protocol::OpenWebUiAuth;
+use owuichy_app_core::{
+    database_path, AppCore, REMOTE_TASK_ACTIVE, REMOTE_TASK_AWAITING_INPUT, REMOTE_TASK_INACTIVE,
+};
+use owuichy_openwebui_protocol::{OpenWebUiAuth, OpenWebUiError};
 use owuichy_secret_storage::SecretValue;
 use owuichy_storage::{ConversationSearchResult, ConversationSummary, SyncQueueState};
 use serde_json::{json, Value};
@@ -2699,6 +2701,9 @@ impl qobject::AppBackend {
             let mut cancel_receiver = cancel_receiver;
             let mut persisted_user_message_id = None;
             let mut persisted_assistant_message_id = None;
+            // Set when Open WebUI paused the turn for a browser-only answer
+            // (its built-in `ask_user` tool or a tool approval).
+            let mut awaiting_user_input = false;
             let result = (|| {
                 let conversation_uuid =
                     Uuid::parse_str(&conversation_id).map_err(|error| error.to_string())?;
@@ -2845,7 +2850,7 @@ impl qobject::AppBackend {
                 let mut content = String::new();
                 let mut cancelled = false;
                 let mut cadence = StreamUpdateCadence::new(Instant::now());
-                let mut stream_error = None;
+                let mut stream_error: Option<OpenWebUiError> = None;
                 runtime.block_on(async {
                     loop {
                         let next = match next_or_cancel_or_deadline(
@@ -2887,7 +2892,7 @@ impl qobject::AppBackend {
                         let delta = match next {
                             Ok(delta) => delta,
                             Err(error) => {
-                                stream_error = Some(error.to_string());
+                                stream_error = Some(error);
                                 break;
                             }
                         };
@@ -2942,7 +2947,25 @@ impl qobject::AppBackend {
                     cadence.mark_ui_published(Instant::now());
                 }
                 if let Some(error) = stream_error {
-                    return Err(error);
+                    if let OpenWebUiError::AwaitingUserInput { .. } = &error {
+                        // Open WebUI keeps the run until the question is answered in
+                        // its web UI. Record that state so the transcript explains it
+                        // instead of claiming the remote state is unknown, and leave a
+                        // queued upload postponed until the run settles.
+                        awaiting_user_input = true;
+                        app.record_openwebui_remote_task_status(
+                            &mut conversation,
+                            assistant_message_id,
+                            REMOTE_TASK_AWAITING_INPUT,
+                        )
+                        .map_err(|error| error.to_string())?;
+                        let _ = qt_thread.queue(|mut backend| {
+                            backend.as_mut().set_status(QString::from(
+                                "Open WebUI is waiting for your answer in its web UI",
+                            ))
+                        });
+                    }
+                    return Err(error.to_string());
                 }
                 if cancelled {
                     cancelled = runtime
@@ -3064,9 +3087,10 @@ impl qobject::AppBackend {
                                 &error,
                                 failure_state_saved == Some(true),
                                 Some(GenerationRoute::OpenWebUi),
+                                awaiting_user_input,
                             ),
                         ));
-                        if !regenerate_enabled {
+                        if !regenerate_enabled && !awaiting_user_input {
                             if let Some(user_message_id) = persisted_user_message_id {
                                 backend.as_mut().set_edit_source_message_id(QString::from(
                                     user_message_id.to_string().as_str(),
@@ -3936,7 +3960,11 @@ fn format_generation_failure_status(
     error: &str,
     state_persisted: bool,
     route: Option<GenerationRoute>,
+    awaiting_user_input: bool,
 ) -> String {
+    if awaiting_user_input {
+        return "Open WebUI paused this response and is waiting for your answer in its web UI. Answer it there; this conversation updates when the turn continues. Do not resend the message.".to_owned();
+    }
     let mut status = match route {
         Some(GenerationRoute::OpenWebUi) => format_openwebui_turn_error(error),
         None => "Error: The generation route is unknown. A remote task may still be running. Check Open WebUI history before retrying.".to_owned(),
@@ -4266,7 +4294,18 @@ fn render_message(message: &Message) -> String {
             .metadata
             .get("generation.remote_task_status")
             .map(String::as_str)
-            == Some("active") =>
+            == Some(REMOTE_TASK_AWAITING_INPUT) =>
+        {
+            rendered.push_str("<p><em>Open WebUI paused this response and is waiting for your answer in its web UI. Answer it there; this conversation updates when the turn continues. Do not resend the message.</em></p>");
+        }
+        (
+            Some(GenerationRoute::OpenWebUi),
+            Some(GenerationState::Interrupted | GenerationState::Failed),
+        ) if message
+            .metadata
+            .get("generation.remote_task_status")
+            .map(String::as_str)
+            == Some(REMOTE_TASK_ACTIVE) =>
         {
             rendered.push_str("<p><em>Open WebUI confirms the remote task is still running. Do not retry this response yet.</em></p>");
         }
@@ -4277,7 +4316,7 @@ fn render_message(message: &Message) -> String {
             .metadata
             .get("generation.remote_task_status")
             .map(String::as_str)
-            == Some("inactive") =>
+            == Some(REMOTE_TASK_INACTIVE) =>
         {
             rendered.push_str("<p><em>No active Open WebUI task was found. Check Open WebUI history before retrying; it may contain newer output.</em></p>");
         }
@@ -4303,7 +4342,9 @@ mod tests {
         if std::env::var("OWUI_LIVE_TESTS").as_deref() == Ok("1") {
             return false;
         }
-        eprintln!("skipped live Open WebUI test: set OWUI_LIVE_TESTS=1 to run it (incurs inference cost)");
+        eprintln!(
+            "skipped live Open WebUI test: set OWUI_LIVE_TESTS=1 to run it (incurs inference cost)"
+        );
         true
     }
 
@@ -4741,25 +4782,25 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires OWUI_API_KEY, live network, and unlocked Secret Service; creates/deletes one disposable chat"]
     async fn live_task_recovery_reconciles_after_generation_owner_process_is_killed() {
-    if live_tests_disabled() {
-        return;
-    }
+        if live_tests_disabled() {
+            return;
+        }
         run_live_task_process_probe(false).await;
     }
 
     #[tokio::test]
     #[ignore = "requires OWUI_API_KEY, live network, and unlocked Secret Service; creates/deletes one disposable chat"]
     async fn live_completed_task_reconciliation_after_generation_owner_process_is_killed() {
-    if live_tests_disabled() {
-        return;
-    }
+        if live_tests_disabled() {
+            return;
+        }
         run_live_task_process_probe(true).await;
     }
 
     async fn run_live_task_process_probe(import_completed_remote_answer: bool) {
-    if live_tests_disabled() {
-        return;
-    }
+        if live_tests_disabled() {
+            return;
+        }
         const MODEL: &str = "nemotron-3-nano:30b";
         const TEST_NAME: &str = "ui_backend::tests::live_task_generation_child_process";
         let base_url =
@@ -5048,18 +5089,18 @@ mod tests {
     #[tokio::test]
     #[ignore = "child process helper for the ignored live OpenWebUI task probes"]
     async fn live_task_generation_child_process() {
-    if live_tests_disabled() {
-        return;
-    }
+        if live_tests_disabled() {
+            return;
+        }
         if std::env::var_os(LIVE_TASK_CHILD_DB_ENV).is_some() {
             run_live_task_generation_child().await;
         }
     }
 
     async fn run_live_task_generation_child() {
-    if live_tests_disabled() {
-        return;
-    }
+        if live_tests_disabled() {
+            return;
+        }
         const MODEL: &str = "nemotron-3-nano:30b";
         let database = std::env::var(LIVE_TASK_CHILD_DB_ENV).unwrap();
         let wait_for_remote_completion =
@@ -5640,6 +5681,38 @@ border           = "hyprland.active-border-foreground"
     }
 
     #[test]
+    fn interrupted_openwebui_generation_reports_a_paused_ask_user_question() {
+        let mut message = Message {
+            id: MessageId(Uuid::new_v4()),
+            parent_id: None,
+            role: MessageRole::Assistant,
+            timestamp_ms: 1,
+            provider: Some("openwebui".into()),
+            model: Some("test-model".into()),
+            content_blocks: vec![ContentBlock::Text("partial remote answer".into())],
+            metadata: BTreeMap::new(),
+            remote_mappings: BTreeMap::new(),
+        };
+        message.set_generation_operation(
+            GenerationRoute::OpenWebUi,
+            GenerationState::Interrupted,
+            None,
+        );
+        message.metadata.insert(
+            "generation.remote_task_status".into(),
+            "awaiting_input".into(),
+        );
+
+        let rendered = render_message(&message);
+
+        assert!(rendered.contains("partial remote answer"));
+        assert!(rendered.contains("waiting for your answer in its web UI"));
+        assert!(rendered.contains("Do not resend the message"));
+        assert!(!rendered.contains("ended locally"));
+        assert!(!rendered.contains("remote task may still be running"));
+    }
+
+    #[test]
     fn interrupted_openwebui_generation_reports_confirmed_active_remote_task() {
         let mut message = Message {
             id: MessageId(Uuid::new_v4()),
@@ -6030,6 +6103,7 @@ border           = "hyprland.active-border-foreground"
             "HTTP 500",
             false,
             Some(GenerationRoute::OpenWebUi),
+            false,
         );
         assert!(status.contains("request failed"));
         assert!(status.contains("Close and reopen the app"));
@@ -6042,6 +6116,7 @@ border           = "hyprland.active-border-foreground"
             "error sending request: connection timed out",
             true,
             Some(GenerationRoute::OpenWebUi),
+            false,
         );
 
         assert!(status.contains("Check Open WebUI history before retrying"));
@@ -6049,8 +6124,23 @@ border           = "hyprland.active-border-foreground"
     }
 
     #[test]
+    fn ask_user_pause_status_never_suggests_a_blind_retry() {
+        let status = super::format_generation_failure_status(
+            "Open WebUI paused this response and is waiting for you in the Open WebUI web app (pending tool: ask_user)",
+            true,
+            Some(GenerationRoute::OpenWebUi),
+            true,
+        );
+
+        assert!(status.contains("waiting for your answer in its web UI"));
+        assert!(status.contains("Do not resend the message"));
+        assert!(!status.contains("Check Open WebUI history before retrying"));
+        assert!(!status.contains("remote task may still be running"));
+    }
+
+    #[test]
     fn unknown_route_failure_status_checks_remote_history_before_retrying() {
-        let status = super::format_generation_failure_status("HTTP 500", true, None);
+        let status = super::format_generation_failure_status("HTTP 500", true, None, false);
 
         assert!(status.contains("route is unknown"));
         assert!(status.contains("Check Open WebUI history before retrying"));

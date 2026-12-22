@@ -1296,6 +1296,8 @@ fn live_tests_disabled() -> bool {
     if std::env::var("OWUI_LIVE_TESTS").as_deref() == Ok("1") {
         return false;
     }
-    eprintln!("skipped live Open WebUI test: set OWUI_LIVE_TESTS=1 to run it (incurs inference cost)");
+    eprintln!(
+        "skipped live Open WebUI test: set OWUI_LIVE_TESTS=1 to run it (incurs inference cost)"
+    );
     true
 }

@@ -70,6 +70,55 @@ OpenAI-compatible provider, no inference cost) is documented in
 `docs/test-instance.md`; it drives the run lifecycle and the built-in `ask_user`
 tool deterministically.
 
+### Paused runs and slow old chats (0.14.3, measured 2026-12-22)
+
+Measured against the pinned 0.14.3 stack with a two-turn "old" chat that carries
+an unfinished assistant placeholder, i.e. exactly the native client's upload
+shape.
+
+- A chat-backed completion acknowledges with
+  `{"status":true,"chat_id":...,"run_ids":[...]}`. The run is listed in
+  `GET /api/v1/chats/{id}/runs` for as long as the provider is streaming
+  (a 15 s first-token delay keeps `run_ids` non-empty and the chat record's
+  `content` empty; content then grows in steps and the record ends `done:true`).
+- The built-in `ask_user` tool **pauses** the run: Open WebUI stages a
+  `function_call` output item (`name:"ask_user"`, `status:"pending"`,
+  `arguments` carrying the normalized questions) on the stored assistant, keeps
+  `done:false`, and the run **disappears from the run listing within ~1 s**. An
+  empty `run_ids` list is therefore *not* evidence that the turn ended. The same
+  pause is used for tool approvals (`status:"pending"` /
+  `"requires_approval"`).
+- The pause is not resolved by a server-side timer: over 200 s of observation the
+  record stayed `done:false` with the pending `function_call` and an empty run
+  listing (the ~120 s budget in the arguments is enforced by the web UI, not by
+  the API).
+- A paused question can **not** be answered through the documented REST surface.
+  `POST /api/v1/chats/{id}/messages/{message_id}` only accepts `content`/`voice`,
+  and a full `POST /api/v1/chats/{id}` with a `function_call_output` appended to
+  the assistant `output` is accepted (HTTP 200) but does not persist: the readback
+  still shows only the pending `function_call`. Resuming is server-side
+  `resume_tool_calls`, driven by the web UI's own answer payload; a blind
+  resubmission was observed to start a *second* model response instead of
+  resuming, so the native client must not attempt it.
+- Consequence for the client: the persisted chat record — not the run listing —
+  is the source of truth for "is this turn paused?". `crates/openwebui-protocol`
+  classifies one assistant message as `Running`, `Completed`,
+  `AwaitingInput { tool }` or `Unconfirmed` (`observe_openwebui_generation` +
+  `classify_openwebui_generation`) and ends the stream with
+  `OpenWebUiError::AwaitingUserInput { tool }` instead of
+  `MissingAssistantContent`.
+- `app-core` maps that to `generation.remote_task_status`: `active` (a run is
+  listed), `awaiting_input` (paused for the browser), `inactive` (finished, or a
+  served run listing that is empty), `unconfirmed` (no run API and the record
+  cannot settle it). Running, paused and unconfirmed generations are never
+  replaced by a queued local upload, and the transcript states the pause instead
+  of suggesting a retry. Reconciliation picks the turn up again once the user
+  answers in the Open WebUI web UI: the record turns `done:true` and the normal
+  completion import applies.
+- A generation whose run listing empties while content keeps growing is still
+  streamed; the client only ends on the chat record's `done` flag, a detected
+  pause, or a settle window measured from the last content change.
+
 The verified Search request is `POST /api/chat/completions` with `model`, active-branch `messages`, `stream:true`, `chat_id`, assistant `id`, `session_id`, `user_message` (the synced, mapped user node), and `features: {"web_search":true}`. Before POST, the native app uploads and reads back the updated tree with the mapped assistant placeholder as `history.currentId`, including `done:false`, `model`, `modelName`, and `modelIdx`. Open WebUI 0.11.4 returns `{"status":true,"task_ids":[...],"chat_id":"..."}` instead of SSE for this task-enabled flow. The adapter polls `GET /api/tasks/chat/{chat_id}` and `GET /api/v1/chats/{id}`; growing chat-record content becomes incremental deltas, and a non-prefix server revision becomes a replacement delta. When tasks finish, a final GET imports content, `output`, and sources back into the same local assistant ID. The live disposable test received multiple deltas and structured sources. SSE remains supported as a fallback for deployments returning an event stream.
 
 ## Streaming / socket observations

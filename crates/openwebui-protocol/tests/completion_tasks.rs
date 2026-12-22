@@ -30,7 +30,7 @@ async fn read_request(socket: &mut TcpStream) -> String {
 }
 
 fn chat_response(content: &str) -> Value {
-    json!({
+    json!( {
         "id": "remote-chat",
         "chat": {
             "history": {
@@ -39,6 +39,25 @@ fn chat_response(content: &str) -> Value {
                         "id": "assistant-id",
                         "role": "assistant",
                         "content": content
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// The same assistant record with Open WebUI's completion flag set.
+fn completed_chat_response(content: &str) -> Value {
+    json!({
+        "id": "remote-chat",
+        "chat": {
+            "history": {
+                "messages": {
+                    "assistant-id": {
+                        "id": "assistant-id",
+                        "role": "assistant",
+                        "content": content,
+                        "done": true
                     }
                 }
             }
@@ -78,7 +97,7 @@ async fn task_ack_streams_incremental_chat_record_updates_until_tasks_finish() {
             ),
             (
                 "GET /api/v1/chats/remote-chat",
-                chat_response("Search answer!").to_string(),
+                completed_chat_response("Search answer!").to_string(),
             ),
         ];
         for (prefix, body) in steps {
@@ -155,10 +174,26 @@ async fn completes_from_message_done_flag_when_task_api_is_not_served() {
                 "application/json",
                 json!({"status":true,"run_ids":["run-1"],"chat_id":"remote-chat"}).to_string(),
             ),
-            ("GET /api/v1/chats/remote-chat/runs", "text/html; charset=utf-8", html.to_owned()),
-            ("GET /api/v1/chats/remote-chat", "application/json", chat("Hel", false)),
-            ("GET /api/v1/chats/remote-chat/runs", "text/html; charset=utf-8", html.to_owned()),
-            ("GET /api/v1/chats/remote-chat", "application/json", chat("Hello", true)),
+            (
+                "GET /api/v1/chats/remote-chat/runs",
+                "text/html; charset=utf-8",
+                html.to_owned(),
+            ),
+            (
+                "GET /api/v1/chats/remote-chat",
+                "application/json",
+                chat("Hel", false),
+            ),
+            (
+                "GET /api/v1/chats/remote-chat/runs",
+                "text/html; charset=utf-8",
+                html.to_owned(),
+            ),
+            (
+                "GET /api/v1/chats/remote-chat",
+                "application/json",
+                chat("Hello", true),
+            ),
         ];
         for (prefix, content_type, body) in steps {
             let (mut socket, _) = listener.accept().await.unwrap();

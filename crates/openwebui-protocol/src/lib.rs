@@ -38,6 +38,8 @@ pub enum OpenWebUiError {
     MissingToken,
     #[error("Open WebUI completion response did not contain assistant content")]
     MissingAssistantContent,
+    #[error("Open WebUI paused this response and is waiting for you in the Open WebUI web app (pending tool: {tool})")]
+    AwaitingUserInput { tool: String },
     #[error("Open WebUI Search task exceeded the response timeout")]
     SearchTaskTimeout,
     #[error("Open WebUI Search task response did not contain task_ids")]
@@ -125,6 +127,135 @@ pub struct OpenWebUiClient {
     base_url: Url,
     auth: OpenWebUiAuth,
     session_token: Mutex<Option<SecretValue>>,
+    task_timing: OpenWebUiTaskTiming,
+}
+
+/// Polling policy for the chat-record/run task stream. Open WebUI acknowledges a
+/// chat-backed completion before it has written anything, so the client cannot
+/// treat "no run and no content yet" as terminal.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OpenWebUiTaskTiming {
+    /// Delay between two run-listing/chat-record polls.
+    pub poll_interval: Duration,
+    /// Grace period for the server to register a run or write content after the
+    /// acknowledgement, and for a run that stopped reporting progress to settle.
+    pub settle_window: Duration,
+    /// Upper bound for one chat-backed generation.
+    pub total_timeout: Duration,
+}
+
+impl Default for OpenWebUiTaskTiming {
+    fn default() -> Self {
+        Self {
+            poll_interval: Duration::from_millis(250),
+            settle_window: TASK_SETTLE_WINDOW,
+            total_timeout: Duration::from_secs(600),
+        }
+    }
+}
+
+/// What the persisted chat record says about one assistant message.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct OpenWebUiGenerationObservation {
+    /// The message's `done` flag; `false` when the message is absent.
+    pub done: bool,
+    pub content: String,
+    /// Name of the tool call Open WebUI is waiting on in the browser
+    /// (`ask_user`, or a tool approval). Open WebUI pauses the run for these,
+    /// so the run listing is empty while it waits.
+    pub awaiting_tool: Option<String>,
+}
+
+/// Combined view of a mapped generation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum OpenWebUiGenerationStatus {
+    /// The run listing contains a run for this chat.
+    Running,
+    /// The assistant message is finished.
+    Completed,
+    /// Open WebUI paused the run until the user answers in its web UI.
+    AwaitingInput { tool: String },
+    /// No run and no finished message. The server may still register the run.
+    Unconfirmed,
+}
+
+/// Classifies a mapped generation from the run listing (`None` when the server
+/// does not serve it) and the persisted chat record.
+pub fn classify_openwebui_generation(
+    runs: Option<&[String]>,
+    observation: &OpenWebUiGenerationObservation,
+) -> OpenWebUiGenerationStatus {
+    if runs.is_some_and(|run_ids| !run_ids.is_empty()) {
+        return OpenWebUiGenerationStatus::Running;
+    }
+    if observation.done {
+        return OpenWebUiGenerationStatus::Completed;
+    }
+    match &observation.awaiting_tool {
+        Some(tool) => OpenWebUiGenerationStatus::AwaitingInput { tool: tool.clone() },
+        None => OpenWebUiGenerationStatus::Unconfirmed,
+    }
+}
+
+/// Reads one assistant message out of an Open WebUI chat record.
+///
+/// A `function_call` output item that is still `pending`/`requires_approval`
+/// without a matching `function_call_output` is a pause Open WebUI only lifts
+/// from its own web UI: the REST chat update ignores changes to `output`, so a
+/// native client cannot answer it.
+pub fn observe_openwebui_generation(
+    chat: &Value,
+    assistant_id: &str,
+) -> OpenWebUiGenerationObservation {
+    let Some(message) = chat
+        .pointer("/chat/history/messages")
+        .and_then(|messages| messages.get(assistant_id))
+    else {
+        return OpenWebUiGenerationObservation::default();
+    };
+    let done = message
+        .get("done")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let content = message
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let awaiting_tool = message
+        .get("output")
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            let answered = items
+                .iter()
+                .filter(|item| {
+                    item.get("type").and_then(Value::as_str) == Some("function_call_output")
+                })
+                .filter_map(|item| item.get("call_id").and_then(Value::as_str))
+                .collect::<HashSet<_>>();
+            items.iter().find_map(|item| {
+                if item.get("type").and_then(Value::as_str) != Some("function_call") {
+                    return None;
+                }
+                let status = item.get("status").and_then(Value::as_str)?;
+                if !matches!(status, "pending" | "requires_approval") {
+                    return None;
+                }
+                let call_id = item
+                    .get("call_id")
+                    .or_else(|| item.get("id"))
+                    .and_then(Value::as_str);
+                if call_id.is_some_and(|id| answered.contains(id)) {
+                    return None;
+                }
+                item.get("name").and_then(Value::as_str).map(str::to_owned)
+            })
+        });
+    OpenWebUiGenerationObservation {
+        done,
+        content,
+        awaiting_tool,
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -264,7 +395,15 @@ impl OpenWebUiClient {
             base_url,
             auth,
             session_token: Mutex::new(None),
+            task_timing: OpenWebUiTaskTiming::default(),
         })
+    }
+
+    /// Overrides the run-listing/chat-record polling policy. Short windows keep
+    /// the protocol tests fast; production uses the default.
+    pub fn with_task_timing(mut self, timing: OpenWebUiTaskTiming) -> Self {
+        self.task_timing = timing;
+        self
     }
 
     pub async fn authenticate(&self) -> Result<(), OpenWebUiError> {
@@ -421,6 +560,7 @@ impl OpenWebUiClient {
                 token.expose_secret().to_owned(),
                 request.chat_id.to_owned(),
                 request.id.to_owned(),
+                self.task_timing,
             ));
         }
         if !content_type
@@ -1609,13 +1749,15 @@ fn task_completion_stream(
     token: String,
     chat_id: String,
     assistant_id: String,
+    timing: OpenWebUiTaskTiming,
 ) -> OpenWebUiCompletionStream {
     let stream = async_stream::try_stream! {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
+        let deadline = tokio::time::Instant::now() + timing.total_timeout;
         // A task can be acknowledged before Open WebUI registers it or writes
         // the assistant content, so a briefly empty first poll is not a failure.
-        let settle_deadline = tokio::time::Instant::now() + TASK_SETTLE_WINDOW;
+        let settle_deadline = tokio::time::Instant::now() + timing.settle_window;
         let mut previous_content = String::new();
+        let mut last_progress = tokio::time::Instant::now();
         loop {
             if tokio::time::Instant::now() >= deadline {
                 Err(OpenWebUiError::SearchTaskTimeout)?;
@@ -1639,17 +1781,21 @@ fn task_completion_stream(
             }
             // None when the task API is not served; completion then comes from the
             // assistant message's `done` flag below.
-            let tasks_running = match tasks_response.text().await {
-                Ok(text) => serde_json::from_str::<Value>(&text)
-                    .ok()
-                    .and_then(|tasks| {
-                        tasks
-                            .get("run_ids")
-                            .or_else(|| tasks.get("task_ids"))
-                            .or_else(|| tasks.get("data").and_then(|data| data.get("task_ids")))
-                            .and_then(Value::as_array)
-                            .map(|task_ids| !task_ids.is_empty())
-                    }),
+            let runs = match tasks_response.text().await {
+                Ok(text) => serde_json::from_str::<Value>(&text).ok().and_then(|tasks| {
+                    tasks
+                        .get("run_ids")
+                        .or_else(|| tasks.get("task_ids"))
+                        .or_else(|| tasks.get("data").and_then(|data| data.get("task_ids")))
+                        .and_then(Value::as_array)
+                        .map(|run_ids| {
+                            run_ids
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect::<Vec<_>>()
+                        })
+                }),
                 Err(_) => None,
             };
 
@@ -1670,20 +1816,8 @@ fn task_completion_stream(
                 })?;
             }
             let chat: Value = chat_response.json().await?;
-            let assistant_message = chat
-                .get("chat")
-                .and_then(|chat| chat.get("history"))
-                .and_then(|history| history.get("messages"))
-                .and_then(|messages| messages.get(&assistant_id));
-            let current_content = assistant_message
-                .and_then(|message| message.get("content"))
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let message_done = assistant_message
-                .and_then(|message| message.get("done"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let running = tasks_running.unwrap_or(!message_done);
+            let observation = observe_openwebui_generation(&chat, &assistant_id);
+            let current_content = observation.content.as_str();
             if current_content != previous_content {
                 let replace = !current_content.starts_with(&previous_content);
                 let content = if replace {
@@ -1692,6 +1826,7 @@ fn task_completion_stream(
                     current_content[previous_content.len()..].to_owned()
                 };
                 previous_content = current_content.to_owned();
+                last_progress = tokio::time::Instant::now();
                 if !content.is_empty() {
                     yield OpenWebUiCompletionDelta {
                         content: Some(content),
@@ -1700,13 +1835,32 @@ fn task_completion_stream(
                     };
                 }
             }
-            if !running && !previous_content.is_empty() {
-                break;
+            // An empty run listing does not mean the generation ended: Open WebUI
+            // pauses the run while it waits for a browser answer or approval, and
+            // it acknowledges completions before the run is registered.
+            match classify_openwebui_generation(runs.as_deref(), &observation) {
+                OpenWebUiGenerationStatus::Running => {}
+                OpenWebUiGenerationStatus::Completed if !previous_content.is_empty() => break,
+                OpenWebUiGenerationStatus::Completed => {
+                    if tokio::time::Instant::now() >= settle_deadline {
+                        Err(OpenWebUiError::MissingAssistantContent)?;
+                    }
+                }
+                OpenWebUiGenerationStatus::AwaitingInput { tool } => {
+                    Err(OpenWebUiError::AwaitingUserInput { tool })?;
+                }
+                OpenWebUiGenerationStatus::Unconfirmed if previous_content.is_empty() => {
+                    if tokio::time::Instant::now() >= settle_deadline {
+                        Err(OpenWebUiError::MissingAssistantContent)?;
+                    }
+                }
+                // Content that stopped growing without a completion signal: keep the
+                // partial output locally and let reconciliation finish the turn.
+                OpenWebUiGenerationStatus::Unconfirmed
+                    if last_progress.elapsed() >= timing.settle_window => break,
+                OpenWebUiGenerationStatus::Unconfirmed => {}
             }
-            if !running && tokio::time::Instant::now() >= settle_deadline {
-                Err(OpenWebUiError::MissingAssistantContent)?;
-            }
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            tokio::time::sleep(timing.poll_interval).await;
         }
     };
     Box::pin(stream)
